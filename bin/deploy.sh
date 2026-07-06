@@ -9,17 +9,24 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ORG="${1:?usage: deploy.sh <org> <image_tag>}"
 IMAGE_TAG="${2:?usage: deploy.sh <org> <image_tag>}"
-DOMAIN="$(python3 - "$HERE/base.toml" <<'PY'
-import sys, tomllib
-print(tomllib.load(open(sys.argv[1],'rb')).get("fleet",{}).get("domain","<DOMAIN>"))
-PY
-)"
+# The box's system python is too old for tomllib (3.11+); read the one scalar we need with sed
+# instead. render.py itself runs under the app image's Python 3.12 (below).
+DOMAIN="$(sed -n 's/^[[:space:]]*domain[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$HERE/base.toml" | head -1)"
+: "${DOMAIN:=<DOMAIN>}"
 
 # Refresh secrets (a config/secret edit may have changed them; no-op if unchanged in effect).
 "$HERE/bin/secrets.sh" org "$ORG"
 
 echo "deploying $ORG @ $IMAGE_TAG"
-python3 "$HERE/bin/render.py" "$ORG" "$IMAGE_TAG" \
+# Tell render.py which secrets actually exist so it never references a skipped (blank/optional)
+# one — an external secret that isn't present makes `docker stack deploy` fail "secret not found".
+PRESENT_SECRETS="$(docker secret ls --format '{{.Name}}' | paste -sd, -)"
+# render.py needs Python 3.11+ (tomllib); the box has 3.6, so run it inside the app image (3.12).
+# Mount the hl-ops root read-only at /ops for base.toml + orgs/<org>/config.toml. cd to $HERE so
+# the compose's relative `./bin/hl-entry.sh` config path resolves on the HOST at deploy time.
+cd "$HERE"
+docker run --rm -e HL_PRESENT_SECRETS="$PRESENT_SECRETS" -v "$HERE":/ops:ro -w /ops \
+  --entrypoint python3 "$IMAGE_TAG" bin/render.py "$ORG" "$IMAGE_TAG" \
   | docker stack deploy --with-registry-auth --prune -c - "$ORG"
 
 # Smoke: the console /healthz must answer after the rolling update converges.

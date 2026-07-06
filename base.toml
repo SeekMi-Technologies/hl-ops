@@ -6,7 +6,7 @@
 [fleet]
 # The apex the wildcard rides on. Orgs resolve to <org>.hl.<domain>. FILL THIS IN before first
 # deploy (Cloudflare *.hl.<domain> record + Traefik wildcard cert must match).
-domain = "<DOMAIN>"
+domain = "olatech.ai"
 registry = "ghcr.io/seekmi-technologies/hidden-layer"
 
 [env]
@@ -16,5 +16,5 @@ HL_COMPOSIO_GITHUB_VERSION = "20260501_01"
 HL_EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 HL_FEISHU_DOMAIN = "feishu"
 HL_COOKIE_SECURE = "true"
-HL_LANGFUSE_HOST = "https://cloud.langfuse.com"
+HL_LANGFUSE_HOST = "https://us.cloud.langfuse.com"
 HL_LOG_LEVEL = "INFO"

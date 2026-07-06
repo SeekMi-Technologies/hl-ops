@@ -16,11 +16,24 @@ Usage:  render.py <org> <image_tag>   # e.g. render.py acme ghcr.io/…/hidden-l
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+# deploy.sh sets HL_PRESENT_SECRETS to the comma-list of docker secrets that actually exist, so
+# we only declare/attach a secret the operator provided. Optional platform keys (langfuse,
+# composio_webhook) are skipped when blank (see secrets.sh) — referencing a missing external
+# secret would make `docker stack deploy` fail with "secret not found". Unset (e.g. unit tests) →
+# include every defined secret, preserving the original behavior.
+_present_env = os.environ.get("HL_PRESENT_SECRETS")
+PRESENT: set[str] | None = set(filter(None, _present_env.split(","))) if _present_env else None
+
+
+def _has(name: str) -> bool:
+    return PRESENT is None or name in PRESENT
 
 # Per-org SECRET docker-secret → in-container target file (the shim maps file → HL_* env).
 # `source` is the swarm secret name (`<org>_<key>`); `target` is the stable file name.
@@ -58,10 +71,13 @@ def _merge_env(org: str, domain: str) -> dict[str, str]:
     # Computed, non-overridable — the per-org identity + wiring the substrate owns.
     env["HL_TENANT_ID"] = org
     env["HL_PG_DBNAME"] = f"hl_{org}"
+    env["HL_PG_USER"] = org  # provision.sh creates a scoped role named <org> (pw = pg_password)
     env.setdefault("HL_PUBLIC_URL", f"https://{org}.hl.{domain}")
     env["HL_HTTP_HOST"] = "0.0.0.0"
     env["HL_HTTP_PORT"] = "8080"
-    env["HL_PG_HOST"] = env.get("HL_PG_HOST", "pgvector")  # shared PG service/host
+    # Shared PG is attached to the `hl-data` overlay, so every node reaches it by container name
+    # (node-independent — no host-gateway/IP). Override in an org's config.toml for a managed/off-box PG.
+    env["HL_PG_HOST"] = env.get("HL_PG_HOST", "shared-postgres-pgvector")
     env["HL_PG_PORT"] = env.get("HL_PG_PORT", "5432")
     env["HL_AUTH_ENABLED"] = "true"
     return {k: str(v) for k, v in env.items()}
@@ -74,10 +90,14 @@ def _secret_defs(org: str) -> tuple[dict, list]:
     mounts: list = []
     for key, target in ORG_SECRETS.items():
         name = f"{org}_{key}"
+        if not _has(name):
+            continue
         defs[name] = {"external": True}
         mounts.append({"source": name, "target": target})
     for key, target in SHARED_SECRETS.items():
-        defs[key] = {"external": True}  # shared secrets keep their bare name
+        if not _has(key):  # shared secrets keep their bare name
+            continue
+        defs[key] = {"external": True}
         mounts.append({"source": key, "target": target})
     return defs, mounts
 
@@ -91,9 +111,12 @@ def _service(command: list[str], env: dict, mounts: list, limit_mb: int, *, labe
         "environment": env,
         "secrets": mounts,
         "configs": [{"source": f"{ORG}_hl_entry", "target": "/usr/local/bin/hl-entry.sh", "mode": 0o555}],
-        "networks": ["backend", "traefik"],
+        # `data` = the hl-data overlay carrying the shared PG (reachable by name on any node).
+        "networks": ["backend", "traefik", "data"],
         "deploy": {
             "replicas": 1,
+            # No node pin: swarm balances org services across nodes. Every node must be able to
+            # pull the image (`docker login ghcr.io` on each) and is on hl-data for PG + traefik-public.
             "restart_policy": {"condition": "any"},
             "resources": {"limits": {"memory": f"{limit_mb}M"}},
         },
@@ -123,23 +146,23 @@ def main() -> None:
     }
 
     stack = {
+        # Latest main runs ONE service — `hl run` starts all configured channels (Feishu WS +
+        # console) and drives ingest internally. There is no separate watch/ingest-notion command
+        # anymore (removed after 071b1e8), so no watcher/notion services.
         "services": {
-            "core": _service(["hl", "run"], env, mounts, 700, labels=core_labels),
-            "watcher": _service(["hl", "watch"], env, mounts, 300),
-            # Notion reconcile is a daily loop (matches docker-compose's cron); one-shot +
-            # restart would hammer, so keep the sleep loop inside the container.
-            "notion": _service(
-                ["sh", "-c", "while true; do hl ingest-notion --reconcile; sleep 86400; done"],
-                env, mounts, 300,
-            ),
+            "core": _service(["hl", "run"], env, mounts, 1300, labels=core_labels),
         },
         "networks": {
             "backend": {"driver": "overlay"},
             "traefik": {"external": True, "name": "traefik-public"},
+            "data": {"external": True, "name": "hl-data"},
         },
         "secrets": secret_defs,
         "configs": {
-            f"{ORG}_hl_entry": {"file": str(ROOT / "bin" / "hl-entry.sh")},
+            # Relative on purpose: render may run inside the app image (Python 3.12), but
+            # `docker stack deploy` reads this file on the HOST. deploy.sh cd's to the hl-ops
+            # root first, so a repo-relative path resolves correctly there.
+            f"{ORG}_hl_entry": {"file": "./bin/hl-entry.sh"},
         },
     }
     json.dump(stack, sys.stdout, indent=2)

@@ -15,13 +15,16 @@ IMAGE_TAG="${2:?usage: provision.sh <org> <image_tag>}"
 : "${PG_ADMIN_URL:?set PG_ADMIN_URL to the shared-PG superuser URL}"
 DB="hl_${ORG}"
 ORGDIR="$HERE/orgs/$ORG"
+# .enc has no sops-recognized extension → sops defaults to JSON and chokes on the leading `#`
+# comment ("invalid character '#'"). Pin the dotenv store for every decrypt.
+SOPS_DEC="sops --decrypt --input-type dotenv --output-type dotenv"
 
 [[ -f "$ORGDIR/config.toml" && -f "$ORGDIR/secrets.enc" ]] \
   || { echo "missing $ORGDIR/{config.toml,secrets.enc} — create them first" >&2; exit 1; }
 
 # 1. Per-org DB + scoped role (password from the org's decrypted secrets). CREATE IF NOT EXISTS
 #    semantics via guarded DO blocks so re-runs don't error.
-pw="$(sops --decrypt "$ORGDIR/secrets.enc" | sed -n 's/^pg_password=//p')"
+pw="$($SOPS_DEC "$ORGDIR/secrets.enc" | sed -n 's/^pg_password=//p')"
 [[ -n "$pw" ]] || { echo "pg_password missing from $ORGDIR/secrets.enc" >&2; exit 1; }
 echo "ensuring role + database $DB"
 psql "$PG_ADMIN_URL" -v ON_ERROR_STOP=1 <<SQL
@@ -37,6 +40,13 @@ SQL
 if ! psql "$PG_ADMIN_URL" -tAc "SELECT 1 FROM pg_database WHERE datname='${DB}'" | grep -q 1; then
   psql "$PG_ADMIN_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"${DB}\" OWNER \"${ORG}\";"
 fi
+
+# pgvector's `vector` extension needs a SUPERUSER to install and isn't a "trusted" extension, so
+# the scoped org role can't create it. Install it once in the org DB as the admin; `hl init-db`
+# (run as the org role) then hits CREATE EXTENSION IF NOT EXISTS as a privilege-free no-op.
+ADMIN_ORG_URL="${PG_ADMIN_URL%/*}/${DB}"          # swap the admin URL's dbname to hl_<org>
+echo "ensuring pgvector extension in $DB"
+psql "$ADMIN_ORG_URL" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
 # 2. Shared + per-org secrets → docker secrets.
 "$HERE/bin/secrets.sh" shared
@@ -55,8 +65,8 @@ docker run --rm --network host \
 "$HERE/bin/deploy.sh" "$ORG" "$IMAGE_TAG"
 
 # 5. Bootstrap the first operator (one-shot; creds from the org secrets).
-admin_email="$(sops --decrypt "$ORGDIR/secrets.enc" | sed -n 's/^admin_email=//p')"
-admin_pw="$(sops --decrypt "$ORGDIR/secrets.enc" | sed -n 's/^admin_password=//p')"
+admin_email="$($SOPS_DEC "$ORGDIR/secrets.enc" | sed -n 's/^admin_email=//p')"
+admin_pw="$($SOPS_DEC "$ORGDIR/secrets.enc" | sed -n 's/^admin_password=//p')"
 if [[ -n "$admin_email" && -n "$admin_pw" ]]; then
   echo "bootstrapping admin $admin_email"
   docker run --rm --network host \
@@ -66,7 +76,5 @@ if [[ -n "$admin_email" && -n "$admin_pw" ]]; then
     "$IMAGE_TAG" add-admin || echo "(add-admin skipped/exists)"
 fi
 
-echo "provisioned $ORG → https://${ORG}.hl.$(python3 - "$HERE/base.toml" <<'PY'
-import sys, tomllib; print(tomllib.load(open(sys.argv[1],'rb')).get("fleet",{}).get("domain","<DOMAIN>"))
-PY
-)"
+DOMAIN="$(sed -n 's/^[[:space:]]*domain[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$HERE/base.toml" | head -1)"
+echo "provisioned $ORG → https://${ORG}.hl.${DOMAIN:-<DOMAIN>}"
