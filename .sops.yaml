@@ -1,7 +1,11 @@
 # SOPS rules — every *.enc file is encrypted to the fleet age recipient. Generate a key with
 #   age-keygen -o age.key        # keep age.key OFF this repo; put the PUBLIC key below and the
 #                                # PRIVATE key in the CI `production` env secret SOPS_AGE_KEY.
-# Encrypt:  sops --encrypt secrets.plain.env > secrets.enc
+#
+# NOTE: sops matches these rules against the INPUT filename, not the `>` redirect target. So the
+# plaintext you encrypt must itself match a path_regex. Use the gitignored `*.plain.env` name:
+#   sops --encrypt shared/secrets.plain.env > shared/secrets.enc   (then shred the .plain.env)
+# The `.enc` alternative also matches, so `sops encrypt --in-place <file>.enc` works too.
 creation_rules:
-  - path_regex: (orgs/.*/secrets\.enc|shared/secrets\.enc)$
-    age: "age1REPLACE_WITH_YOUR_PUBLIC_AGE_RECIPIENT"
+  - path_regex: (orgs/.*/secrets\.enc|shared/secrets\.enc|.*secrets\.plain\.env)$
+    age: "age1qxx2vp6y5qkhczhzdqw0g687spwrn9etxk8yqxlwcqa6g4srcpwq58hhd8"

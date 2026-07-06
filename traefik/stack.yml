@@ -14,6 +14,14 @@ services:
       - --providers.swarm=true
       - --providers.swarm.exposedByDefault=false
       - --providers.swarm.network=traefik-public
+      # Docker (non-swarm) provider: the Ola devboard is a plain compose container, not a swarm
+      # service, so the swarm provider can't see it. This reads standalone containers off the same
+      # socket by their `traefik.*` labels. exposedByDefault=false → only labeled containers route
+      # (org swarm tasks carry their labels at the service level, so they're ignored here — no
+      # double-routing). network pins which attached network Traefik dials the container on.
+      - --providers.docker=true
+      - --providers.docker.exposedByDefault=false
+      - --providers.docker.network=traefik-public
       - --entrypoints.websecure.address=:443
       - --entrypoints.web.address=:80
       - --entrypoints.web.http.redirections.entrypoint.to=websecure
@@ -36,6 +44,8 @@ services:
     secrets:
       - hl_wildcard_cert
       - hl_wildcard_key
+      - hl_devboard_cert
+      - hl_devboard_key
     deploy:
       # Manager-pinned so it can read the swarm API; one replica is enough for a small fleet.
       placement:
@@ -56,3 +66,7 @@ secrets:
     external: true          # `docker secret create hl_wildcard_cert origin-cert.pem`
   hl_wildcard_key:
     external: true          # `docker secret create hl_wildcard_key  origin-key.pem`
+  hl_devboard_cert:
+    external: true          # `docker secret create hl_devboard_cert /opt/ola_git/Ola_devboard/certs/origin.crt`
+  hl_devboard_key:
+    external: true          # `docker secret create hl_devboard_key  /opt/ola_git/Ola_devboard/certs/origin.key`

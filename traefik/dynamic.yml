@@ -1,10 +1,17 @@
 # Traefik dynamic config — binds the Cloudflare Origin CA wildcard cert as the default cert for
 # every *.hl.<domain> host, so no per-org ACME/issuance happens. The cert+key arrive as swarm
 # secrets (mounted at /run/secrets/…); Traefik reads them as files here.
+#
+# Second cert: the Ola devboard's Cloudflare Origin cert (SAN devboard.olatech.ai / *.olatech.ai).
+# The *.hl wildcard does NOT cover devboard.olatech.ai (a sibling, not a child of hl.), so Traefik
+# carries both and picks by SNI. devboard runs as a plain compose container discovered via the
+# docker provider (see stack.yml); Traefik terminates its TLS and forwards to the frontend :80.
 tls:
   certificates:
     - certFile: /run/secrets/hl_wildcard_cert
       keyFile: /run/secrets/hl_wildcard_key
+    - certFile: /run/secrets/hl_devboard_cert
+      keyFile: /run/secrets/hl_devboard_key
   stores:
     default:
       defaultCertificate:
