@@ -1,0 +1,22 @@
+# Per-org NON-SECRET config (the "unique-config" quadrant). Private, versioned, easy to edit:
+# change a value → commit → CD re-renders + redeploys this org (no image rebuild). Anything
+# editable at RUNTIME (provider connections, tool allowlists, RBAC) should instead be set live
+# in the web console (Tier A) — keep this file to boot-time wiring only.
+#
+# Reference org = acme. Copy this dir to orgs/<new-org>/ to onboard another.
+
+[env]
+# Feishu app IDENTITY (not the secret — that's in secrets.enc). Each org has its own app.
+HL_FEISHU_APP_ID = "cli_aac1c62309789cca"
+
+# GitHub action target + ingest scope for this org.
+HL_GITHUB_TARGET_REPO = ""
+HL_INGEST_REPO = ""            # blank → HL_GITHUB_TARGET_REPO
+HL_INGEST_ROOT = ""            # "" = whole repo; a subtree to scope
+HL_INGEST_BRANCH = "main"
+
+# Browser origin allowed to call the API (the org's own console).
+HL_CORS_ORIGINS = "https://gingiris.hl.olatech.ai"
+
+# Optional: pin a public URL if it differs from the computed <org>.hl.<domain>.
+# HL_PUBLIC_URL = "https://acme.hl.<DOMAIN>"
