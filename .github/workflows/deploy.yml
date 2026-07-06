@@ -1,0 +1,62 @@
+# hl-ops deploy pipeline. Fires on:
+#   - repository_dispatch (type: deploy-org) from the CODE repo after it builds an image, OR
+#   - a push touching orgs/<org>/** or base.toml (a config/secret edit).
+# Deploys over SSH to the swarm manager (Tailscale IP). Secrets live in the `production`
+# GitHub Environment: SSH_HOST, SSH_USER, SSH_KEY, SOPS_AGE_KEY, GHCR_USER, GHCR_TOKEN.
+name: deploy
+
+on:
+  repository_dispatch:
+    types: [deploy-org]
+  push:
+    paths: ["orgs/**", "base.toml", "bin/**"]
+  workflow_dispatch:
+    inputs:
+      org: { description: "org slug", required: true }
+      image_tag: { description: "full image ref", required: true }
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      # Resolve (org, image_tag) from whichever trigger fired.
+      - id: target
+        run: |
+          if [ "${{ github.event_name }}" = "repository_dispatch" ]; then
+            echo "org=${{ github.event.client_payload.org }}"            >> "$GITHUB_OUTPUT"
+            echo "image_tag=${{ github.event.client_payload.image_tag }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "org=${{ inputs.org }}"             >> "$GITHUB_OUTPUT"
+            echo "image_tag=${{ inputs.image_tag }}" >> "$GITHUB_OUTPUT"
+          else
+            # A config/secret push: deduce which org dir changed, redeploy at its CURRENT image.
+            org="$(git diff --name-only ${{ github.event.before }} ${{ github.sha }} \
+                    | sed -n 's#^orgs/\([^/]*\)/.*#\1#p' | sort -u | head -1)"
+            [ -n "$org" ] || { echo "no org dir changed; nothing to deploy"; exit 0; }
+            echo "org=$org" >> "$GITHUB_OUTPUT"
+            echo "image_tag=CURRENT" >> "$GITHUB_OUTPUT"   # deploy.sh resolves running image
+          fi
+
+      - name: Deploy over SSH
+        if: steps.target.outputs.org != ''
+        env:
+          ORG: ${{ steps.target.outputs.org }}
+          IMAGE_TAG: ${{ steps.target.outputs.image_tag }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
+        run: |
+          install -m600 /dev/stdin key <<< "$SSH_KEY"
+          # Ship the repo to the manager and run deploy.sh there (docker + sops + swarm live there).
+          rsync -az -e "ssh -i key -o StrictHostKeyChecking=accept-new" \
+            --exclude .git ./ "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:~/hl-ops/"
+          ssh -i key -o StrictHostKeyChecking=accept-new \
+            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
+            "export SOPS_AGE_KEY='$SOPS_AGE_KEY'; cd ~/hl-ops && \
+             if [ '$IMAGE_TAG' = 'CURRENT' ]; then \
+               IMAGE_TAG=\$(docker service inspect --format '{{ (index .Spec.TaskTemplate.ContainerSpec.Image) }}' ${ORG}_core | sed 's/@.*//'); \
+             else IMAGE_TAG='$IMAGE_TAG'; fi; \
+             docker login ghcr.io -u '${{ secrets.GHCR_USER }}' -p '${{ secrets.GHCR_TOKEN }}'; \
+             bin/deploy.sh '$ORG' \"\$IMAGE_TAG\""

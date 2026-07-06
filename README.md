@@ -1,0 +1,124 @@
+# hl-ops — Hidden Layer fleet operations (PRIVATE repo)
+
+Per-org deploy config, encrypted secrets, and the tooling that turns a customer into a running,
+URL'd container. **Private.** The app code lives in `Hidden_Layer_Internal`; nothing here ever
+goes into that public repo. The app image is scoped to one org — all fleet powers (create a DB,
+mint a secret, deploy a stack) live here and run from CI or an operator machine, **never inside a
+container**.
+
+## How it fits together
+
+```
+ code repo (public)  push org/acme ─▶ Actions: test+gate ─▶ build ghcr…:acme-<sha>
+                                                            └─ repository_dispatch ─▶ hl-ops
+ hl-ops  (private)  edit orgs/acme/{config.toml,secrets.enc} ─▶ Actions (deploy) ◀─┘
+                        sops-decrypt ─▶ docker secrets ─▶ render.py ─▶ ssh manager:
+                        docker stack deploy acme         (rolling update + /healthz smoke)
+                                     │
+   Cloudflare *.hl.<domain> ─▶ Traefik (wildcard cert) ─▶ Host(`acme.hl.<domain>`) ─▶ core:8080
+        shared Postgres: db hl_acme   ·   shared pgvector: hl_mem_acme
+```
+
+## Layout
+
+```
+base.toml               shared non-secret config + [fleet].domain / registry   (EDIT domain!)
+.sops.yaml              SOPS age recipient rule                                 (EDIT recipient)
+shared/secrets.enc      fleet-wide secrets (DeepSeek/Composio/Langfuse)         (from *.example)
+orgs/<org>/config.toml  per-org non-secret config
+orgs/<org>/secrets.enc  per-org secrets (Feishu app, jwt, pg pw, admin)         (from *.example)
+traefik/stack.yml       the one-time ingress stack (+ dynamic.yml wildcard cert)
+bin/render.py           authoritative stack generator (base+org → JSON compose)
+bin/hl-entry.sh         container entrypoint: secret files → HL_* env, then exec argv
+bin/secrets.sh          SOPS → docker secrets (shared | org)
+bin/deploy.sh           routine rolling (re)deploy of one org + /healthz smoke
+bin/provision.sh        onboard one org (DB + role + secrets + schema + deploy + admin)
+.github/workflows/      hl-ops deploy pipeline (repository_dispatch / config-push)
+```
+
+The matching **build + dispatch** workflow lives in the code repo at
+`Hidden_Layer_Internal/.github/workflows/deploy.yml` (builds `core:<org>-<sha>` on an `org/*`
+push, then `repository_dispatch` → this repo).
+
+`<domain>` = your apex (set `[fleet].domain` in base.toml); `<org>` = lowercase slug.
+
+---
+
+## A. One-time fleet setup
+
+1. **Swarm** — on the manager: `docker swarm init --advertise-addr <tailscale-ip>`; join workers.
+2. **Overlay net** — `docker network create -d overlay --attachable traefik-public`.
+3. **Cloudflare** — DNS `*.hl.<domain>` → manager ingress IP, **proxied**, SSL **Full**. Create a
+   Cloudflare **Origin CA** wildcard cert for `*.hl.<domain>`.
+   `docker secret create hl_wildcard_cert origin-cert.pem` and `… hl_wildcard_key origin-key.pem`.
+4. **Traefik** — `docker stack deploy -c traefik/stack.yml traefik`; hit `https://x.hl.<domain>`
+   → Traefik 404 proves routing + TLS.
+5. **Shared datastores** — stand up the shared Postgres + pgvector; note host/port.
+6. **Keys** — `age-keygen -o age.key`; put the PUBLIC recipient in `.sops.yaml`, the PRIVATE key
+   in the `production` GitHub Environment secret `SOPS_AGE_KEY`.
+7. **Shared secrets** — fill `shared/secrets.example.env` → `sops --encrypt … > shared/secrets.enc`;
+   `bin/secrets.sh shared` (or let the first provision do it).
+8. **CI** — set `production` env secrets on hl-ops (`SSH_HOST/USER/KEY`, `SOPS_AGE_KEY`,
+   `GHCR_USER/TOKEN`); set `HLOPS_DISPATCH_TOKEN` on the code repo (its
+   `.github/workflows/deploy.yml` is already in place — the dispatch step stays inert until
+   that token exists).
+
+## B. Onboard a new org (~10 min of human input)
+
+1. **Collect the org's inputs** (only manual step): the customer creates a Feishu self-built app
+   and hands over `app_id` + `app_secret` + `encrypt_key` + `verification_token`; pick the slug.
+2. **Add the org dir:**
+   ```
+   cp -r orgs/acme orgs/<org>
+   # edit orgs/<org>/config.toml  (app_id, github target, ingest, cors)
+   cp orgs/<org>/secrets.example.env s.env   # fill; jwt_secret + pg_password fresh & UNIQUE
+   sops --encrypt s.env > orgs/<org>/secrets.enc && shred -u s.env
+   git add orgs/<org> && git commit -m "onboard <org>" && git push
+   ```
+3. **Provision** (on a manager, or via the `workflow_dispatch`):
+   `PG_ADMIN_URL=… PG_HOST=… bin/provision.sh <org> ghcr.io/seekmi-technologies/hidden-layer:main-<sha>`
+   — creates DB `hl_<org>` + role, materializes secrets, `hl init-db`, deploys, bootstraps admin.
+   Idempotent.
+4. **Verify** — `curl https://<org>.hl.<domain>/healthz` → 200; log into the console; connect
+   Composio/GitHub/Notion there (Tier A live config).
+5. Per-org **code** branch only if this org needs different Python: `git checkout -b org/<org> main`
+   in the code repo. Otherwise it runs `main`'s image.
+
+## C. Deploy a code change
+
+Push to `main` or `org/<org>` in the **code repo** → CI tests + isolation gate, builds
+`…:<org>-<sha>`, dispatches hl-ops → rolling update + `/healthz` smoke. Watch
+`docker service ps <org>_core`. **Rollback:** `bin/deploy.sh <org> …:<org>-<prev-sha>`.
+
+## D. Edit config
+
+- **Most edits (Tier A, live):** the web console at `<org>.hl.<domain>` — connections, tool
+  allowlists, RBAC. Immediate, no deploy.
+- **Deploy config (Tier B):** edit `orgs/<org>/config.toml`, commit, push → hl-ops re-renders +
+  redeploys (no rebuild).
+
+## E. Rotate a secret
+
+Edit `orgs/<org>/secrets.enc` (or `shared/secrets.enc`) with `sops`, commit, push → the deploy
+job re-creates the docker secret and `service update`s. Rotating `jwt_secret` invalidates live
+sessions (expected).
+
+## F. Day-2
+
+- **Health:** `curl …/healthz`; `docker service ls` / `docker service ps <org>_*`.
+- **Logs:** `docker service logs -f <org>_core`.
+- **Offboard:** `docker stack rm <org>`; `docker secret rm <org>_*`; `DROP DATABASE hl_<org>`
+  + drop the pgvector collection; `git rm -r orgs/<org>`. Wildcard DNS unchanged.
+
+---
+
+## Config taxonomy (why each value lives where)
+
+| | Shared (all orgs) | Unique (per org) |
+|---|---|---|
+| **Config** | `base.toml [env]` | `orgs/<org>/config.toml` (or Tier-A console) |
+| **Secret** | `shared/secrets.enc` → bare docker secret | `orgs/<org>/secrets.enc` → `<org>_*` docker secret |
+
+`jwt_secret` and `pg_password` **must be unique per org** (a shared JWT secret makes tokens
+forgeable across orgs). Platform API keys (DeepSeek/Composio/Langfuse) are shared by decision —
+Composio isolates by per-tenant MCP URL, not by key.

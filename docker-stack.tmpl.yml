@@ -1,0 +1,58 @@
+# REFERENCE ONLY — bin/render.py is the authoritative generator (it merges base.toml +
+# orgs/<org>/config.toml, computes the per-org env, and emits this shape as JSON to
+# `docker stack deploy -c -`). This file documents what render.py produces for one org so the
+# stack is reviewable without running Python. `${...}` marks values render.py fills in.
+version: "3.8"
+
+services:
+  core:                                   # hl run — Feishu WS + control plane :8080
+    image: ${IMAGE_TAG}
+    entrypoint: ["/usr/local/bin/hl-entry.sh"]   # secrets file → HL_* env, then exec argv
+    command: ["hl", "run"]
+    environment:                          # merged base.toml + config.toml + computed keys
+      HL_TENANT_ID: ${ORG}
+      HL_PG_DBNAME: hl_${ORG}
+      HL_PUBLIC_URL: https://${ORG}.hl.${DOMAIN}
+      HL_AUTH_ENABLED: "true"
+      # … all other non-secret HL_* keys …
+    secrets: [feishu_app_secret, feishu_encrypt_key, feishu_verification_token,
+              jwt_secret, pg_password, admin_password,
+              deepseek_api_key, composio_api_key, composio_webhook_secret,
+              langfuse_public_key, langfuse_secret_key]
+    configs:
+      - source: ${ORG}_hl_entry
+        target: /usr/local/bin/hl-entry.sh
+        mode: 0555
+    networks: [backend, traefik]
+    deploy:
+      replicas: 1
+      resources: { limits: { memory: 700M } }
+      labels:                             # Traefik discovers these → <org>.hl.<domain>
+        traefik.enable: "true"
+        traefik.http.routers.${ORG}.rule: Host(`${ORG}.hl.${DOMAIN}`)
+        traefik.http.routers.${ORG}.entrypoints: websecure
+        traefik.http.routers.${ORG}.tls: "true"
+        traefik.http.services.${ORG}.loadbalancer.server.port: "8080"
+
+  watcher:                                # hl watch — GitHub ingest (no ingress)
+    image: ${IMAGE_TAG}
+    entrypoint: ["/usr/local/bin/hl-entry.sh"]
+    command: ["hl", "watch"]
+    # … same environment / secrets / configs / backend network … mem 300M
+
+  notion:                                 # daily reconcile loop (no ingress)
+    image: ${IMAGE_TAG}
+    entrypoint: ["/usr/local/bin/hl-entry.sh"]
+    command: ["sh", "-c", "while true; do hl ingest-notion --reconcile; sleep 86400; done"]
+    # … same environment / secrets / configs / backend network … mem 300M
+
+networks:
+  backend: { driver: overlay }
+  traefik: { external: true, name: traefik-public }
+
+secrets:                                  # all external — created by bin/secrets.sh from SOPS
+  feishu_app_secret: { external: true }   # source <org>_feishu_app_secret
+  # … per-org secrets prefixed <org>_ , shared secrets bare …
+
+configs:
+  ${ORG}_hl_entry: { file: ./bin/hl-entry.sh }

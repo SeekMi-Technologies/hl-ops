@@ -1,0 +1,12 @@
+# Traefik dynamic config — binds the Cloudflare Origin CA wildcard cert as the default cert for
+# every *.hl.<domain> host, so no per-org ACME/issuance happens. The cert+key arrive as swarm
+# secrets (mounted at /run/secrets/…); Traefik reads them as files here.
+tls:
+  certificates:
+    - certFile: /run/secrets/hl_wildcard_cert
+      keyFile: /run/secrets/hl_wildcard_key
+  stores:
+    default:
+      defaultCertificate:
+        certFile: /run/secrets/hl_wildcard_cert
+        keyFile: /run/secrets/hl_wildcard_key

@@ -1,0 +1,6 @@
+# NEVER commit decrypted secrets or keys. Only *.enc ciphertext belongs in git.
+*.plain.env
+secrets.plain.env
+age.key
+*.pem
+key

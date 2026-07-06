@@ -1,0 +1,34 @@
+#!/bin/sh
+# Secret → env shim. Runs as the container entrypoint (distributed to every node as a
+# swarm `config`, so no per-node file placement). Reads each docker-secret file mounted at
+# /run/secrets/<name> and exports it as the matching HL_* env var the app's pydantic
+# Settings expects — THEN `exec "$@"` (the service's argv, e.g. `hl run`).
+#
+# Why a shim: docker secrets arrive as files, but the app reads env vars. Keeping secrets as
+# files-until-exec means they never sit in the stack YAML or `docker inspect`.
+set -eu
+
+# file under /run/secrets  →  HL_* env var
+map='
+feishu_app_secret:HL_FEISHU_APP_SECRET
+feishu_encrypt_key:HL_FEISHU_ENCRYPT_KEY
+feishu_verification_token:HL_FEISHU_VERIFICATION_TOKEN
+jwt_secret:HL_JWT_SECRET
+pg_password:HL_PG_PASSWORD
+admin_password:HL_ADMIN_PASSWORD
+deepseek_api_key:HL_DEEPSEEK_API_KEY
+composio_api_key:HL_COMPOSIO_API_KEY
+composio_webhook_secret:HL_COMPOSIO_WEBHOOK_SECRET
+langfuse_public_key:HL_LANGFUSE_PUBLIC_KEY
+langfuse_secret_key:HL_LANGFUSE_SECRET_KEY
+'
+
+for pair in $map; do
+  file="/run/secrets/${pair%%:*}"
+  var="${pair##*:}"
+  if [ -f "$file" ]; then
+    export "$var=$(cat "$file")"
+  fi
+done
+
+exec "$@"

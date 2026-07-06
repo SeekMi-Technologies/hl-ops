@@ -1,0 +1,7 @@
+# SOPS rules — every *.enc file is encrypted to the fleet age recipient. Generate a key with
+#   age-keygen -o age.key        # keep age.key OFF this repo; put the PUBLIC key below and the
+#                                # PRIVATE key in the CI `production` env secret SOPS_AGE_KEY.
+# Encrypt:  sops --encrypt secrets.plain.env > secrets.enc
+creation_rules:
+  - path_regex: (orgs/.*/secrets\.enc|shared/secrets\.enc)$
+    age: "age1REPLACE_WITH_YOUR_PUBLIC_AGE_RECIPIENT"
