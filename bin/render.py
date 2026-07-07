@@ -102,6 +102,9 @@ def _secret_defs(org: str) -> tuple[dict, list]:
     return defs, mounts
 
 
+PLACEMENT_HOSTNAME = None  # set in main() from orgs/<org>/config.toml [deploy].node_hostname
+
+
 def _service(command: list[str], env: dict, mounts: list, limit_mb: int, *, labels=None) -> dict:
     svc = {
         "image": IMAGE_TAG,
@@ -115,8 +118,12 @@ def _service(command: list[str], env: dict, mounts: list, limit_mb: int, *, labe
         "networks": ["backend", "traefik", "data"],
         "deploy": {
             "replicas": 1,
-            # No node pin: swarm balances org services across nodes. Every node must be able to
-            # pull the image (`docker login ghcr.io` on each) and is on hl-data for PG + traefik-public.
+            # Per-org node pin (orgs/<org>/config.toml [deploy].node_hostname). The fleet is
+            # RAM-tight (~1.86GB/node, a core needs ~1.3GB) and swarm's scheduler accounts only
+            # reservations (not limits), so without a pin it can co-schedule two cores on one
+            # node and OOM. One org per node.
+            **({"placement": {"constraints": [f"node.hostname=={PLACEMENT_HOSTNAME}"]}}
+               if PLACEMENT_HOSTNAME else {}),
             "restart_policy": {"condition": "any"},
             "resources": {"limits": {"memory": f"{limit_mb}M"}},
         },
@@ -127,8 +134,9 @@ def _service(command: list[str], env: dict, mounts: list, limit_mb: int, *, labe
 
 
 def main() -> None:
-    global ORG, IMAGE_TAG
+    global ORG, IMAGE_TAG, PLACEMENT_HOSTNAME
     ORG, IMAGE_TAG = sys.argv[1], sys.argv[2]
+    PLACEMENT_HOSTNAME = _load_toml(ROOT / "orgs" / ORG / "config.toml").get("deploy", {}).get("node_hostname")
     domain = _load_toml(ROOT / "base.toml").get("fleet", {}).get("domain", "<DOMAIN>")
 
     env = _merge_env(ORG, domain)

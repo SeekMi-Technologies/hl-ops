@@ -6,8 +6,6 @@
 # Reference org = acme. Copy this dir to orgs/<new-org>/ to onboard another.
 
 [env]
-# Feishu app IDENTITY (not the secret — that's in secrets.enc). Each org has its own app.
-HL_FEISHU_APP_ID = "cli_aac1e794687b9cb1"
 
 # GitHub action target + ingest scope for this org.
 HL_GITHUB_TARGET_REPO = "https://github.com/SeekMi-Technologies/Hidden_Layer_Internal"
@@ -20,3 +18,8 @@ HL_CORS_ORIGINS = "https://acme.hl.olatech.ai"
 
 # Optional: pin a public URL if it differs from the computed <org>.hl.<domain>.
 # HL_PUBLIC_URL = "https://acme.hl.<DOMAIN>"
+
+[deploy]
+# RAM-tight fleet: pin this org to its own node so two cores never co-schedule
+# and OOM (see render.py). worker node.
+node_hostname = "iZrj90f9nb3lghbl578i61Z"
