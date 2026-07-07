@@ -6,8 +6,12 @@
 # Reference org = acme. Copy this dir to orgs/<new-org>/ to onboard another.
 
 [env]
-# Feishu app IDENTITY (not the secret — that's in secrets.enc). Each org has its own app.
-HL_FEISHU_APP_ID = "cli_aac1e794687b9cb1"
+# Feishu is connected AFTER deploy from the web console ("Connect Feishu" — the link opens
+# Feishu's page to create or pick an app). The app_id + secret land in the org's DB, which the
+# app resolves ahead of env. So no Feishu identity is needed here for the default flow.
+# Legacy/fallback only: to pin a pre-created app via env, uncomment and set the matching
+# feishu_app_secret in secrets.enc.
+# HL_FEISHU_APP_ID = "cli_xxxxxxxxxxxxxxxx"
 
 # GitHub action target + ingest scope for this org.
 HL_GITHUB_TARGET_REPO = "https://github.com/SeekMi-Technologies/Hidden_Layer_Internal"
