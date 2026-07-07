@@ -26,7 +26,7 @@ base.toml               shared non-secret config + [fleet].domain / registry   (
 .sops.yaml              SOPS age recipient rule                                 (EDIT recipient)
 shared/secrets.enc      fleet-wide secrets (DeepSeek/Composio/Langfuse)         (from *.example)
 orgs/<org>/config.toml  per-org non-secret config
-orgs/<org>/secrets.enc  per-org secrets (Feishu app, jwt, pg pw, admin)         (from *.example)
+orgs/<org>/secrets.enc  per-org secrets (jwt, pg pw, admin; Feishu via console) (from *.example)
 traefik/stack.yml       the one-time ingress stack (+ dynamic.yml wildcard cert)
 bin/render.py           authoritative stack generator (base+org → JSON compose)
 bin/hl-entry.sh         container entrypoint: secret files → HL_* env, then exec argv
@@ -65,12 +65,13 @@ push, then `repository_dispatch` → this repo).
 
 ## B. Onboard a new org (~10 min of human input)
 
-1. **Collect the org's inputs** (only manual step): the customer creates a Feishu self-built app
-   and hands over `app_id` + `app_secret` + `encrypt_key` + `verification_token`; pick the slug.
+1. **Pick the slug.** No Feishu app is pre-created anymore — Feishu is connected after deploy from
+   the web console (see step 4), which creates or picks an app on Feishu's side and stores the
+   creds in the org's DB. So there is no pre-deploy Feishu cred collection.
 2. **Add the org dir:**
    ```
    cp -r orgs/acme orgs/<org>
-   # edit orgs/<org>/config.toml  (app_id, github target, ingest, cors)
+   # edit orgs/<org>/config.toml  (github target, ingest, cors)
    cp orgs/<org>/secrets.example.env s.env   # fill; jwt_secret + pg_password fresh & UNIQUE
    sops --encrypt s.env > orgs/<org>/secrets.enc && shred -u s.env
    git add orgs/<org> && git commit -m "onboard <org>" && git push
@@ -79,8 +80,9 @@ push, then `repository_dispatch` → this repo).
    `PG_ADMIN_URL=… PG_HOST=… bin/provision.sh <org> ghcr.io/seekmi-technologies/hidden-layer:main-<sha>`
    — creates DB `hl_<org>` + role, materializes secrets, `hl init-db`, deploys, bootstraps admin.
    Idempotent.
-4. **Verify** — `curl https://<org>.hl.<domain>/healthz` → 200; log into the console; connect
-   Composio/GitHub/Notion there (Tier A live config).
+4. **Verify + connect** — `curl https://<org>.hl.<domain>/healthz` → 200; log into the console;
+   **Connect Feishu** (the link opens Feishu's page — create or pick an app; the bot comes online
+   with no restart), plus Composio/GitHub/Notion — all Tier A live config.
 5. Per-org **code** branch only if this org needs different Python: `git checkout -b org/<org> main`
    in the code repo. Otherwise it runs `main`'s image.
 
