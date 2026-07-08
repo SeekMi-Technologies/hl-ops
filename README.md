@@ -31,6 +31,7 @@ traefik/stack.yml       the one-time ingress stack (+ dynamic.yml wildcard cert)
 bin/render.py           authoritative stack generator (base+org → JSON compose)
 bin/hl-entry.sh         container entrypoint: secret files → HL_* env, then exec argv
 bin/secrets.sh          SOPS → docker secrets (shared | org)
+bin/embedder.sh         shared embedder sidecar ensure/update (idempotent)
 bin/deploy.sh           routine rolling (re)deploy of one org + /healthz smoke
 bin/provision.sh        onboard one org (DB + role + secrets + schema + deploy + admin)
 .github/workflows/      hl-ops deploy pipeline (repository_dispatch / config-push)
@@ -54,11 +55,12 @@ push, then `repository_dispatch` → this repo).
 4. **Traefik** — `docker stack deploy -c traefik/stack.yml traefik`; hit `https://x.hl.<domain>`
    → Traefik 404 proves routing + TLS.
 5. **Shared datastores** — stand up the shared Postgres + pgvector; note host/port.
-6. **Keys** — `age-keygen -o age.key`; put the PUBLIC recipient in `.sops.yaml`, the PRIVATE key
+6. **Shared embedder** — `bin/deploy.sh` calls `bin/embedder.sh <image>` automatically. It creates/updates the fleet-wide `embedder` Swarm service on `hl-data`; org cores use `HL_EMBEDDING_BASE_URL=http://embedder:8100/v1`. Set `HL_EMBEDDER_NODE_HOSTNAME` if it should run somewhere other than the manager running the command.
+7. **Keys** — `age-keygen -o age.key`; put the PUBLIC recipient in `.sops.yaml`, the PRIVATE key
    in the `production` GitHub Environment secret `SOPS_AGE_KEY`.
-7. **Shared secrets** — fill `shared/secrets.example.env` → `sops --encrypt … > shared/secrets.enc`;
+8. **Shared secrets** — fill `shared/secrets.example.env` → `sops --encrypt … > shared/secrets.enc`;
    `bin/secrets.sh shared` (or let the first provision do it).
-8. **CI** — set `production` env secrets on hl-ops (`SSH_HOST/USER/KEY`, `SOPS_AGE_KEY`,
+9. **CI** — set `production` env secrets on hl-ops (`SSH_HOST/USER/KEY`, `SOPS_AGE_KEY`,
    `GHCR_USER/TOKEN`); set `HLOPS_DISPATCH_TOKEN` on the code repo (its
    `.github/workflows/deploy.yml` is already in place — the dispatch step stays inert until
    that token exists).

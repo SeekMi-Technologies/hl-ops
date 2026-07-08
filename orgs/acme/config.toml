@@ -6,6 +6,7 @@
 # Reference org = acme. Copy this dir to orgs/<new-org>/ to onboard another.
 
 [env]
+
 # Feishu is connected AFTER deploy from the web console ("Connect Feishu" — the link opens
 # Feishu's page to create or pick an app). The app_id + secret land in the org's DB, which the
 # app resolves ahead of env. So no Feishu identity is needed here for the default flow.
@@ -24,3 +25,8 @@ HL_CORS_ORIGINS = "https://acme.hl.olatech.ai"
 
 # Optional: pin a public URL if it differs from the computed <org>.hl.<domain>.
 # HL_PUBLIC_URL = "https://acme.hl.<DOMAIN>"
+
+[deploy]
+# RAM-tight fleet: pin this org to its own node so two cores never co-schedule
+# and OOM (see render.py). worker node.
+node_hostname = "iZrj90f9nb3lghbl578i61Z"

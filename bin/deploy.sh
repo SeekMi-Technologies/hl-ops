@@ -14,6 +14,10 @@ IMAGE_TAG="${2:?usage: deploy.sh <org> <image_tag>}"
 DOMAIN="$(sed -n 's/^[[:space:]]*domain[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$HERE/base.toml" | head -1)"
 : "${DOMAIN:=<DOMAIN>}"
 
+# Ensure the shared embedder exists before any org stack points HL_EMBEDDING_BASE_URL at it.
+# The helper is idempotent: it creates the sidecar once, then image-bumps it with deploys.
+"$HERE/bin/embedder.sh" "$IMAGE_TAG"
+
 # Refresh secrets (a config/secret edit may have changed them; no-op if unchanged in effect).
 "$HERE/bin/secrets.sh" org "$ORG"
 
