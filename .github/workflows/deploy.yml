@@ -26,19 +26,26 @@ jobs:
       - id: target
         run: |
           if [ "${{ github.event_name }}" = "repository_dispatch" ]; then
-            echo "org=${{ github.event.client_payload.org }}"            >> "$GITHUB_OUTPUT"
-            echo "image_tag=${{ github.event.client_payload.image_tag }}" >> "$GITHUB_OUTPUT"
+            org="${{ github.event.client_payload.org }}"
+            image_tag="${{ github.event.client_payload.image_tag }}"
           elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "org=${{ inputs.org }}"             >> "$GITHUB_OUTPUT"
-            echo "image_tag=${{ inputs.image_tag }}" >> "$GITHUB_OUTPUT"
+            org="${{ inputs.org }}"
+            image_tag="${{ inputs.image_tag }}"
           else
             # A config/secret push: deduce which org dir changed, redeploy at its CURRENT image.
             org="$(git diff --name-only ${{ github.event.before }} ${{ github.sha }} \
                     | sed -n 's#^orgs/\([^/]*\)/.*#\1#p' | sort -u | head -1)"
             [ -n "$org" ] || { echo "no org dir changed; nothing to deploy"; exit 0; }
-            echo "org=$org" >> "$GITHUB_OUTPUT"
-            echo "image_tag=CURRENT" >> "$GITHUB_OUTPUT"   # deploy.sh resolves running image
+            image_tag="CURRENT"   # deploy.sh resolves running image
           fi
+          # Never deploy an org we don't actually have config for (e.g. a stray "main" from a
+          # manual code-repo run). Blank org -> the Deploy step below is skipped, run stays green.
+          if [ -n "$org" ] && [ ! -d "orgs/$org" ]; then
+            echo "unknown org '$org' (no orgs/$org dir); nothing to deploy"
+            org=""
+          fi
+          echo "org=$org" >> "$GITHUB_OUTPUT"
+          echo "image_tag=$image_tag" >> "$GITHUB_OUTPUT"
 
       - name: Deploy over SSH
         if: steps.target.outputs.org != ''
