@@ -11,6 +11,7 @@ services:
     command: ["hl", "run"]
     environment:                          # merged base.toml + config.toml + computed keys
       HL_TENANT_ID: ${ORG}
+      LANGFUSE_TRACING_ENVIRONMENT: ${ORG}
       HL_PG_DBNAME: hl_${ORG}
       HL_PUBLIC_URL: https://${ORG}.hl.${DOMAIN}
       HL_AUTH_ENABLED: "true"

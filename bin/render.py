@@ -70,6 +70,7 @@ def _merge_env(org: str, domain: str) -> dict[str, str]:
     env = {**base, **org_cfg}
     # Computed, non-overridable — the per-org identity + wiring the substrate owns.
     env["HL_TENANT_ID"] = org
+    env["LANGFUSE_TRACING_ENVIRONMENT"] = org
     env["HL_PG_DBNAME"] = f"hl_{org}"
     env["HL_PG_USER"] = org  # provision.sh creates a scoped role named <org> (pw = pg_password)
     env.setdefault("HL_PUBLIC_URL", f"https://{org}.hl.{domain}")

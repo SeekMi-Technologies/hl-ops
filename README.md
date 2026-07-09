@@ -29,6 +29,7 @@ orgs/<org>/config.toml  per-org non-secret config
 orgs/<org>/secrets.enc  per-org secrets (jwt, pg pw, admin; Feishu via console) (from *.example)
 traefik/stack.yml       the one-time ingress stack (+ dynamic.yml wildcard cert)
 bin/render.py           authoritative stack generator (base+org → JSON compose)
+                        computes LANGFUSE_TRACING_ENVIRONMENT=<org> for native Langfuse slicing
 bin/hl-entry.sh         container entrypoint: secret files → HL_* env, then exec argv
 bin/secrets.sh          SOPS → docker secrets (shared | org)
 bin/embedder.sh         shared embedder sidecar ensure/update (idempotent)
@@ -126,3 +127,4 @@ sessions (expected).
 `jwt_secret` and `pg_password` **must be unique per org** (a shared JWT secret makes tokens
 forgeable across orgs). Platform API keys (DeepSeek/Composio/Langfuse) are shared by decision —
 Composio isolates by per-tenant MCP URL, not by key.
+Langfuse organization slicing is not a secret: render.py injects `LANGFUSE_TRACING_ENVIRONMENT=<org>` into every org service so Langfuse `environment` is the org dimension.
