@@ -17,6 +17,7 @@ fi
 if docker service inspect "$SERVICE" >/dev/null 2>&1; then
   echo "ensuring $SERVICE @ $IMAGE_TAG"
   docker service update --detach=false \
+    --with-registry-auth \
     --image "$IMAGE_TAG" \
     --env-add "HL_EMBEDDING_MODEL=$MODEL" \
     --limit-memory "$MEMORY_LIMIT" \
@@ -29,6 +30,7 @@ if docker service inspect "$SERVICE" >/dev/null 2>&1; then
 else
   echo "creating $SERVICE @ $IMAGE_TAG on $NODE_HOSTNAME"
   docker service create \
+    --with-registry-auth \
     --name "$SERVICE" \
     --constraint "node.hostname==$NODE_HOSTNAME" \
     --network hl-data \

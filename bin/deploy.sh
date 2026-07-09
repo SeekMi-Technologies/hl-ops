@@ -31,7 +31,7 @@ PRESENT_SECRETS="$(docker secret ls --format '{{.Name}}' | paste -sd, -)"
 cd "$HERE"
 docker run --rm -e HL_PRESENT_SECRETS="$PRESENT_SECRETS" -v "$HERE":/ops:ro -w /ops \
   --entrypoint python3 "$IMAGE_TAG" bin/render.py "$ORG" "$IMAGE_TAG" \
-  | docker stack deploy --with-registry-auth --prune -c - "$ORG"
+  | docker stack deploy --with-registry-auth --detach=false --prune -c - "$ORG"
 
 # Smoke: the console /healthz must answer after the rolling update converges.
 url="https://${ORG}.hl.${DOMAIN}/healthz"
