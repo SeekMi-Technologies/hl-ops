@@ -15,7 +15,10 @@ services:
       FLEETBOT_FEISHU_APP_ID: ""        # cli_* of the internal fleet-admin app  (EDIT)
       FLEETBOT_OPS_CHAT_ID: ""          # oc_* of the fleet ops group chat      (EDIT)
       FLEETBOT_ALLOWED_OPEN_IDS: ""     # comma-separated operator open_ids     (EDIT)
-      FLEETBOT_REPO_DIR: /data/hl-ops
+      # MUST be a host-bind at the SAME path inside and out (see volumes): deploy.sh
+      # does `docker run -v "$HERE":/ops` against the HOST daemon, so the repo path the
+      # bot passes must exist on the host too. A named volume would break that.
+      FLEETBOT_REPO_DIR: /opt/hl-fleet/hl-ops
       FLEETBOT_REMOTE_URL: git@github.com:SeekMi-Technologies/hl-ops.git
       FLEETBOT_REGISTRY: ghcr.io/seekmi-technologies/hidden-layer
       FLEETBOT_DOMAIN: olatech.ai
@@ -30,7 +33,9 @@ services:
       - fleetbot_ghcr_token
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - fleetbot_repo:/data
+      # Host bind, identical path both sides — required for deploy.sh's `-v $HERE:/ops`
+      # render step. `mkdir -p /opt/hl-fleet` on the manager once; the bot clones into it.
+      - /opt/hl-fleet:/opt/hl-fleet
     networks:
       - hl-data          # reach shared-postgres by service name for provision.sh
     deploy:
@@ -42,9 +47,6 @@ services:
       resources:
         limits: { memory: 256M }
         reservations: { memory: 128M }
-
-volumes:
-  fleetbot_repo:
 
 networks:
   hl-data:

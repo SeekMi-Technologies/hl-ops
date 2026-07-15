@@ -53,4 +53,7 @@ class RunState:
     def _sweep(self) -> None:
         for token in [t for t, a in self.pending.items() if a.expired]:
             expired = self.pending.pop(token)
-            self.busy_orgs.discard(expired.params.get("org", ""))
+            # Free every org the expired confirm was holding ("orgs" for upgrade-all,
+            # "org" for single-org flows) so a stale card can't wedge the fleet.
+            for org in expired.params.get("orgs") or [expired.params.get("org", "")]:
+                self.busy_orgs.discard(org)

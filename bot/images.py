@@ -50,9 +50,17 @@ async def latest_main_tag(cfg: Config) -> str:
 
 
 async def verify_pullable(cfg: Config, image: str) -> None:
-    """`docker manifest inspect` — fail fast before provision/upgrade touches anything."""
+    """`docker manifest inspect` — fail fast before provision/upgrade touches anything.
+    Logs into GHCR first: the fleet package is private, so an unauthenticated inspect
+    would report every image as missing."""
     if cfg.dry_run:
         return
+    from . import provisioner  # local import — provisioner imports nothing from us
+
+    try:
+        await provisioner.ghcr_login(cfg)
+    except provisioner.ProvisionError as exc:
+        raise ImageError(str(exc.log_tail)) from exc
     proc = await asyncio.create_subprocess_exec(
         "docker", "manifest", "inspect", image,
         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,

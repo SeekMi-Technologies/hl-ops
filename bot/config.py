@@ -62,7 +62,9 @@ class Config:
 
 
 def load() -> Config:
-    repo_dir = Path(os.environ.get("FLEETBOT_REPO_DIR", "/data/hl-ops"))
+    # Must be a host-bind path identical inside/outside the container (stack.yml) —
+    # deploy.sh bind-mounts it into `docker run`, which the HOST daemon resolves.
+    repo_dir = Path(os.environ.get("FLEETBOT_REPO_DIR", "/opt/hl-fleet/hl-ops"))
     registry = os.environ.get(
         "FLEETBOT_REGISTRY", "ghcr.io/seekmi-technologies/hidden-layer"
     )
