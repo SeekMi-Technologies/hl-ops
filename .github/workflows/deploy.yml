@@ -21,6 +21,11 @@ jobs:
     environment: production
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The push path diffs github.event.before..sha to deduce the changed org; the
+          # default depth-1 checkout can't resolve `before`, so that diff came back empty
+          # and every config push silently skipped its deploy (found 2026-07-15).
+          fetch-depth: 0
 
       # Resolve (org, image_tag) from whichever trigger fired.
       - id: target
