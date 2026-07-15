@@ -23,4 +23,5 @@ HL_CORS_ORIGINS = "https://gingiris.hl.olatech.ai"
 # Pinned to box3 (2026-07-15): moved off the swap-pressured manager (~178Mi free)
 # to the fresh worker. render.py now sets honest reservations, so this pin is a
 # choice, not a requirement — drop it once the fleet packs by reservation alone.
+# (CD push-path validation edit 2026-07-15 — comment only, renders identically.)
 node_hostname = "box3"
