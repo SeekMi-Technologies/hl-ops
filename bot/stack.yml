@@ -10,11 +10,11 @@ version: "3.8"
 
 services:
   bot:
-    image: ghcr.io/seekmi-technologies/hl-fleet-bot:latest
+    image: hl-fleet-bot:local
     environment:
-      FLEETBOT_FEISHU_APP_ID: ""        # cli_* of the internal fleet-admin app  (EDIT)
-      FLEETBOT_OPS_CHAT_ID: ""          # oc_* of the fleet ops group chat      (EDIT)
-      FLEETBOT_ALLOWED_OPEN_IDS: ""     # comma-separated operator open_ids     (EDIT)
+      FLEETBOT_FEISHU_APP_ID: "cli_aac1e794687b9cb1"        # cli_* of the internal fleet-admin app  (EDIT)
+      FLEETBOT_OPS_CHAT_ID: "oc_86f6370dd26bf6c138a6b71c32d0a379"          # oc_* of the fleet ops group chat      (EDIT)
+      FLEETBOT_ALLOWED_OPEN_IDS: "ou_ec76eab7fb8e79c7e512459b98e92e45,ou_5522d32f1beb85287cef670f15ade1a6,ou_b47cbfe184a0c9a3411173ba5a79fcbc,ou_248b80ccb7dda69fbfb26ac6f2a64576,ou_37dc5a94342b6bf5e4206016a1183a34"     # comma-separated operator open_ids     (EDIT)
       # MUST be a host-bind at the SAME path inside and out (see volumes): deploy.sh
       # does `docker run -v "$HERE":/ops` against the HOST daemon, so the repo path the
       # bot passes must exist on the host too. A named volume would break that.
@@ -23,8 +23,8 @@ services:
       FLEETBOT_REGISTRY: ghcr.io/seekmi-technologies/hidden-layer
       FLEETBOT_DOMAIN: olatech.ai
       FLEETBOT_PG_HOST: shared-postgres-pgvector
-      FLEETBOT_GHCR_USER: ""            # user the read:packages token belongs to (EDIT)
-      FLEETBOT_DRY_RUN: "0"
+      FLEETBOT_GHCR_USER: "binghan1227"            # user the read:packages token belongs to (EDIT)
+      FLEETBOT_DRY_RUN: "1"
     secrets:
       - fleetbot_feishu_app_secret
       - fleetbot_git_ssh_key

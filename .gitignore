@@ -4,3 +4,5 @@ secrets.plain.env
 age.key
 *.pem
 key
+fleetbot_deploy_key
+fleetbot_deploy_key.pub
