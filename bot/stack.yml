@@ -24,10 +24,12 @@ services:
       FLEETBOT_DOMAIN: olatech.ai
       FLEETBOT_PG_HOST: shared-postgres-pgvector
       FLEETBOT_GHCR_USER: "binghan1227"            # user the read:packages token belongs to (EDIT)
-      FLEETBOT_DRY_RUN: "1"
+      FLEETBOT_DRY_RUN: "0"
     secrets:
       - fleetbot_feishu_app_secret
-      - fleetbot_git_ssh_key
+      # ssh refuses a world-readable private key; docker defaults secrets to 0444
+      - source: fleetbot_git_ssh_key
+        mode: 0o400
       - fleetbot_age_key
       - fleetbot_pg_admin_url
       - fleetbot_ghcr_token
@@ -36,9 +38,6 @@ services:
       # Host bind, identical path both sides — required for deploy.sh's `-v $HERE:/ops`
       # render step. `mkdir -p /opt/hl-fleet` on the manager once; the bot clones into it.
       - /opt/hl-fleet:/opt/hl-fleet
-      # The working clone origins from this repo (same path inside/outside) until
-      # the GitHub deploy key is registered; read-only — pushes go to GitHub only.
-      - /srv/hl-ops:/srv/hl-ops:ro
     networks:
       - hl-data          # reach shared-postgres by service name for provision.sh
     deploy:
