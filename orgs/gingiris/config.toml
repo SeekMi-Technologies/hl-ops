@@ -20,6 +20,7 @@ HL_CORS_ORIGINS = "https://gingiris.hl.olatech.ai"
 # HL_PUBLIC_URL = "https://acme.hl.<DOMAIN>"
 
 [deploy]
-# RAM-tight fleet: pin this org to its own node so two cores never co-schedule
-# and OOM (see render.py). manager node.
-node_hostname = "iZrj91lk9f0by9emil1f68Z"
+# Pinned to box3 (2026-07-15): moved off the swap-pressured manager (~178Mi free)
+# to the fresh worker. render.py now sets honest reservations, so this pin is a
+# choice, not a requirement — drop it once the fleet packs by reservation alone.
+node_hostname = "box3"
