@@ -63,7 +63,11 @@ jobs:
             "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
             "export SOPS_AGE_KEY='$SOPS_AGE_KEY'; cd ~/hl-ops && \
              if [ '$IMAGE_TAG' = 'CURRENT' ]; then \
-               IMAGE_TAG=\$(docker service inspect --format '{{ (index .Spec.TaskTemplate.ContainerSpec.Image) }}' ${ORG}_core | sed 's/@.*//'); \
+               IMAGE_TAG=\$(docker service inspect --format '{{ (index .Spec.TaskTemplate.ContainerSpec.Image) }}' ${ORG}_core 2>/dev/null | sed 's/@.*//'); \
+               if [ -z \"\$IMAGE_TAG\" ]; then \
+                 echo \"org $ORG not provisioned yet (no ${ORG}_core service); skipping — onboard via the fleet bot or bin/provision.sh\"; \
+                 exit 0; \
+               fi; \
              else IMAGE_TAG='$IMAGE_TAG'; fi; \
              docker login ghcr.io -u '${{ secrets.GHCR_USER }}' -p '${{ secrets.GHCR_TOKEN }}'; \
              bin/deploy.sh '$ORG' \"\$IMAGE_TAG\""

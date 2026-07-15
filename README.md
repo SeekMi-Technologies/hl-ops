@@ -35,6 +35,7 @@ bin/secrets.sh          SOPS → docker secrets (shared | org)
 bin/embedder.sh         shared embedder sidecar ensure/update (idempotent)
 bin/deploy.sh           routine rolling (re)deploy of one org + /healthz smoke
 bin/provision.sh        onboard one org (DB + role + secrets + schema + deploy + admin)
+bot/                    fleet-admin Feishu bot: one-click onboarding + upgrades (see §G)
 .github/workflows/      hl-ops deploy pipeline (repository_dispatch / config-push)
 ```
 
@@ -67,6 +68,10 @@ push, then `repository_dispatch` → this repo).
    that token exists).
 
 ## B. Onboard a new org (~10 min of human input)
+
+> **Preferred path:** `deploy <org> <admin_email>` in the fleet-bot ops chat does all of
+> the below in one confirmed click — see §G. The manual steps remain the reference (and
+> the fallback if the bot is down).
 
 1. **Pick the slug.** No Feishu app is pre-created anymore — Feishu is connected after deploy from
    the web console (see step 4), which creates or picks an app on Feishu's side and stores the
@@ -114,6 +119,40 @@ sessions (expected).
 - **Logs:** `docker service logs -f <org>_core`.
 - **Offboard:** `docker stack rm <org>`; `docker secret rm <org>_*`; `DROP DATABASE hl_<org>`
   + drop the pgvector collection; `git rm -r orgs/<org>`. Wildcard DNS unchanged.
+
+## G. Fleet bot (one-click onboarding + upgrades)
+
+An always-on Feishu bot (`bot/`, one small Swarm service on the manager) that fronts the
+scripts above for the internal ops team. Commands (ops group chat only, operator
+allowlist, every action behind a confirm card):
+
+- `deploy <org> <admin_email> [repo] [image]` — full §B onboarding: generates
+  `orgs/<org>/` (fresh sops-encrypted secrets), commits + pushes it (`[skip ci]`, the
+  commit names the requester — that push IS the audit trail), runs `bin/provision.sh`
+  with a live progress card, then posts the console URL and DMs the admin password to
+  the requester exactly once. The org connects its own Feishu app afterwards from the
+  console ("Connect Feishu") — the bot never touches org Feishu creds.
+- `retry <org>` — re-run provisioning after a failure (provision.sh is idempotent).
+- `redeploy <org>` — rolling redeploy at the org's current image (config pickup).
+- `upgrade <org>|all` — roll org(s) onto the newest shared `main-<sha>` image (built by
+  the code repo on every main push; building and rolling out are deliberately separate).
+  `upgrade all` skips orgs with `[deploy].image_channel = "org"` (custom code branch)
+  and stops on the first failed smoke.
+
+**Fleet image policy:** all orgs run the same `main-<sha>` image. A per-org `org/<org>`
+code branch (and its `<org>-<sha>` image) is the escape hatch only; mark such orgs
+`image_channel = "org"` in their config.toml.
+
+**Setup (one-time):** create the internal fleet-admin Feishu app (bot capability,
+`im:message` send/receive, long-connection events); create an hl-ops write deploy key;
+fill `bot/secrets.example.env` → `bot/secrets.enc` (sops); on the manager:
+`bin/secrets.sh bot`, build `bot/Dockerfile`, edit the `EDIT` fields in `bot/stack.yml`,
+`docker stack deploy -c bot/stack.yml fleetbot`. Set `FLEETBOT_DRY_RUN=1` for a full
+no-mutation rehearsal first.
+
+**Trust model:** the bot container concentrates fleet powers (docker socket, age key,
+PG admin URL) — the direct-exec design decision. The two authz gates (ops chat AND
+allowlist) are therefore load-bearing; keep the operator list short and the image patched.
 
 ---
 
