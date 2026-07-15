@@ -1,0 +1,104 @@
+"""Fleet-bot configuration — env + docker-secret files, resolved once at process start.
+
+Secrets follow the fleet convention: mounted at /run/secrets/<name> (stack.yml), never in
+env where `docker inspect` would show them. Env holds only non-secret wiring. Fail-closed:
+a missing required value aborts boot with a message naming exactly what to set.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+SECRETS_DIR = Path(os.environ.get("FLEETBOT_SECRETS_DIR", "/run/secrets"))
+
+
+def _secret(name: str, *, required: bool = True) -> str:
+    path = SECRETS_DIR / name
+    if path.exists():
+        return path.read_text().strip()
+    # Local/dev fallback: FLEETBOT_<NAME> env (dry-run without swarm secrets).
+    value = os.environ.get(f"FLEETBOT_{name.upper()}", "")
+    if not value and required:
+        raise SystemExit(f"fleet bot: missing secret {path} (or FLEETBOT_{name.upper()})")
+    return value
+
+
+@dataclass(frozen=True)
+class Config:
+    # --- Feishu identity (the bot's OWN internal app, pre-created in the SeekMi tenant) ---
+    feishu_app_id: str
+    feishu_app_secret: str
+    feishu_domain: str  # "feishu" | "lark"
+
+    # --- authz: BOTH gates must pass (deny-by-default) ---
+    ops_chat_id: str                 # the one group chat the bot acts in (oc_*)
+    allowed_open_ids: frozenset[str]  # operators allowed to command + confirm
+
+    # --- fleet powers (used by provision/upgrade subprocesses) ---
+    pg_admin_url: str
+    pg_host: str
+    pg_port: str
+    age_key: str        # age PRIVATE key content → SOPS_AGE_KEY for provision.sh
+    ghcr_token: str     # read:packages — image tag resolution + docker login
+    ghcr_user: str
+    git_ssh_key_path: Path  # hl-ops write deploy key (mounted secret file, used via GIT_SSH_COMMAND)
+
+    # --- repo/fleet wiring ---
+    repo_dir: Path      # working clone of hl-ops (volume)
+    remote_url: str     # ssh remote for pushes
+    registry: str       # e.g. ghcr.io/seekmi-technologies/hidden-layer
+    domain: str         # fleet apex, e.g. olatech.ai
+
+    dry_run: bool = False
+    poll_interval_s: float = field(default=5.0)
+
+    @property
+    def registry_package(self) -> tuple[str, str]:
+        """("seekmi-technologies", "hidden-layer") from the registry ref."""
+        _, _, rest = self.registry.partition("ghcr.io/")
+        owner, _, package = rest.partition("/")
+        return owner, package
+
+
+def load() -> Config:
+    # Must be a host-bind path identical inside/outside the container (stack.yml) —
+    # deploy.sh bind-mounts it into `docker run`, which the HOST daemon resolves.
+    repo_dir = Path(os.environ.get("FLEETBOT_REPO_DIR", "/opt/hl-fleet/hl-ops"))
+    registry = os.environ.get(
+        "FLEETBOT_REGISTRY", "ghcr.io/seekmi-technologies/hidden-layer"
+    )
+    allowed = frozenset(
+        filter(None, (s.strip() for s in
+                      os.environ.get("FLEETBOT_ALLOWED_OPEN_IDS", "").split(",")))
+    )
+    ops_chat_id = os.environ.get("FLEETBOT_OPS_CHAT_ID", "")
+    if not ops_chat_id or not allowed:
+        raise SystemExit(
+            "fleet bot: FLEETBOT_OPS_CHAT_ID and FLEETBOT_ALLOWED_OPEN_IDS are required "
+            "(deny-by-default authz — an unconfigured bot must not act)"
+        )
+    return Config(
+        feishu_app_id=os.environ.get("FLEETBOT_FEISHU_APP_ID", "")
+        or _secret("fleetbot_feishu_app_id"),
+        feishu_app_secret=_secret("fleetbot_feishu_app_secret"),
+        feishu_domain=os.environ.get("FLEETBOT_FEISHU_DOMAIN", "feishu"),
+        ops_chat_id=ops_chat_id,
+        allowed_open_ids=allowed,
+        pg_admin_url=_secret("fleetbot_pg_admin_url"),
+        pg_host=os.environ.get("FLEETBOT_PG_HOST", "")
+        or _secret("fleetbot_pg_host", required=False)
+        or "shared-postgres-pgvector",
+        pg_port=os.environ.get("FLEETBOT_PG_PORT", "5432"),
+        age_key=_secret("fleetbot_age_key"),
+        ghcr_token=_secret("fleetbot_ghcr_token"),
+        ghcr_user=os.environ.get("FLEETBOT_GHCR_USER", "seekmi-fleet-bot"),
+        git_ssh_key_path=SECRETS_DIR / "fleetbot_git_ssh_key",
+        repo_dir=repo_dir,
+        remote_url=os.environ.get(
+            "FLEETBOT_REMOTE_URL", "git@github.com:SeekMi-Technologies/hl-ops.git"
+        ),
+        registry=registry,
+        domain=os.environ.get("FLEETBOT_DOMAIN", "olatech.ai"),
+        dry_run=os.environ.get("FLEETBOT_DRY_RUN", "") not in ("", "0", "false"),
+    )

@@ -106,7 +106,9 @@ def _secret_defs(org: str) -> tuple[dict, list]:
 PLACEMENT_HOSTNAME = None  # set in main() from orgs/<org>/config.toml [deploy].node_hostname
 
 
-def _service(command: list[str], env: dict, mounts: list, limit_mb: int, *, labels=None) -> dict:
+def _service(
+    command: list[str], env: dict, mounts: list, limit_mb: int, *, reserve_mb: int = 0, labels=None
+) -> dict:
     svc = {
         "image": IMAGE_TAG,
         # The shim exports /run/secrets/* → HL_* then `exec "$@"` (the argv below, incl `hl`).
@@ -119,14 +121,20 @@ def _service(command: list[str], env: dict, mounts: list, limit_mb: int, *, labe
         "networks": ["backend", "traefik", "data"],
         "deploy": {
             "replicas": 1,
-            # Per-org node pin (orgs/<org>/config.toml [deploy].node_hostname). The fleet is
-            # RAM-tight (~1.86GB/node, a core needs ~1.3GB) and swarm's scheduler accounts only
-            # reservations (not limits), so without a pin it can co-schedule two cores on one
-            # node and OOM. One org per node.
+            # Optional per-org node pin (orgs/<org>/config.toml [deploy].node_hostname). With
+            # honest reservations below, swarm packs by reservation and the pin is no longer
+            # required — keep it only for orgs that need a specific box (2026-07-13 fleet
+            # measurement: a core actually runs 364–530 MiB, peaks ~535; the old 1300M limit
+            # predates the embedder decoupling).
             **({"placement": {"constraints": [f"node.hostname=={PLACEMENT_HOSTNAME}"]}}
                if PLACEMENT_HOSTNAME else {}),
             "restart_policy": {"condition": "any"},
-            "resources": {"limits": {"memory": f"{limit_mb}M"}},
+            # Reservation is what swarm's scheduler actually accounts when placing tasks —
+            # without it the pin was the only packing control. Limit stays above measured peaks.
+            "resources": {
+                "limits": {"memory": f"{limit_mb}M"},
+                **({"reservations": {"memory": f"{reserve_mb}M"}} if reserve_mb else {}),
+            },
         },
     }
     if labels:
@@ -159,7 +167,7 @@ def main() -> None:
         # console) and drives ingest internally. There is no separate watch/ingest-notion command
         # anymore (removed after 071b1e8), so no watcher/notion services.
         "services": {
-            "core": _service(["hl", "run"], env, mounts, 1300, labels=core_labels),
+            "core": _service(["hl", "run"], env, mounts, 768, reserve_mb=640, labels=core_labels),
         },
         "networks": {
             "backend": {"driver": "overlay"},

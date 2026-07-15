@@ -51,5 +51,10 @@ case "${1:-}" in
     echo "materializing secrets for $org"
     _apply <($SOPS_DEC "$HERE/orgs/$org/secrets.enc") "${org}_"
     ;;
-  *) echo "usage: secrets.sh {shared|org <org>}" >&2; exit 2 ;;
+  bot)
+    # The fleet bot's own secrets (bot/secrets.enc keys are already fleetbot_-prefixed).
+    echo "materializing fleet-bot secrets"
+    _apply <($SOPS_DEC "$HERE/bot/secrets.enc") ""
+    ;;
+  *) echo "usage: secrets.sh {shared|org <org>|bot}" >&2; exit 2 ;;
 esac

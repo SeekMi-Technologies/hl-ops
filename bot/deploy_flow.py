@@ -1,0 +1,259 @@
+"""The onboarding state machine: deploy / retry / redeploy.
+
+deploy <org>:  validate → confirm card → generate org files → commit+push (audit trail,
+               BEFORE provisioning) → provision.sh with live progress card → verify
+               /healthz → success card + one-time password DM to the requester.
+retry <org>:   org dir exists but the org isn't healthy → re-run provision.sh (idempotent).
+redeploy <org>: healthy org, rolling redeploy at its CURRENT image (config pickup).
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import urllib.request
+
+from . import cards, gitops, images, orggen, provisioner
+from .config import Config
+from .state import PendingAction, RunState
+
+log = logging.getLogger("fleetbot.deploy")
+
+
+class Channel:
+    """The minimal outbound surface flows need — implemented by app.FleetBot."""
+
+    async def send(self, chat_id: str, text: str) -> str | None: ...
+    async def send_card(self, chat_id: str, card: dict) -> str | None: ...
+    async def update_card(self, message_id: str, card: dict) -> None: ...
+
+
+async def _healthz_ok(org: str, domain: str) -> bool:
+    def probe() -> bool:
+        try:
+            with urllib.request.urlopen(
+                f"https://{org}.hl.{domain}/healthz", timeout=5
+            ) as resp:
+                return resp.status == 200
+        except Exception:
+            return False
+    return await asyncio.get_running_loop().run_in_executor(None, probe)
+
+
+class DeployFlow:
+    def __init__(self, cfg: Config, channel: Channel, state: RunState) -> None:
+        self.cfg = cfg
+        self.channel = channel
+        self.state = state
+
+    # ------------------------------------------------------------ command entry
+
+    async def request_deploy(self, *, chat_id: str, requester: str, org: str,
+                             admin_email: str, github_repo: str, image: str | None) -> None:
+        """Validate and post the confirm card. Nothing is mutated until Confirm."""
+        await gitops.refresh(self.cfg)
+        try:
+            orggen.validate_slug(org, self.cfg.repo_dir)
+        except orggen.OrgGenError as exc:
+            await self.channel.send(chat_id, f"❌ {exc}")
+            return
+        if org in self.state.busy_orgs:
+            await self.channel.send(chat_id, f"❌ a flow for `{org}` is already in flight")
+            return
+        try:
+            resolved = image or await images.latest_main_tag(self.cfg)
+            await images.verify_pullable(self.cfg, resolved)
+        except images.ImageError as exc:
+            await self.channel.send(chat_id, f"❌ {exc}")
+            return
+
+        self.state.busy_orgs.add(org)
+        token = self.state.add_pending(PendingAction(
+            kind="deploy",
+            params={"org": org, "admin_email": admin_email,
+                    "github_repo": github_repo, "image": resolved, "chat_id": chat_id},
+            requester_open_id=requester,
+        ))
+        await self.channel.send_card(chat_id, cards.confirm_action(
+            title=f"Onboard new org: {org}",
+            body_md=(
+                f"**Org:** `{org}` → https://{org}.hl.{self.cfg.domain}\n"
+                f"**Admin:** {admin_email}\n"
+                f"**Target repo:** {github_repo}\n"
+                f"**Image:** `{resolved}`\n\n"
+                "Creates the org's database, secrets, and Swarm stack. Idempotent — "
+                "safe to retry on failure."
+            ),
+            token=token,
+        ))
+
+    async def request_retry(self, *, chat_id: str, requester: str, org: str) -> None:
+        await gitops.refresh(self.cfg)
+        if org not in gitops.list_orgs(self.cfg.repo_dir):
+            await self.channel.send(chat_id, f"❌ no orgs/{org} — use `deploy {org}`")
+            return
+        if org in self.state.busy_orgs:
+            await self.channel.send(chat_id, f"❌ a flow for `{org}` is already in flight")
+            return
+        image = await images.current_image(org) or await images.latest_main_tag(self.cfg)
+        self.state.busy_orgs.add(org)
+        token = self.state.add_pending(PendingAction(
+            kind="retry",
+            params={"org": org, "image": image, "chat_id": chat_id},
+            requester_open_id=requester,
+        ))
+        await self.channel.send_card(chat_id, cards.confirm_action(
+            title=f"Retry provisioning: {org}",
+            body_md=f"Re-run provision.sh for `{org}` at `{image}` (idempotent).",
+            token=token,
+        ))
+
+    async def request_redeploy(self, *, chat_id: str, requester: str, org: str) -> None:
+        await gitops.refresh(self.cfg)
+        if org not in gitops.list_orgs(self.cfg.repo_dir):
+            await self.channel.send(chat_id, f"❌ no orgs/{org} — use `deploy {org}`")
+            return
+        image = await images.current_image(org)
+        if image is None:
+            await self.channel.send(
+                chat_id, f"❌ `{org}` has no running service — use `retry {org}`")
+            return
+        if org in self.state.busy_orgs:
+            await self.channel.send(chat_id, f"❌ a flow for `{org}` is already in flight")
+            return
+        self.state.busy_orgs.add(org)
+        token = self.state.add_pending(PendingAction(
+            kind="redeploy",
+            params={"org": org, "image": image, "chat_id": chat_id},
+            requester_open_id=requester,
+        ))
+        await self.channel.send_card(chat_id, cards.confirm_action(
+            title=f"Redeploy: {org}",
+            body_md=f"Rolling redeploy of `{org}` at its current image `{image}`.",
+            token=token,
+        ))
+
+    # ------------------------------------------------------------ confirm entry
+
+    async def execute(self, action: PendingAction) -> None:
+        """Runs after an authorized Confirm tap. Owns busy_orgs cleanup."""
+        org = action.params["org"]
+        try:
+            if action.kind == "deploy":
+                await self._execute_deploy(action)
+            else:  # retry | redeploy share the "existing org" path
+                await self._execute_existing(action)
+        finally:
+            self.state.busy_orgs.discard(org)
+
+    async def _execute_deploy(self, action: PendingAction) -> None:
+        p = action.params
+        org, chat_id, image = p["org"], p["chat_id"], p["image"]
+
+        # 1. Generate org files in the fresh clone; re-validate post-refresh (a racing
+        #    manual onboarding may have landed since the confirm card went out).
+        await gitops.refresh(self.cfg)
+        try:
+            generated = orggen.generate(
+                repo_dir=self.cfg.repo_dir, org=org, domain=self.cfg.domain,
+                admin_email=p["admin_email"], github_repo=p["github_repo"],
+            )
+        except orggen.OrgGenError as exc:
+            await self.channel.send(chat_id, f"❌ {exc}")
+            return
+
+        # 2. Audit trail BEFORE provisioning: the commit names the requester.
+        if self.cfg.dry_run:
+            sha = "dry-run"
+        else:
+            sha = await gitops.commit_and_push(self.cfg, paths=[f"orgs/{org}"],
+                message=f"[skip ci] onboard {org} via fleet bot "
+                        f"(requested by {action.requester_open_id})")
+
+        progress_id = await self.channel.send_card(chat_id, cards.progress(
+            title=f"Onboarding {org}", done=["queued"], current="db",
+            note=f"config commit `{sha}` · image `{image}`",
+        ))
+
+        # 3. Provision with live stage updates (serialized fleet-wide).
+        ok = await self._run(progress_id, f"Onboarding {org}",
+                             provisioner.provision, org, image, chat_id,
+                             retry_kind="retry")
+        if not ok:
+            return
+
+        # 4. Belt-and-braces beyond deploy.sh's own smoke.
+        healthy = self.cfg.dry_run or await _healthz_ok(org, self.cfg.domain)
+        if not healthy:
+            await self.channel.send(
+                chat_id, f"⚠️ provision finished but /healthz is not answering yet — "
+                         f"check `docker service ps {org}_core`")
+
+        await self.channel.send_card(chat_id, cards.success(
+            org=org, domain=self.cfg.domain,
+            admin_email=generated.admin_email, image=image,
+        ))
+        # 5. The password leaves the process exactly once: a DM to the requester.
+        await self.channel.send(
+            action.requester_open_id,
+            f"One-time admin credentials for **{org}** "
+            f"(https://{org}.hl.{self.cfg.domain}):\n"
+            f"email: `{generated.admin_email}`\npassword: `{generated.admin_password}`\n\n"
+            f"Rotate it after first login (Account page).",
+        )
+
+    async def _execute_existing(self, action: PendingAction) -> None:
+        p = action.params
+        org, chat_id, image = p["org"], p["chat_id"], p["image"]
+        title = f"{'Retry' if action.kind == 'retry' else 'Redeploy'}: {org}"
+        script = provisioner.provision if action.kind == "retry" else provisioner.deploy
+        done = ["queued"] if action.kind == "retry" else ["queued", "db", "secrets", "schema"]
+        progress_id = await self.channel.send_card(chat_id, cards.progress(
+            title=title, done=done,
+            current="db" if action.kind == "retry" else "deploy",
+            note=f"image `{image}`",
+        ))
+        ok = await self._run(progress_id, title, script, org, image, chat_id,
+                             retry_kind=action.kind)
+        if ok:
+            await self.channel.send(
+                chat_id, f"✅ `{org}` {action.kind} done — "
+                         f"https://{org}.hl.{self.cfg.domain}/healthz is green")
+
+    async def _run(self, progress_id: str | None, title: str, script, org: str,
+                   image: str, chat_id: str, *, retry_kind: str) -> bool:
+        """Run one provision/deploy subprocess with live card updates. True = success."""
+        done: list[str] = ["queued"]
+        current: list[str | None] = [None]
+
+        def on_stage(stage: str) -> None:
+            if current[0]:
+                done.append(current[0])
+            current[0] = stage
+            if progress_id:
+                asyncio.get_running_loop().create_task(
+                    self.channel.update_card(progress_id, cards.progress(
+                        title=title, done=done, current=stage,
+                        note=f"image `{image}`")))
+
+        try:
+            async with self.state.exec_lock:
+                await script(self.cfg, org, image, on_stage)
+        except provisioner.ProvisionError as exc:
+            retry_token = self.state.add_pending(PendingAction(
+                kind=retry_kind, params={"org": org, "image": image, "chat_id": chat_id},
+                requester_open_id="",  # whoever taps Retry is re-authorized at tap time
+            ))
+            failure_card = cards.failure(title=title, stage=exc.stage,
+                                         log_tail=exc.log_tail, token=retry_token)
+            if progress_id:
+                await self.channel.update_card(progress_id, failure_card)
+            else:
+                await self.channel.send_card(chat_id, failure_card)
+            return False
+        if current[0]:
+            done.append(current[0])
+        if progress_id:
+            await self.channel.update_card(progress_id, cards.progress(
+                title=title, done=done + [k for k, _ in cards.STAGES],
+                current=None, note="all stages complete"))
+        return True

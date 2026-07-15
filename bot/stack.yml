@@ -1,0 +1,60 @@
+# Fleet bot — one always-on service on the manager. Deploy (from the repo root, manager):
+#   bin/secrets.sh bot                       # materialize fleetbot_* docker secrets first
+#   docker stack deploy -c bot/stack.yml fleetbot
+#
+# No Traefik label / published port: Feishu events arrive over the bot's OUTBOUND WS
+# long-connection. The docker socket mount + the fleetbot_* secrets are the fleet powers
+# the direct-exec design puts in this one container — keep this stack manager-pinned and
+# this image patched.
+version: "3.8"
+
+services:
+  bot:
+    image: ghcr.io/seekmi-technologies/hl-fleet-bot:latest
+    environment:
+      FLEETBOT_FEISHU_APP_ID: ""        # cli_* of the internal fleet-admin app  (EDIT)
+      FLEETBOT_OPS_CHAT_ID: ""          # oc_* of the fleet ops group chat      (EDIT)
+      FLEETBOT_ALLOWED_OPEN_IDS: ""     # comma-separated operator open_ids     (EDIT)
+      # MUST be a host-bind at the SAME path inside and out (see volumes): deploy.sh
+      # does `docker run -v "$HERE":/ops` against the HOST daemon, so the repo path the
+      # bot passes must exist on the host too. A named volume would break that.
+      FLEETBOT_REPO_DIR: /opt/hl-fleet/hl-ops
+      FLEETBOT_REMOTE_URL: git@github.com:SeekMi-Technologies/hl-ops.git
+      FLEETBOT_REGISTRY: ghcr.io/seekmi-technologies/hidden-layer
+      FLEETBOT_DOMAIN: olatech.ai
+      FLEETBOT_PG_HOST: shared-postgres-pgvector
+      FLEETBOT_GHCR_USER: ""            # user the read:packages token belongs to (EDIT)
+      FLEETBOT_DRY_RUN: "0"
+    secrets:
+      - fleetbot_feishu_app_secret
+      - fleetbot_git_ssh_key
+      - fleetbot_age_key
+      - fleetbot_pg_admin_url
+      - fleetbot_ghcr_token
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Host bind, identical path both sides — required for deploy.sh's `-v $HERE:/ops`
+      # render step. `mkdir -p /opt/hl-fleet` on the manager once; the bot clones into it.
+      - /opt/hl-fleet:/opt/hl-fleet
+    networks:
+      - hl-data          # reach shared-postgres by service name for provision.sh
+    deploy:
+      replicas: 1
+      placement:
+        constraints: ["node.role == manager"]
+      restart_policy:
+        condition: any
+      resources:
+        limits: { memory: 256M }
+        reservations: { memory: 128M }
+
+networks:
+  hl-data:
+    external: true
+
+secrets:
+  fleetbot_feishu_app_secret: { external: true }
+  fleetbot_git_ssh_key: { external: true }
+  fleetbot_age_key: { external: true }
+  fleetbot_pg_admin_url: { external: true }
+  fleetbot_ghcr_token: { external: true }
