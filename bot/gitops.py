@@ -62,6 +62,9 @@ async def refresh(cfg: Config) -> None:
     """Bring the clone up to date before any read or write decision."""
     await _git(cfg, "fetch", "origin", "main")
     await _git(cfg, "reset", "--hard", "origin/main")
+    # Drop uncommitted org dirs left by a crashed or dry-run flow — reset --hard
+    # keeps untracked files, and a stale orgs/<slug>/ would wedge that slug forever.
+    await _git(cfg, "clean", "-fd", "--", "orgs")
 
 
 async def commit_and_push(cfg: Config, *, paths: list[str], message: str) -> str:
