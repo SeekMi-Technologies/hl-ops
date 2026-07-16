@@ -15,6 +15,7 @@ Usage:  render.py <org> <image_tag>   # e.g. render.py acme ghcr.io/…/hidden-l
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -22,6 +23,10 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+# docker configs are immutable — version the shim's config name by content, so a changed
+# hl-entry.sh deploys as a NEW config instead of failing "only updates to Labels are allowed".
+ENTRY_NAME = f"hl_entry_{hashlib.sha256((ROOT / 'bin' / 'hl-entry.sh').read_bytes()).hexdigest()[:8]}"
 
 # deploy.sh sets HL_PRESENT_SECRETS to the comma-list of docker secrets that actually exist, so
 # we only declare/attach a secret the operator provided. Optional platform keys (langfuse,
@@ -117,7 +122,7 @@ def _service(
         "command": command,
         "environment": env,
         "secrets": mounts,
-        "configs": [{"source": f"{ORG}_hl_entry", "target": "/usr/local/bin/hl-entry.sh", "mode": 0o555}],
+        "configs": [{"source": f"{ORG}_{ENTRY_NAME}", "target": "/usr/local/bin/hl-entry.sh", "mode": 0o555}],
         # `data` = the hl-data overlay carrying the shared PG (reachable by name on any node).
         "networks": ["backend", "traefik", "data"],
         "deploy": {
@@ -180,7 +185,7 @@ def main() -> None:
             # Relative on purpose: render may run inside the app image (Python 3.12), but
             # `docker stack deploy` reads this file on the HOST. deploy.sh cd's to the hl-ops
             # root first, so a repo-relative path resolves correctly there.
-            f"{ORG}_hl_entry": {"file": "./bin/hl-entry.sh"},
+            f"{ORG}_{ENTRY_NAME}": {"file": "./bin/hl-entry.sh"},
         },
     }
     json.dump(stack, sys.stdout, indent=2)

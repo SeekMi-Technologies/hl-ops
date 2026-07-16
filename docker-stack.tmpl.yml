@@ -21,7 +21,7 @@ services:
               deepseek_api_key, composio_api_key, composio_webhook_secret,
               langfuse_public_key, langfuse_secret_key, stripe_secret_key]
     configs:
-      - source: ${ORG}_hl_entry
+      - source: ${ORG}_hl_entry_${SHIM_SHA8}   # name versioned by shim content (configs are immutable)
         target: /usr/local/bin/hl-entry.sh
         mode: 0555
     networks: [backend, traefik]
@@ -56,4 +56,4 @@ secrets:                                  # all external — created by bin/secr
   # … per-org secrets prefixed <org>_ , shared secrets bare …
 
 configs:
-  ${ORG}_hl_entry: { file: ./bin/hl-entry.sh }
+  ${ORG}_hl_entry_${SHIM_SHA8}: { file: ./bin/hl-entry.sh }
