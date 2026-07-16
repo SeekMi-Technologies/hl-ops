@@ -52,6 +52,7 @@ SHARED_SECRETS = {
     "composio_webhook_secret": "composio_webhook_secret",
     "langfuse_public_key": "langfuse_public_key",
     "langfuse_secret_key": "langfuse_secret_key",
+    "stripe_secret_key": "stripe_secret_key",
 }
 
 

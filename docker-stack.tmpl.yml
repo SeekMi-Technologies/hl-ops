@@ -19,7 +19,7 @@ services:
     secrets: [feishu_app_secret, feishu_encrypt_key, feishu_verification_token,
               jwt_secret, pg_password, admin_password,
               deepseek_api_key, composio_api_key, composio_webhook_secret,
-              langfuse_public_key, langfuse_secret_key]
+              langfuse_public_key, langfuse_secret_key, stripe_secret_key]
     configs:
       - source: ${ORG}_hl_entry
         target: /usr/local/bin/hl-entry.sh
