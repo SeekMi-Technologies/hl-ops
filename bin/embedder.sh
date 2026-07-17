@@ -48,4 +48,7 @@ else
     "$IMAGE_TAG" hidden_layer.memory.embedder_server:app --host 0.0.0.0 --port 8100
 fi
 
-curl -fsS --max-time 5 http://localhost:8100/health >/dev/null
+# No external smoke here on purpose: create/update above run attached, and swarm only
+# converges once the container health-cmd (same /health probe, correct netns) passes.
+# A host-side `curl localhost:8100` breaks the bot lane, which runs this script inside
+# a container without host networking (issue #6).
