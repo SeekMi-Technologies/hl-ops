@@ -7,6 +7,8 @@ only exported to provision.sh, which decrypts).
 """
 from __future__ import annotations
 
+import asyncio
+import os
 import re
 import secrets as pysecrets
 import string
@@ -131,3 +133,37 @@ def generate(
     (org_dir / "secrets.enc").write_bytes(result.stdout)
 
     return GeneratedOrg(org=org, admin_email=admin_email, admin_password=admin_password)
+
+
+async def read_admin_creds(
+    repo_dir: Path, org: str, age_key: str
+) -> tuple[str, str] | None:
+    """Decrypt orgs/<org>/secrets.enc → (admin_email, admin_password).
+
+    None when the file is missing or carries no admin creds (manually onboarded orgs).
+    Decryption needs the private age key — same key provision.sh gets. Plaintext stays
+    in memory, same discipline as generate().
+    """
+    enc = repo_dir / "orgs" / org / "secrets.enc"
+    if not enc.exists():
+        return None
+    proc = await asyncio.create_subprocess_exec(
+        "sops", "--decrypt", "--input-type", "dotenv", "--output-type", "dotenv",
+        str(enc),
+        cwd=repo_dir,
+        env={
+            **{k: v for k, v in os.environ.items() if k in ("PATH", "HOME")},
+            "SOPS_AGE_KEY": age_key,
+        },
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    out, err = await proc.communicate()
+    if proc.returncode != 0:
+        raise OrgGenError(f"sops decrypt failed: {err.decode()[-500:]}")
+    fields = dict(
+        line.split("=", 1) for line in out.decode().splitlines() if "=" in line
+    )
+    email = fields.get("admin_email", "").strip()
+    password = fields.get("admin_password", "").strip()
+    return (email, password) if email and password else None
