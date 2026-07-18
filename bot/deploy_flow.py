@@ -3,7 +3,8 @@
 deploy <org>:  validate → confirm card → generate org files → commit+push (audit trail,
                BEFORE provisioning) → provision.sh with live progress card → verify
                /healthz → success card + one-time password DM to the requester.
-retry <org>:   org dir exists but the org isn't healthy → re-run provision.sh (idempotent).
+retry <org>:   org dir exists but the org isn't healthy → re-run provision.sh (idempotent)
+               → on success, re-DM the admin creds (the failed deploy never sent them).
 redeploy <org>: healthy org, rolling redeploy at its CURRENT image (config pickup).
 """
 from __future__ import annotations
@@ -192,14 +193,10 @@ class DeployFlow:
             org=org, domain=self.cfg.domain,
             admin_email=generated.admin_email, image=image,
         ))
-        # 5. The password leaves the process exactly once: a DM to the requester.
-        await self.channel.send(
-            action.requester_open_id,
-            f"One-time admin credentials for **{org}** "
-            f"(https://{org}.hl.{self.cfg.domain}):\n"
-            f"email: `{generated.admin_email}`\npassword: `{generated.admin_password}`\n\n"
-            f"Rotate it after first login (Account page).",
-        )
+        # 5. The password reaches chat exactly once per run: a DM to the requester.
+        await self._dm_credentials(
+            action.requester_open_id, org,
+            generated.admin_email, generated.admin_password)
 
     async def _execute_existing(self, action: PendingAction) -> None:
         p = action.params
@@ -218,6 +215,37 @@ class DeployFlow:
             await self.channel.send(
                 chat_id, f"✅ `{org}` {action.kind} done — "
                          f"https://{org}.hl.{self.cfg.domain}/healthz is green")
+            if action.kind == "retry":
+                await self._dm_creds_after_retry(action, org, chat_id)
+
+    async def _dm_creds_after_retry(self, action: PendingAction, org: str,
+                                    chat_id: str) -> None:
+        """A retry usually completes an onboarding whose failed deploy never reached the
+        credentials DM (the password lives only in memory on the deploy path). Re-read
+        the creds from the org's encrypted secrets and DM whoever confirmed this retry —
+        a redundant DM to an authorized operator beats an org nobody can log into.
+        Plain redeploys of healthy orgs never re-DM (this hook is retry-only)."""
+        try:
+            creds = await orggen.read_admin_creds(
+                self.cfg.repo_dir, org, self.cfg.age_key)
+        except orggen.OrgGenError as exc:
+            log.warning("[%s] admin-cred re-read failed: %s", org, exc)
+            await self.channel.send(
+                chat_id, f"⚠️ couldn't read `{org}` admin credentials from secrets.enc — "
+                         f"if the onboarding DM never arrived, recover them manually")
+            return
+        if creds and action.requester_open_id:
+            await self._dm_credentials(action.requester_open_id, org, *creds)
+
+    async def _dm_credentials(self, open_id: str, org: str,
+                              email: str, password: str) -> None:
+        await self.channel.send(
+            open_id,
+            f"One-time admin credentials for **{org}** "
+            f"(https://{org}.hl.{self.cfg.domain}):\n"
+            f"email: `{email}`\npassword: `{password}`\n\n"
+            f"Rotate it after first login (Account page).",
+        )
 
     async def _run(self, progress_id: str | None, title: str, script, org: str,
                    image: str, chat_id: str, *, retry_kind: str) -> bool:
