@@ -24,6 +24,16 @@ STAGES: list[tuple[str, str]] = [
     ("admin", "admin bootstrap"),
 ]
 
+# Offboarding stages, matched against deprovision.sh output (provisioner.py). The git
+# removal runs in the delete flow itself, after the script succeeds.
+DELETE_STAGES: list[tuple[str, str]] = [
+    ("queued", "queued"),
+    ("stack", "stack teardown"),
+    ("secrets", "secrets + configs"),
+    ("db", "database + role"),
+    ("git", "git removal"),
+]
+
 
 def confirm_action(*, title: str, body_md: str, token: str) -> dict[str, Any]:
     """Confirm/Cancel card. `token` identifies the pending request in flows.py."""
@@ -42,11 +52,11 @@ def confirm_action(*, title: str, body_md: str, token: str) -> dict[str, Any]:
     )
 
 
-def progress(*, title: str, done: list[str], current: str | None,
-             note: str = "") -> dict[str, Any]:
+def progress(*, title: str, done: list[str], current: str | None, note: str = "",
+             stages: list[tuple[str, str]] = STAGES) -> dict[str, Any]:
     """In-place progress card: ✅ finished stages, ⏳ the current one, ▫️ the rest."""
     lines = []
-    for key, label in STAGES:
+    for key, label in stages:
         if key in done:
             lines.append(f"✅ {label}")
         elif key == current:
@@ -101,6 +111,39 @@ def failure(*, title: str, stage: str, log_tail: str, token: str | None) -> dict
              "action": {"fb": "confirm", "decision": "approve", "token": token}},
         ])
     return card.build().data
+
+
+def delete_warning(*, org: str, footprint_md: str) -> dict[str, Any]:
+    """Armed-delete warning. Deliberately NO buttons — confirmation must be typed
+    (`delete <org> confirm`), so a stray tap can never destroy an org."""
+    return (
+        new_card()
+        .header(title=f"⚠️ Offboard {org} — destructive"[:120], template="red")
+        .markdown(
+            f"This will permanently remove:\n{footprint_md}\n\n"
+            f"Type `delete {org} confirm` within 5 minutes to proceed. "
+            "Anything else (or silence) cancels."
+        )
+        .build()
+        .data
+    )
+
+
+def offboarded(*, org: str, removed: list[str], sha: str) -> dict[str, Any]:
+    checklist = "\n".join(f"✅ {item}" for item in removed)
+    return (
+        new_card()
+        .header(title=f"🗑️ {org} offboarded"[:120], template="green")
+        .markdown(
+            f"{checklist}\n\n"
+            f"**Manual cleanup reminders:** cancel the org's Stripe subscription · "
+            f"retire the org's Feishu app · Langfuse traces for env `{org}` age out via "
+            f"retention.\n\n"
+            f"Removal commit `{sha}` — `orgs/{org}` stays recoverable from git history."
+        )
+        .build()
+        .data
+    )
 
 
 def decided(*, title: str, approved: bool, status: str) -> dict[str, Any]:

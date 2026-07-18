@@ -18,6 +18,7 @@ from lark_channel import FeishuChannel as SdkChannel
 
 from . import auth, commands, gitops
 from .config import Config, load
+from .delete_flow import DeleteFlow
 from .deploy_flow import DeployFlow
 from .state import RunState
 from .upgrade_flow import UpgradeFlow
@@ -38,6 +39,7 @@ class FleetBot:
         self.state = RunState()
         self.deploy_flow = DeployFlow(cfg, self, self.state)
         self.upgrade_flow = UpgradeFlow(cfg, self, self.state)
+        self.delete_flow = DeleteFlow(cfg, self, self.state)
         self._sdk: Any = None
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -125,6 +127,8 @@ class FleetBot:
             approved=True, status="⏳ running — progress follows below."))
         if action.kind == "upgrade":
             await self.upgrade_flow.execute(action)
+        elif action.kind == "delete":  # failure-card Retry — owns its busy_orgs add
+            await self.delete_flow.execute(action)
         else:
             await self.deploy_flow.execute(action)
 

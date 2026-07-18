@@ -34,6 +34,15 @@ _MARKERS: list[tuple[str, str]] = [
     ("bootstrapping admin", "admin"),
 ]
 
+# deprovision.sh markers. One marker per stage transition: "stack " also matches the
+# "stack <org> already gone" idempotent path, "database " matches both "dropping
+# database" and "database … already gone" (role drop stays in the db stage).
+_DEPROVISION_MARKERS: list[tuple[str, str]] = [
+    ("stack ", "stack"),
+    ("removing secrets", "secrets"),
+    ("database ", "db"),
+]
+
 
 class ProvisionError(Exception):
     def __init__(self, stage: str, log_tail: str):
@@ -48,6 +57,7 @@ async def _run_script(
     on_stage: Callable[[str], None],
     *,
     start_stage: str,
+    markers: list[tuple[str, str]] = _MARKERS,
 ) -> None:
     env = {
         **{k: v for k, v in os.environ.items() if k in ("PATH", "HOME")},
@@ -58,7 +68,7 @@ async def _run_script(
     }
     if cfg.dry_run:
         log.info("DRY RUN — would exec: %s", " ".join(argv))
-        for _, stage in _MARKERS:
+        for _, stage in markers:
             on_stage(stage)
         return
 
@@ -77,7 +87,7 @@ async def _run_script(
         tail.append(line)
         del tail[:-60]
         log.info("[%s] %s", argv[-2] if len(argv) >= 2 else "?", line)
-        for marker, marked_stage in _MARKERS:
+        for marker, marked_stage in markers:
             if marker in line:
                 if marked_stage != stage:
                     stage = marked_stage
@@ -118,4 +128,14 @@ async def deploy(cfg: Config, org: str, image: str,
     await _run_script(
         cfg, ["bash", str(cfg.repo_dir / "bin" / "deploy.sh"), org, image],
         on_stage, start_stage="deploy",
+    )
+
+
+async def deprovision(cfg: Config, org: str,
+                      on_stage: Callable[[str], None]) -> None:
+    """Tear down an org: stack, secrets/configs, database + role. No ghcr_login —
+    nothing is pulled. Git removal is the delete flow's job, not the script's."""
+    await _run_script(
+        cfg, ["bash", str(cfg.repo_dir / "bin" / "deprovision.sh"), org],
+        on_stage, start_stage="stack", markers=_DEPROVISION_MARKERS,
     )
