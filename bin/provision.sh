@@ -4,8 +4,10 @@
 # aborts before any deploy. Fleet-level powers (CREATE DATABASE, mint secret) live only here.
 #
 # Prereqs (env): PG_ADMIN_URL = postgres://<admin>@<shared-pg-host>:<port>/postgres  (superuser,
-#   used only to create the per-org DB + role). SOPS age key available to sops. Run on a swarm
-#   manager with the image pullable (docker login ghcr.io done).
+#   used only to create the per-org DB + role). PG_HOST = the shared PG's DNS name on the
+#   hl-data overlay (shared-postgres-pgvector) — the init-db/add-admin one-shots attach to
+#   hl-data, so a host address like 127.0.0.1 will NOT work. SOPS age key available to sops.
+#   Run on a swarm manager with the image pullable (docker login ghcr.io done).
 #
 #   provision.sh <org> <image_tag>
 set -euo pipefail
@@ -55,8 +57,8 @@ psql "$ADMIN_ORG_URL" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS vect
 # 3. Schema init — the IMAGE's own `hl init-db`, scoped to THIS org's DB. The container only
 #    ever initializes its own DB; it cannot see or create other orgs.
 echo "init schema in $DB"
-docker run --rm --network host \
-  -e HL_PG_HOST="${PG_HOST:?set PG_HOST (shared pg reachable from the manager)}" \
+docker run --rm --network hl-data \
+  -e HL_PG_HOST="${PG_HOST:?set PG_HOST (shared PG DNS name on the hl-data network)}" \
   -e HL_PG_PORT="${PG_PORT:-5432}" -e HL_PG_DBNAME="$DB" \
   -e HL_PG_USER="$ORG" -e HL_PG_PASSWORD="$pw" \
   "$IMAGE_TAG" init-db
@@ -69,7 +71,7 @@ admin_email="$($SOPS_DEC "$ORGDIR/secrets.enc" | sed -n 's/^admin_email=//p')"
 admin_pw="$($SOPS_DEC "$ORGDIR/secrets.enc" | sed -n 's/^admin_password=//p')"
 if [[ -n "$admin_email" && -n "$admin_pw" ]]; then
   echo "bootstrapping admin $admin_email"
-  docker run --rm --network host \
+  docker run --rm --network hl-data \
     -e HL_PG_HOST="$PG_HOST" -e HL_PG_PORT="${PG_PORT:-5432}" -e HL_PG_DBNAME="$DB" \
     -e HL_PG_USER="$ORG" -e HL_PG_PASSWORD="$pw" \
     -e HL_ADMIN_EMAIL="$admin_email" -e HL_ADMIN_PASSWORD="$admin_pw" \
