@@ -117,8 +117,9 @@ sessions (expected).
 
 - **Health:** `curl …/healthz`; `docker service ls` / `docker service ps <org>_*`.
 - **Logs:** `docker service logs -f <org>_core`.
-- **Offboard:** `docker stack rm <org>`; `docker secret rm <org>_*`; `DROP DATABASE hl_<org>`
-  + drop the pgvector collection; `git rm -r orgs/<org>`. Wildcard DNS unchanged.
+- **Offboard:** bot `delete <org>` (§G), or by hand `bin/deprovision.sh <org>` (stack +
+  `<org>_*` secrets/configs + `DROP DATABASE hl_<org>` + role) then `git rm -r orgs/<org>`.
+  Wildcard DNS unchanged.
 
 ## G. Fleet bot (one-click onboarding + upgrades)
 
@@ -138,6 +139,11 @@ allowlist, every action behind a confirm card):
   the code repo on every main push; building and rolling out are deliberately separate).
   `upgrade all` skips orgs with `[deploy].image_channel = "org"` (custom code branch)
   and stops on the first failed smoke.
+- `delete <org>` — offboard: warning card lists the footprint, then the operator must
+  *type* `delete <org> confirm` within 5 min (no button — a stray tap can't destroy an
+  org). Runs `bin/deprovision.sh` (stack → secrets/configs → database + role), then
+  removes `orgs/<org>` with an audit commit. External leftovers (Stripe subscription,
+  the org's Feishu app, Langfuse traces) are listed as manual reminders.
 
 **Fleet image policy:** all orgs run the same `main-<sha>` image. A per-org `org/<org>`
 code branch (and its `<org>-<sha>` image) is the escape hatch only; mark such orgs

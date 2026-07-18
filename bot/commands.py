@@ -1,7 +1,7 @@
 """Command registry — text parsing and card-action routing.
 
 Adding a command = one entry in COMMANDS (parser + handler name), the same
-registry-not-branches shape as the app repo's PROVIDERS. Future: status, list, offboard.
+registry-not-branches shape as the app repo's PROVIDERS. Future: status, list.
 """
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ HELP = """\
 `retry <org>` — re-run provisioning for an org that failed mid-onboarding
 `redeploy <org>` — rolling redeploy at the org's current image (config pickup)
 `upgrade <org>|all` — roll org(s) onto the newest shared main image
+`delete <org>` — offboard an org (destructive; asks you to type `delete <org> confirm`)
 `help` — this message
 
 New org's Feishu app? Not needed here — after deploy the org connects it themselves
@@ -76,12 +77,24 @@ async def _upgrade(bot: "FleetBot", chat_id: str, sender: str, args: list[str]) 
     await bot.upgrade_flow.request(chat_id=chat_id, requester=sender, target=args[0])
 
 
+async def _delete(bot: "FleetBot", chat_id: str, sender: str, args: list[str]) -> None:
+    if len(args) == 1:
+        await bot.delete_flow.request(chat_id=chat_id, requester=sender, org=args[0])
+        return
+    if len(args) == 2 and args[1].lower() == "confirm":
+        await bot.delete_flow.confirm(chat_id=chat_id, requester=sender, org=args[0])
+        return
+    await bot.send(chat_id, "usage: `delete <org>` — then `delete <org> confirm` "
+                            "within 5 min")
+
+
 COMMANDS: dict[str, Command] = {
     "help": Command("help", _help, "help"),
     "deploy": Command("deploy", _deploy, "deploy <org> <admin_email> [repo] [image]"),
     "retry": Command("retry", _retry, "retry <org>"),
     "redeploy": Command("redeploy", _redeploy, "redeploy <org>"),
     "upgrade": Command("upgrade", _upgrade, "upgrade <org>|all"),
+    "delete": Command("delete", _delete, "delete <org>  (then: delete <org> confirm)"),
 }
 
 
