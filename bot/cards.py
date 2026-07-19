@@ -146,6 +146,127 @@ def offboarded(*, org: str, removed: list[str], sha: str) -> dict[str, Any]:
     )
 
 
+def _health_mark(healthy: bool | None) -> str:
+    return "▫️" if healthy is None else ("✅" if healthy else "❌")
+
+
+def _degraded(replicas: str) -> bool:
+    """'0/1' → True, '1/1' → False; unparseable counts as degraded (worth a look)."""
+    running, _, desired = replicas.partition("/")
+    try:
+        return int(running) < int(desired.split()[0])
+    except ValueError:
+        return True
+
+
+def fleet_ls(*, rows: list[Any], shared: list[Any], latest_tag: str | None,
+             warnings: list[str]) -> dict[str, Any]:
+    """`ls` — one middot-separated line per org (Feishu markdown tables are unreliable
+    across clients; upgrade_flow's plan card uses the same line style)."""
+    lines = []
+    for r in rows:
+        if r.tag is None:
+            lines.append(f"▫️ `{r.org}` · {r.channel} · not provisioned — `retry {r.org}`")
+            continue
+        svcs = " · ".join(
+            f"{name} {'**' + reps + '**❗' if _degraded(reps) else reps}"
+            for name, reps in sorted(r.services.items()))
+        line = f"{_health_mark(r.healthy)} `{r.org}` · {r.channel} · `{r.tag}` · {svcs}"
+        if r.update_available:
+            line += " ⬆️"
+        lines.append(line)
+
+    footer = []
+    if latest_tag:
+        footer.append(f"latest main: `{latest_tag}`")
+    if shared:
+        footer.append("shared: " + " · ".join(
+            f"{s.stack} {s.replicas}" for s in sorted(shared, key=lambda s: s.stack)))
+    body = "\n".join(lines) or "no orgs on the fleet"
+    if footer:
+        body += "\n\n" + "\n".join(footer)
+    if warnings:
+        body += "\n\n" + "\n".join(f"⚠️ {w}" for w in warnings)
+
+    unhealthy = any(r.healthy is False for r in rows)
+    attention = warnings or any(r.update_available or r.tag is None for r in rows)
+    template = "red" if unhealthy else ("orange" if attention else "green")
+    return (
+        new_card()
+        .header(title=f"Fleet — {len(rows)} orgs", template=template)
+        .markdown(body)
+        .build()
+        .data
+    )
+
+
+def org_status(*, status: Any, domain: str) -> dict[str, Any]:
+    """`status <org>` — detail card built from a fleet_status.OrgStatus."""
+    running = [t for t in status.tasks if t.desired == "Running"]
+    failed = [t for t in status.tasks if t.error][-5:]
+
+    body = (
+        f"**Console:** https://{status.org}.hl.{domain}\n"
+        f"**Channel:** {status.channel} · **Image:** `{status.tag or 'not provisioned'}` · "
+        f"**Healthz:** {_health_mark(status.healthy)}\n"
+    )
+    if running:
+        body += "\n" + "\n".join(
+            f"`{t.name}` · {t.current} · node {t.node or '?'}" for t in running)
+    if failed:
+        fails = "\n".join(f"{t.name}: {t.error[:200]}" for t in failed)
+        body += f"\n\n**Recent failures:**\n```\n{fails}\n```"
+    if status.warnings:
+        body += "\n\n" + "\n".join(f"⚠️ {w}" for w in status.warnings)
+
+    template = ("orange" if status.healthy is None
+                else "green" if status.healthy else "red")
+    return (
+        new_card()
+        .header(title=f"{status.org} — status"[:120], template=template)
+        .markdown(body)
+        .build()
+        .data
+    )
+
+
+def fleet_stats(*, report: Any) -> dict[str, Any]:
+    """`stats` — node/host/per-stack resources from a fleet_status.StatsReport."""
+    sections = []
+    if report.nodes:
+        sections.append("**Nodes**\n" + "\n".join(
+            f"`{n.get('Hostname', '?')}` · {n.get('Status', '?')} · "
+            f"{n.get('Availability', '?')}"
+            + (f" · {n['ManagerStatus']}" if n.get("ManagerStatus") else "")
+            for n in report.nodes))
+    sections.append(f"**Host**\n{report.load}\n{report.memory}\n{report.disk}")
+    if report.per_stack:
+        sections.append("**Per stack**\n" + "\n".join(
+            f"`{stack}` · {usage}" for stack, usage in report.per_stack))
+    if report.docker_df:
+        sections.append(f"**Docker disk**\n{report.docker_df}")
+    body = "\n\n".join(sections)
+    if report.warnings:
+        body += "\n\n" + "\n".join(f"⚠️ {w}" for w in report.warnings)
+    return (
+        new_card()
+        .header(title="Fleet stats", template="orange" if report.warnings else "green")
+        .markdown(body)
+        .build()
+        .data
+    )
+
+
+def org_logs(*, org: str, service: str, lines: int, text: str) -> dict[str, Any]:
+    return (
+        new_card()
+        .header(title=f"{org}_{service} — last {lines} lines"[:120], template="blue")
+        .markdown(f"```\n{text}\n```")
+        .build()
+        .data
+    )
+
+
 def decided(*, title: str, approved: bool, status: str) -> dict[str, Any]:
     """Replace a confirm card the instant it is decided (buttons gone)."""
     mark = "✅ Confirmed" if approved else "❌ Cancelled"

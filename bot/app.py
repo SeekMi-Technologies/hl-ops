@@ -82,14 +82,17 @@ class FleetBot:
         text = (m.content_text or "").strip()
         # Strip the @mention token the SDK leaves in content_text.
         text = " ".join(w for w in text.split() if not w.startswith("@")).strip()
-        # Commands are only taken in THE ops group chat — a DM (or any other chat) is
-        # denied by the chat gate, so all fleet actions stay peer-visible and audited.
+        # Chat gate: ops chat takes everything; a DM from an allowlisted operator takes
+        # read-only (dm_ok) commands — dispatch enforces the per-command split. Any
+        # other group chat is denied, so fleet mutations stay peer-visible and audited.
         reply_to = m.chat_id if chat_type == "group" else m.sender_id
-        denial = auth.check(self.cfg, chat_id=m.chat_id, open_id=m.sender_id)
+        denial = auth.check_message(self.cfg, chat_id=m.chat_id, chat_type=chat_type,
+                                    open_id=m.sender_id)
         if denial:
             await self.send(reply_to, f"🚫 {denial}")
             return
-        await commands.dispatch(self, chat_id=m.chat_id, sender=m.sender_id, text=text)
+        await commands.dispatch(self, chat_id=reply_to, sender=m.sender_id, text=text,
+                                in_ops_chat=m.chat_id == self.cfg.ops_chat_id)
 
     async def _handle_card_action(self, ev: Any) -> None:
         value = getattr(ev.action, "value", None)
