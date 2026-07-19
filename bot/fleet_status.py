@@ -238,9 +238,12 @@ async def healthz_ok(org: str, domain: str, timeout: float = 5.0) -> bool:
 
     def probe() -> bool:
         try:
-            with urllib.request.urlopen(
-                f"https://{org}.hl.{domain}/healthz", timeout=timeout
-            ) as resp:
+            # Cloudflare fronts the consoles and 403s the default Python-urllib
+            # User-Agent (bot protection) — send our own, like curl does.
+            req = urllib.request.Request(
+                f"https://{org}.hl.{domain}/healthz",
+                headers={"User-Agent": "hl-fleetbot/1.0"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.status == 200
         except Exception:
             return False
