@@ -1,7 +1,11 @@
 """Command registry — text parsing and card-action routing.
 
 Adding a command = one entry in COMMANDS (parser + handler name), the same
-registry-not-branches shape as the app repo's PROVIDERS. Future: status, list.
+registry-not-branches shape as the app repo's PROVIDERS.
+
+Read-only commands (dm_ok=True) also work in a DM from an allowlisted operator —
+peer-visible audit matters for fleet mutations, not for reads. Mutations stay
+ops-chat-only.
 """
 from __future__ import annotations
 
@@ -9,6 +13,8 @@ import logging
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Awaitable, Callable
+
+from . import cards, fleet_status
 
 if TYPE_CHECKING:
     from .app import FleetBot
@@ -25,7 +31,13 @@ HELP = """\
 `redeploy <org>` — rolling redeploy at the org's current image (config pickup)
 `upgrade <org>|all` — roll org(s) onto the newest shared main image
 `delete <org>` — offboard an org (destructive; asks you to type `delete <org> confirm`)
+`ls` — fleet overview: orgs, versions, replicas, health
+`status <org>` — one org in detail: tasks, failures, health
+`stats` — node + host + per-stack resource usage
+`logs <org> [core|watcher|notion] [lines]` — tail a service's logs
 `help` — this message
+
+Read-only commands (`ls`, `status`, `stats`, `logs`, `help`) also work in a DM.
 
 New org's Feishu app? Not needed here — after deploy the org connects it themselves
 from their console ("Connect Feishu"). Docs: hl-ops README §B/§G.
@@ -37,6 +49,7 @@ class Command:
     name: str
     handler: Callable[["FleetBot", str, str, list[str]], Awaitable[None]]
     usage: str
+    dm_ok: bool = False  # read-only commands allowed outside the ops chat
 
 
 async def _help(bot: "FleetBot", chat_id: str, _sender: str, _args: list[str]) -> None:
@@ -88,17 +101,83 @@ async def _delete(bot: "FleetBot", chat_id: str, sender: str, args: list[str]) -
                             "within 5 min")
 
 
+# ---------------------------------------------------------- read-only commands
+# No confirm cards, no exec_lock, no busy_orgs — safe concurrently, even mid-deploy.
+
+
+async def _ls(bot: "FleetBot", chat_id: str, _sender: str, _args: list[str]) -> None:
+    try:
+        rows, shared, latest_tag, warnings = await fleet_status.gather_ls(bot.cfg)
+    except fleet_status.FleetStatusError as exc:
+        await bot.send(chat_id, f"❌ {exc}")
+        return
+    await bot.send_card(chat_id, cards.fleet_ls(
+        rows=rows, shared=shared, latest_tag=latest_tag, warnings=warnings))
+
+
+async def _status(bot: "FleetBot", chat_id: str, _sender: str, args: list[str]) -> None:
+    if len(args) != 1:
+        await bot.send(chat_id, "usage: `status <org>`")
+        return
+    try:
+        status = await fleet_status.gather_status(bot.cfg, args[0])
+    except fleet_status.FleetStatusError as exc:
+        await bot.send(chat_id, f"❌ {exc}")
+        return
+    if status is None:
+        await bot.send(chat_id, f"❌ unknown org `{args[0]}` — try `ls`")
+        return
+    await bot.send_card(chat_id, cards.org_status(status=status, domain=bot.cfg.domain))
+
+
+async def _stats(bot: "FleetBot", chat_id: str, _sender: str, _args: list[str]) -> None:
+    report = await fleet_status.gather_stats(bot.cfg)
+    await bot.send_card(chat_id, cards.fleet_stats(report=report))
+
+
+async def _logs(bot: "FleetBot", chat_id: str, _sender: str, args: list[str]) -> None:
+    usage = "usage: `logs <org> [core|watcher|notion] [lines]`"
+    if not 1 <= len(args) <= 3:
+        await bot.send(chat_id, usage)
+        return
+    org, service, lines = args[0], "core", 50
+    if len(args) > 1:
+        if args[1] not in fleet_status.ORG_SERVICES:
+            await bot.send(chat_id, usage)
+            return
+        service = args[1]
+    if len(args) > 2:
+        try:
+            lines = max(1, min(int(args[2]), fleet_status.LOGS_MAX_LINES))
+        except ValueError:
+            await bot.send(chat_id, usage)
+            return
+    try:
+        text = await fleet_status.gather_logs(bot.cfg, org, service, lines)
+    except fleet_status.FleetStatusError as exc:
+        await bot.send(chat_id, f"❌ {exc} — unknown org? try `ls`")
+        return
+    await bot.send_card(chat_id, cards.org_logs(
+        org=org, service=service, lines=lines, text=text))
+
+
 COMMANDS: dict[str, Command] = {
-    "help": Command("help", _help, "help"),
+    "help": Command("help", _help, "help", dm_ok=True),
     "deploy": Command("deploy", _deploy, "deploy <org> <admin_email> [repo] [image]"),
     "retry": Command("retry", _retry, "retry <org>"),
     "redeploy": Command("redeploy", _redeploy, "redeploy <org>"),
     "upgrade": Command("upgrade", _upgrade, "upgrade <org>|all"),
     "delete": Command("delete", _delete, "delete <org>  (then: delete <org> confirm)"),
+    "ls": Command("ls", _ls, "ls — fleet overview", dm_ok=True),
+    "status": Command("status", _status, "status <org>", dm_ok=True),
+    "stats": Command("stats", _stats, "stats — node/host resources", dm_ok=True),
+    "logs": Command("logs", _logs, "logs <org> [core|watcher|notion] [lines]", dm_ok=True),
 }
+COMMANDS["list"] = COMMANDS["ls"]  # alias
 
 
-async def dispatch(bot: "FleetBot", *, chat_id: str, sender: str, text: str) -> None:
+async def dispatch(bot: "FleetBot", *, chat_id: str, sender: str, text: str,
+                   in_ops_chat: bool = True) -> None:
     parts = text.strip().split()
     if not parts:
         return
@@ -106,5 +185,11 @@ async def dispatch(bot: "FleetBot", *, chat_id: str, sender: str, text: str) -> 
     if command is None:
         await bot.send(chat_id, f"unknown command `{parts[0]}` — try `help`")
         return
-    log.info("command %s from %s: %r", command.name, sender, text[:120])
+    if not in_ops_chat and not command.dm_ok:
+        log.warning("denied: mutation %s outside ops chat (sender=%s)", command.name, sender)
+        await bot.send(chat_id, f"🚫 `{command.name}` is a fleet mutation — "
+                                "run it in the ops chat so it stays peer-visible.")
+        return
+    log.info("command %s from %s%s: %r", command.name, sender,
+             "" if in_ops_chat else " (DM)", text[:120])
     await command.handler(bot, chat_id, sender, parts[1:])

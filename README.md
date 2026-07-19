@@ -124,7 +124,7 @@ sessions (expected).
 ## G. Fleet bot (one-click onboarding + upgrades)
 
 An always-on Feishu bot (`bot/`, one small Swarm service on the manager) that fronts the
-scripts above for the internal ops team. Commands (ops group chat only, operator
+scripts above for the internal ops team. Mutating commands (ops group chat only, operator
 allowlist, every action behind a confirm card):
 
 - `deploy <org> <admin_email> [repo] [image]` — full §B onboarding: generates
@@ -145,6 +145,21 @@ allowlist, every action behind a confirm card):
   removes `orgs/<org>` with an audit commit. External leftovers (Stripe subscription,
   the org's Feishu app, Langfuse traces) are listed as manual reminders.
 
+Read-only observability commands (`bot/fleet_status.py` — no confirm card, no mutation
+lock; also usable in a **DM** from an allowlisted operator, since reads need no peer
+audit — the bot log still records who ran what):
+
+- `ls` (alias `list`) — fleet overview card: every org with image channel, deployed
+  `main-<sha>` tag, per-service replicas, `/healthz` state, and an ⬆️ marker when a
+  newer main image exists in GHCR. Shared services (traefik, embedder, fleetbot) in the
+  footer.
+- `status <org>` — one org in detail: tasks with node + state, recent failed tasks with
+  their errors, image, health, console URL.
+- `stats` — swarm nodes, host load/memory/disk (read via `/proc`, host-wide), per-stack
+  container CPU/memory (`docker stats`, manager node), docker disk usage.
+- `logs <org> [core|watcher|notion] [lines]` — tail a service's logs (≤200 lines,
+  truncated to card size). Note logs can contain org data; treat DMs accordingly.
+
 **Fleet image policy:** all orgs run the same `main-<sha>` image. A per-org `org/<org>`
 code branch (and its `<org>-<sha>` image) is the escape hatch only; mark such orgs
 `image_channel = "org"` in their config.toml.
@@ -159,6 +174,7 @@ no-mutation rehearsal first.
 **Trust model:** the bot container concentrates fleet powers (docker socket, age key,
 PG admin URL) — the direct-exec design decision. The two authz gates (ops chat AND
 allowlist) are therefore load-bearing; keep the operator list short and the image patched.
+The only relaxation is read-only commands in DMs — still allowlist-gated, never mutating.
 
 ---
 

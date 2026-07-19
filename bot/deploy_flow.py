@@ -11,9 +11,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import urllib.request
 
-from . import cards, gitops, images, orggen, provisioner
+from . import cards, fleet_status, gitops, images, orggen, provisioner
 from .config import Config
 from .state import PendingAction, RunState
 
@@ -26,18 +25,6 @@ class Channel:
     async def send(self, chat_id: str, text: str) -> str | None: ...
     async def send_card(self, chat_id: str, card: dict) -> str | None: ...
     async def update_card(self, message_id: str, card: dict) -> None: ...
-
-
-async def _healthz_ok(org: str, domain: str) -> bool:
-    def probe() -> bool:
-        try:
-            with urllib.request.urlopen(
-                f"https://{org}.hl.{domain}/healthz", timeout=5
-            ) as resp:
-                return resp.status == 200
-        except Exception:
-            return False
-    return await asyncio.get_running_loop().run_in_executor(None, probe)
 
 
 class DeployFlow:
@@ -183,7 +170,7 @@ class DeployFlow:
             return
 
         # 4. Belt-and-braces beyond deploy.sh's own smoke.
-        healthy = self.cfg.dry_run or await _healthz_ok(org, self.cfg.domain)
+        healthy = self.cfg.dry_run or await fleet_status.healthz_ok(org, self.cfg.domain)
         if not healthy:
             await self.channel.send(
                 chat_id, f"⚠️ provision finished but /healthz is not answering yet — "
