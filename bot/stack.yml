@@ -24,7 +24,7 @@ services:
       FLEETBOT_DOMAIN: olatech.ai
       FLEETBOT_PG_HOST: shared-postgres-pgvector
       FLEETBOT_GHCR_USER: "binghan1227"            # user the read:packages token belongs to (EDIT)
-      # FLEETBOT_NODE_SSH_USER: "hlops"            # (multi-node only) ssh user for per-worker live `stats` — see README §G
+      FLEETBOT_NODE_SSH_USER: "root"               # ssh user for per-worker live `stats` (key in each worker's root authorized_keys)
       FLEETBOT_DRY_RUN: "0"
     secrets:
       - fleetbot_feishu_app_secret
@@ -34,12 +34,11 @@ services:
       - fleetbot_age_key
       - fleetbot_pg_admin_url
       - fleetbot_ghcr_token
-      # (multi-node only) live per-worker cpu/mem in `stats`. A DEDICATED key that can
-      # reach each worker's docker — NOT the git deploy key. See README §G "per-worker
-      # stats". Until it exists, stats stays manager-local (workers show capacity +
-      # placement only). Uncomment together with the secret def + env above.
-      # - source: fleetbot_node_ssh_key
-      #   mode: 0o400
+      # live per-worker cpu/mem in `stats`. A DEDICATED key that can reach each worker's
+      # docker — NOT the git deploy key. See README §G "per-worker stats". Requires the
+      # `fleetbot_node_ssh_key` external secret (create it from the key on the manager).
+      - source: fleetbot_node_ssh_key
+        mode: 0o400
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       # Host bind, identical path both sides — required for deploy.sh's `-v $HERE:/ops`
@@ -67,4 +66,4 @@ secrets:
   fleetbot_age_key: { external: true }
   fleetbot_pg_admin_url: { external: true }
   fleetbot_ghcr_token: { external: true }
-  # fleetbot_node_ssh_key: { external: true }   # (multi-node only) per-worker stats — README §G
+  fleetbot_node_ssh_key: { external: true }   # per-worker stats — README §G (create on manager)
