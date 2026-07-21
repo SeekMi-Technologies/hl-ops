@@ -345,6 +345,12 @@ async def remote_container_stats(cfg: Config, addr: str, timeout: float = 15.0) 
     Direct `ssh -i <key> … docker stats` (not docker-over-ssh) for full control of the
     key + host-key policy. TOFU-pins the worker in a persistent known_hosts on the volume.
     """
+    # The remote command MUST be one string: ssh joins trailing argv with spaces and the
+    # WORKER's shell re-splits the result, which shredded the unquoted `{{json .}}` format
+    # (the space inside it split into `{{json` + `.}}`, so docker saw `.}}` as a container
+    # → nonzero exit → every worker read as "unreachable"). Single-quote it so the remote
+    # shell keeps the format intact.
+    remote_cmd = "docker stats --no-stream --format '{{json .}}'"
     argv = [
         "ssh", "-i", str(cfg.node_ssh_key_path),
         "-o", "BatchMode=yes",
@@ -352,7 +358,7 @@ async def remote_container_stats(cfg: Config, addr: str, timeout: float = 15.0) 
         "-o", "StrictHostKeyChecking=accept-new",
         "-o", f"UserKnownHostsFile={cfg.node_known_hosts_path}",
         f"{cfg.node_ssh_user}@{addr}",
-        "docker", "stats", "--no-stream", "--format", "{{json .}}",
+        remote_cmd,
     ]
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -377,7 +383,9 @@ async def remote_container_stats(cfg: Config, addr: str, timeout: float = 15.0) 
 
 
 async def system_df() -> list[dict]:
-    return await _docker_json("system", "df", timeout=20.0)
+    # `docker system df` scans every image layer — slow on a manager with a big cache
+    # (30s+ seen in prod). Give it room; a miss degrades quietly (see gather_stats).
+    return await _docker_json("system", "df", timeout=35.0)
 
 
 async def service_logs(org: str, service: str, lines: int) -> str:
@@ -617,7 +625,9 @@ async def gather_stats(cfg: Config) -> StatsReport:
             "showing manager-local live stats only")
 
     if isinstance(df_res, BaseException):
-        report.warnings.append(f"docker df unavailable: {df_res}")
+        # Non-critical (host disk is already shown above) and the slowest source — a miss
+        # just drops the line, no scary warning cluttering the card. Logged for operators.
+        log.warning("docker system df unavailable: %s", df_res)
     else:
         report.docker_df = " · ".join(
             f"{r.get('Type', '?')} {r.get('Size', '?')} ({r.get('Reclaimable', '?')} reclaimable)"
