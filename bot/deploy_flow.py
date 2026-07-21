@@ -173,17 +173,13 @@ class DeployFlow:
         if record is None:
             return
 
-        # 4. Belt-and-braces beyond deploy.sh's own smoke.
+        # 4. Belt-and-braces beyond deploy.sh's own smoke — the result folds into the
+        #    success card as a ⚠️ note rather than a separate chat message.
         healthy = self.cfg.dry_run or await fleet_status.healthz_ok(org, self.cfg.domain)
-        if not healthy:
-            await self.channel.send(
-                chat_id, f"⚠️ provision finished but /healthz is not answering yet — "
-                         f"check `docker service ps {org}_core`")
-
         await self.channel.send_card(chat_id, cards.success(
             org=org, domain=self.cfg.domain,
             admin_email=generated.admin_email, image=image,
-            duration_s=record.duration_s,
+            duration_s=record.duration_s, healthz_ok=healthy,
         ))
         # 5. The password reaches chat exactly once per run: a DM to the requester.
         await self._dm_credentials(

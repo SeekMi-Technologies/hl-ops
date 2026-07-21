@@ -89,11 +89,20 @@ class UpgradeFlow:
     async def execute(self, action: PendingAction) -> None:
         p = action.params
         orgs, image, chat_id = p["orgs"], p["image"], p["chat_id"]
+        n = len(orgs)
+        # One card, updated in place through the whole run — no per-org message spam.
+        states: dict[str, str] = {org: "▫️" for org in orgs}
+
+        def snapshot(note: str = "", done: bool = False) -> dict:
+            return cards.upgrade_progress(
+                image=image, states=[(o, states[o]) for o in orgs], note=note, done=done)
+
+        progress_id = await self.channel.send_card(chat_id, snapshot(note=f"0/{n} rolled"))
         try:
             total = 0.0
             for i, org in enumerate(orgs, 1):
-                await self.channel.send(
-                    chat_id, f"⬆️ [{i}/{len(orgs)}] rolling `{org}` → `{image.split(':')[-1]}` …")
+                states[org] = "⏳"
+                await self._update(progress_id, snapshot(note=f"rolling {org} ({i}/{n})"))
                 timer = OpTimer(kind="upgrade", org=org, image=image,
                                 requester=action.requester_open_id)
                 try:
@@ -101,28 +110,36 @@ class UpgradeFlow:
                         await provisioner.deploy(self.cfg, org, image, timer.mark)
                 except provisioner.ProvisionError as exc:
                     self.metrics.record(timer.done(ok=False, error=f"failed at {exc.stage}"))
+                    states[org] = "❌"
+                    remaining = orgs[i:]
+                    for o in remaining:
+                        states[o] = "⏸️"
+                    note = (f"stopped at {org}" +
+                            (f" · not rolled: {', '.join(remaining)}" if remaining else ""))
+                    await self._update(progress_id, snapshot(note=note))
                     retry_token = self.state.add_pending(PendingAction(
                         kind="redeploy",
                         params={"org": org, "image": image, "chat_id": chat_id},
                         requester_open_id="",
                     ))
+                    # The failure card stays a separate message — it carries the Retry
+                    # button and the log tail, and is the one thing worth pinging on.
                     await self.channel.send_card(chat_id, cards.failure(
-                        title=f"Upgrade stopped at {org} ({i}/{len(orgs)})",
+                        title=f"Upgrade stopped at {org} ({i}/{n})",
                         stage=exc.stage, log_tail=exc.log_tail, token=retry_token,
                     ))
-                    remaining = orgs[i:]
-                    if remaining:
-                        await self.channel.send(
-                            chat_id,
-                            f"⏸️ not upgraded: {', '.join(remaining)} — fix `{org}` then "
-                            f"`upgrade all` again (already-current orgs are skipped).")
                     return
                 rec = timer.done(ok=True)
                 self.metrics.record(rec)
                 total += rec.duration_s
-            await self.channel.send(
-                chat_id, f"✅ upgrade complete — {len(orgs)} org(s) on "
-                         f"`{image.split(':')[-1]}` in {total:g}s")
+                states[org] = "✅"
+                await self._update(progress_id, snapshot(note=f"{i}/{n} rolled · {total:g}s"))
+            await self._update(progress_id, snapshot(
+                note=f"{n} org(s) on {image.split(':')[-1]} · {total:g}s", done=True))
         finally:
             for org in orgs:
                 self.state.busy_orgs.discard(org)
+
+    async def _update(self, progress_id: str | None, card: dict) -> None:
+        if progress_id:
+            await self.channel.update_card(progress_id, card)
