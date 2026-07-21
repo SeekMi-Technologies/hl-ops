@@ -12,6 +12,7 @@ from bot.fleet_status import (
     group_stats_by_stack,
     parse_service_ls,
     parse_stack_ps,
+    task_events,
 )
 
 SERVICE_LS_ROWS = [
@@ -60,6 +61,23 @@ def test_group_stats_sums_per_stack():
     # One task per org now (`core` only) — the group is just that task's usage.
     assert grouped["acme"] == "cpu 3.1% · mem 512.0MiB"
     assert grouped["embedder"] == "cpu 0.1% · mem 890.0MiB"
+
+
+def test_task_events_surfaces_kill_reason():
+    tasks = parse_stack_ps(STACK_PS_ROWS)
+    events = task_events(tasks, "acme", "core")
+    # Both acme_core tasks match; docker's order (running first, then the failed one).
+    assert len(events) == 2
+    assert events[0].startswith("✅")
+    # The kill reason (exit 137) rides along on the failed task — the whole point.
+    assert events[1].startswith("⚠️") and "137" in events[1]
+
+
+def test_task_events_filters_by_service():
+    tasks = parse_stack_ps(STACK_PS_ROWS)
+    # No such service on this org → no events (was a live bug source pre-cleanup).
+    assert task_events(tasks, "acme", "notion") == []
+    assert task_events(tasks, "other", "core") == []
 
 
 def test_mem_parsing_units():

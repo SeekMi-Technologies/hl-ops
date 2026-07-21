@@ -153,12 +153,12 @@ async def _logs(bot: "FleetBot", chat_id: str, _sender: str, args: list[str]) ->
             await bot.send(chat_id, usage)
             return
     try:
-        text = await fleet_status.gather_logs(bot.cfg, org, service, lines)
+        report = await fleet_status.gather_logs(bot.cfg, org, service, lines)
     except fleet_status.FleetStatusError as exc:
         await bot.send(chat_id, f"❌ {exc} — unknown org? try `ls`")
         return
     await bot.send_card(chat_id, cards.org_logs(
-        org=org, service=service, lines=lines, text=text))
+        org=org, service=service, lines=lines, report=report))
 
 
 COMMANDS: dict[str, Command] = {
