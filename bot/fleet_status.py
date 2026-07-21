@@ -556,11 +556,15 @@ async def _local_node_id_safe() -> str:
 
 
 async def _gather_nodes(cfg: Config, node_rows: list[dict], self_id: str,
-                        local_stats: list[dict]) -> list[NodeStat]:
-    """One NodeStat per swarm node — capacity + placement from the manager, live usage
-    from the local socket (self) or the opt-in ssh pull (workers). Each node degrades
-    independently: a failed inspect/ssh becomes a note on that node, never a crash."""
-    async def build(nl: dict) -> NodeStat:
+                        local_stats: list[dict]) -> tuple[list[NodeStat], list[dict]]:
+    """(per-node stats, all container-stats rows across every node).
+
+    Capacity + placement come from the manager; live usage from the local socket (self)
+    or the opt-in ssh pull (workers). Each node degrades independently: a failed
+    inspect/ssh becomes a note on that node, never a crash. The raw per-node rows are
+    also returned so `per_stack` can aggregate fleet-wide (an org core on a worker would
+    otherwise be invisible — manager-local `docker stats` can't see it)."""
+    async def build(nl: dict) -> tuple[NodeStat, list[dict]]:
         node_id = str(nl.get("ID", "")).strip().rstrip("*")
         is_self = bool(self_id) and (node_id == self_id
                                      or self_id.startswith(node_id)
@@ -576,20 +580,26 @@ async def _gather_nodes(cfg: Config, node_rows: list[dict], self_id: str,
         ns = parse_node_inspect(insp, tasks=tasks, is_self=is_self)
         if ns.hostname == "?":  # inspect failed → fall back to the node ls row
             ns.hostname = nl.get("Hostname", "?")
+        rows: list[dict] = []
         if is_self:
-            ns.live = _sum_live(local_stats)
+            rows = local_stats
+            ns.live = _sum_live(rows)
         elif not cfg.remote_stats_enabled:
             ns.live_note = "remote stats off"
         elif not ns.addr:
             ns.live_note = "no addr"
         else:
             try:
-                ns.live = _sum_live(await remote_container_stats(cfg, ns.addr))
+                rows = await remote_container_stats(cfg, ns.addr)
+                ns.live = _sum_live(rows)
             except FleetStatusError:
                 ns.live_note = "unreachable"
-        return ns
+        return ns, rows
 
-    return list(await asyncio.gather(*(build(nl) for nl in node_rows)))
+    results = await asyncio.gather(*(build(nl) for nl in node_rows))
+    per_node = [ns for ns, _ in results]
+    all_rows = [row for _, rows in results for row in rows]
+    return per_node, all_rows
 
 
 async def gather_stats(cfg: Config) -> StatsReport:
@@ -613,9 +623,11 @@ async def gather_stats(cfg: Config) -> StatsReport:
         local_stats: list[dict] = []
     else:
         local_stats = local_stats_res
-        report.per_stack = group_stats_by_stack(local_stats)
 
-    report.per_node = await _gather_nodes(cfg, node_rows, self_id, local_stats)
+    # per_stack aggregates every node's rows (manager local + each worker's ssh pull),
+    # so an org core running on a worker shows up — not just the manager's containers.
+    report.per_node, all_rows = await _gather_nodes(cfg, node_rows, self_id, local_stats)
+    report.per_stack = group_stats_by_stack(all_rows)
 
     # Multi-node fleet without the ssh key: workers show capacity + placement but no live
     # cpu/mem (docker stats is manager-local). Say it once, not once per worker.
