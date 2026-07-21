@@ -276,7 +276,7 @@ def fleet_stats(*, report: Any) -> dict[str, Any]:
         card = card.divider().markdown("**Per stack**").table(
             ["stack", "cpu · mem"],
             [[f"`{stack}`", usage] for stack, usage in report.per_stack], page_size=10)
-    card = card.divider().note([
+    card = card.divider().markdown("**Host (manager)**").note([
         {"tag": "plain_text", "content": report.load},
         {"tag": "plain_text", "content": report.memory},
         {"tag": "plain_text", "content": report.disk},
