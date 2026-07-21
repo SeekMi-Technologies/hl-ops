@@ -155,8 +155,11 @@ audit — the bot log still records who ran what):
   footer.
 - `status <org>` — one org in detail: tasks with node + state, recent failed tasks with
   their errors, image, health, console URL.
-- `stats` — swarm nodes, host load/memory/disk (read via `/proc`, host-wide), per-stack
-  container CPU/memory (`docker stats`, manager node), docker disk usage.
+- `stats` — per swarm node (capacity, role, task placement, live cpu/mem), host
+  load/memory/disk (`/proc`, host-wide), per-stack container cpu/mem+limit, docker disk.
+  Node capacity + placement come from the manager; live cpu/mem for **worker** nodes is
+  opt-in (needs the node ssh key — see the trust-model note). Without it, workers still
+  show capacity + placement and live stats are manager-local.
 - `logs <org> [lines]` — tail the org core's logs (≤200 lines, truncated to card
   size). Note logs can contain org data; treat DMs accordingly.
 
@@ -175,6 +178,17 @@ no-mutation rehearsal first.
 PG admin URL) — the direct-exec design decision. The two authz gates (ops chat AND
 allowlist) are therefore load-bearing; keep the operator list short and the image patched.
 The only relaxation is read-only commands in DMs — still allowlist-gated, never mutating.
+
+**Per-worker stats (opt-in, multi-node only):** live cpu/mem on worker nodes needs the bot
+to reach each worker's docker over SSH. Create a **dedicated** key (not the git deploy
+key) whose pubkey sits in each worker's `hlops` `authorized_keys`, `docker secret create
+fleetbot_node_ssh_key <key>`, then uncomment `fleetbot_node_ssh_key` (secret + mount) and
+`FLEETBOT_NODE_SSH_USER` in `bot/stack.yml`. Cost to weigh: SSH into a worker as a
+docker-group user is ≈root on that node — a real increase over the manager socket the bot
+already holds. Mitigations built in: the dedicated restricted key, a TOFU-pinned
+`known_hosts` on the `/opt/hl-fleet` volume, and per-node timeouts so an unreachable worker
+degrades to a note and never hangs `stats`. Leave it disabled to keep `stats`
+manager-local — capacity + task placement for every node still show without it.
 
 ---
 

@@ -231,14 +231,20 @@ def org_status(*, status: Any, domain: str) -> dict[str, Any]:
 
 
 def fleet_stats(*, report: Any) -> dict[str, Any]:
-    """`stats` — node/host/per-stack resources from a fleet_status.StatsReport."""
+    """`stats` — per-node/host/per-stack resources from a fleet_status.StatsReport."""
     sections = []
-    if report.nodes:
-        sections.append("**Nodes**\n" + "\n".join(
-            f"`{n.get('Hostname', '?')}` · {n.get('Status', '?')} · "
-            f"{n.get('Availability', '?')}"
-            + (f" · {n['ManagerStatus']}" if n.get("ManagerStatus") else "")
-            for n in report.nodes))
+    if report.per_node:
+        node_lines = []
+        for n in report.per_node:
+            head = (f"`{n.hostname}`{' ⭐' if n.is_self else ''} · {n.role} · "
+                    f"{n.state}/{n.availability}")
+            if n.manager_status:
+                head += f" · {n.manager_status}"
+            node_lines.append(head)
+            node_lines.append(
+                f"   {n.cpus:g} cpu · {n.mem_h} · {n.tasks} tasks · "
+                f"live {n.live or n.live_note or '—'}")
+        sections.append("**Nodes**\n" + "\n".join(node_lines))
     sections.append(f"**Host**\n{report.load}\n{report.memory}\n{report.disk}")
     if report.per_stack:
         sections.append("**Per stack**\n" + "\n".join(
