@@ -157,8 +157,8 @@ audit — the bot log still records who ran what):
   their errors, image, health, console URL.
 - `stats` — swarm nodes, host load/memory/disk (read via `/proc`, host-wide), per-stack
   container CPU/memory (`docker stats`, manager node), docker disk usage.
-- `logs <org> [core|watcher|notion] [lines]` — tail a service's logs (≤200 lines,
-  truncated to card size). Note logs can contain org data; treat DMs accordingly.
+- `logs <org> [lines]` — tail the org core's logs (≤200 lines, truncated to card
+  size). Note logs can contain org data; treat DMs accordingly.
 
 **Fleet image policy:** all orgs run the same `main-<sha>` image. A per-org `org/<org>`
 code branch (and its `<org>-<sha>` image) is the escape hatch only; mark such orgs

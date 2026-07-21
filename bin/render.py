@@ -158,8 +158,8 @@ def main() -> None:
     secret_defs, mounts = _secret_defs(ORG)
     host = f"{ORG}.hl.{domain}"
 
-    # Traefik routes by label on the core service only (:8080 console). Feishu is an
-    # OUTBOUND websocket, so watcher/notion need no ingress.
+    # Traefik routes by label on the core service only (:8080 console). Feishu runs over
+    # an OUTBOUND websocket inside `hl run`, so no other ingress is needed.
     core_labels = {
         "traefik.enable": "true",
         f"traefik.http.routers.{ORG}.rule": f"Host(`{host}`)",

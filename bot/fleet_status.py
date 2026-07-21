@@ -19,8 +19,10 @@ from .config import Config
 
 log = logging.getLogger("fleetbot.status")
 
-# Services every org stack runs (docker-stack.tmpl.yml), in display order.
-ORG_SERVICES = ("core", "watcher", "notion")
+# Services every org stack runs. Latest main runs ONE service — `hl run` (watcher/notion
+# were dropped after 071b1e8; see bin/render.py). Kept as a tuple so `logs` can validate
+# a service arg and so a future extra service is a one-line change.
+ORG_SERVICES = ("core",)
 
 LOGS_MAX_LINES = 200
 LOGS_MAX_CHARS = 3500  # Feishu card body headroom
@@ -38,7 +40,7 @@ class ServiceInfo:
     """One line of `docker service ls`."""
 
     stack: str      # "acme" for "acme_core"; the full name when there is no "_"
-    service: str    # "core" | "watcher" | "notion" | "" for standalone services
+    service: str    # "core", or "" for a standalone shared service (traefik/embedder)
     replicas: str   # "1/1"
     image: str      # full ref
 
@@ -438,13 +440,13 @@ def _fake_ls() -> tuple[list[OrgRow], list[ServiceInfo], str | None, list[str]]:
     latest = "main-ab12cd3"
     rows = [
         OrgRow(org="acme", channel="main", tag=latest,
-               services={"core": "1/1", "watcher": "1/1", "notion": "1/1"},
+               services={"core": "1/1"},
                healthy=True, update_available=False),
         OrgRow(org="gingiris", channel="main", tag="main-90ef123",
-               services={"core": "0/1", "watcher": "1/1", "notion": "1/1"},
+               services={"core": "0/1"},
                healthy=False, update_available=True),
         OrgRow(org="iris", channel="org", tag="iris-77aa88b",
-               services={"core": "1/1", "watcher": "1/1", "notion": "1/1"},
+               services={"core": "1/1"},
                healthy=True, update_available=None),
         OrgRow(org="newco", channel="main", tag=None),
     ]
@@ -465,8 +467,6 @@ def _fake_status(org: str) -> OrgStatus:
             TaskInfo(name=f"{org}_core.1", image="hl:main-90ef123", node="manager",
                      desired="Shutdown", current="Failed 4 hours ago",
                      error='task: non-zero exit (137): "OOM killed"'),
-            TaskInfo(name=f"{org}_watcher.1", image="hl:main-ab12cd3", node="manager",
-                     desired="Running", current="Running 3 hours ago", error=""),
         ],
         warnings=["dry-run: canned data"],
     )

@@ -35,17 +35,9 @@ services:
         traefik.http.routers.${ORG}.tls: "true"
         traefik.http.services.${ORG}.loadbalancer.server.port: "8080"
 
-  watcher:                                # hl watch — GitHub ingest (no ingress)
-    image: ${IMAGE_TAG}
-    entrypoint: ["/usr/local/bin/hl-entry.sh"]
-    command: ["hl", "watch"]
-    # … same environment / secrets / configs / backend network … mem 300M
-
-  notion:                                 # daily reconcile loop (no ingress)
-    image: ${IMAGE_TAG}
-    entrypoint: ["/usr/local/bin/hl-entry.sh"]
-    command: ["sh", "-c", "while true; do hl ingest-notion --reconcile; sleep 86400; done"]
-    # … same environment / secrets / configs / backend network … mem 300M
+# Latest main runs ONE service — `hl run` starts every configured channel (Feishu WS +
+# console) and drives ingest internally. The old `watcher` (hl watch) and `notion`
+# (reconcile loop) services were removed after 071b1e8.
 
 networks:
   backend: { driver: overlay }
