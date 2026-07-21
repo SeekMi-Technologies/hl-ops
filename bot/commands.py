@@ -34,7 +34,7 @@ HELP = """\
 `ls` — fleet overview: orgs, versions, replicas, health
 `status <org>` — one org in detail: tasks, failures, health
 `stats` — node + host + per-stack resource usage
-`logs <org> [core|watcher|notion] [lines]` — tail a service's logs
+`logs <org> [lines]` — tail the org core's logs
 `help` — this message
 
 Read-only commands (`ls`, `status`, `stats`, `logs`, `help`) also work in a DM.
@@ -136,19 +136,19 @@ async def _stats(bot: "FleetBot", chat_id: str, _sender: str, _args: list[str]) 
 
 
 async def _logs(bot: "FleetBot", chat_id: str, _sender: str, args: list[str]) -> None:
-    usage = "usage: `logs <org> [core|watcher|notion] [lines]`"
+    usage = "usage: `logs <org> [lines]`"
     if not 1 <= len(args) <= 3:
         await bot.send(chat_id, usage)
         return
     org, service, lines = args[0], "core", 50
-    if len(args) > 1:
-        if args[1] not in fleet_status.ORG_SERVICES:
-            await bot.send(chat_id, usage)
-            return
-        service = args[1]
-    if len(args) > 2:
+    rest = args[1:]
+    # Optional service arg (only `core` today) — tolerated so `logs acme core 100` still
+    # works, but `logs acme 100` is the common form: a leading number is the line count.
+    if rest and rest[0] in fleet_status.ORG_SERVICES:
+        service, rest = rest[0], rest[1:]
+    if rest:
         try:
-            lines = max(1, min(int(args[2]), fleet_status.LOGS_MAX_LINES))
+            lines = max(1, min(int(rest[0]), fleet_status.LOGS_MAX_LINES))
         except ValueError:
             await bot.send(chat_id, usage)
             return
@@ -171,7 +171,7 @@ COMMANDS: dict[str, Command] = {
     "ls": Command("ls", _ls, "ls — fleet overview", dm_ok=True),
     "status": Command("status", _status, "status <org>", dm_ok=True),
     "stats": Command("stats", _stats, "stats — node/host resources", dm_ok=True),
-    "logs": Command("logs", _logs, "logs <org> [core|watcher|notion] [lines]", dm_ok=True),
+    "logs": Command("logs", _logs, "logs <org> [lines]", dm_ok=True),
 }
 COMMANDS["list"] = COMMANDS["ls"]  # alias
 

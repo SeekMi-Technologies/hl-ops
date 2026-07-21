@@ -17,8 +17,6 @@ from bot.fleet_status import (
 SERVICE_LS_ROWS = [
     {"ID": "abc", "Name": "acme_core", "Mode": "replicated", "Replicas": "1/1",
      "Image": "ghcr.io/seekmi-technologies/hidden-layer:main-ab12cd3"},
-    {"ID": "def", "Name": "acme_watcher", "Mode": "replicated", "Replicas": "0/1",
-     "Image": "ghcr.io/seekmi-technologies/hidden-layer:main-ab12cd3"},
     {"ID": "ghi", "Name": "embedder", "Mode": "replicated", "Replicas": "1/1",
      "Image": "ghcr.io/seekmi-technologies/hidden-layer:main-ab12cd3"},
     {"ID": "jkl", "Name": "traefik_traefik", "Mode": "replicated", "Replicas": "1/1",
@@ -34,8 +32,7 @@ STACK_PS_ROWS = [
 ]
 
 STATS_ROWS = [
-    {"Name": "acme_core.1.x1y2z3", "CPUPerc": "3.05%", "MemUsage": "512MiB / 700MiB"},
-    {"Name": "acme_watcher.1.a1b2c3", "CPUPerc": "0.50%", "MemUsage": "128MiB / 300MiB"},
+    {"Name": "acme_core.1.x1y2z3", "CPUPerc": "3.10%", "MemUsage": "512MiB / 700MiB"},
     {"Name": "embedder.1.q9w8e7", "CPUPerc": "0.10%", "MemUsage": "890MiB / 2GiB"},
 ]
 
@@ -47,8 +44,8 @@ def test_parse_service_ls_splits_stack_and_service():
         image="ghcr.io/seekmi-technologies/hidden-layer:main-ab12cd3")
     assert infos[0].tag == "main-ab12cd3"
     # A standalone service (no "_") keeps its full name as the stack.
-    assert infos[2].stack == "embedder" and infos[2].service == ""
-    assert infos[3].stack == "traefik"
+    assert infos[1].stack == "embedder" and infos[1].service == ""
+    assert infos[2].stack == "traefik"
 
 
 def test_parse_stack_ps_keeps_error_and_states():
@@ -60,8 +57,8 @@ def test_parse_stack_ps_keeps_error_and_states():
 
 def test_group_stats_sums_per_stack():
     grouped = dict(group_stats_by_stack(STATS_ROWS))
-    # acme_core + acme_watcher summed: 3.05 + 0.50 CPU, 512 + 128 MiB.
-    assert grouped["acme"] == "cpu 3.5% · mem 640.0MiB"
+    # One task per org now (`core` only) — the group is just that task's usage.
+    assert grouped["acme"] == "cpu 3.1% · mem 512.0MiB"
     assert grouped["embedder"] == "cpu 0.1% · mem 890.0MiB"
 
 
