@@ -89,11 +89,26 @@ def progress(*, title: str, done: list[str], current: str | None, note: str = ""
     )
 
 
+def upgrade_progress(*, image: str, states: list[tuple[str, str]], note: str = "",
+                     done: bool = False) -> dict[str, Any]:
+    """One in-place card for `upgrade` (replaces the per-org message spam).
+    `states` is [(org, mark)] with mark an emoji: ✅ done · ❌ failed · ⏳ rolling ·
+    ⏸️ not reached · ▫️ pending."""
+    tag = image.split(":")[-1]
+    body = "\n".join(f"{mark} `{org}`" for org, mark in states) or "nothing to upgrade"
+    failed = any(mark == "❌" for _, mark in states)
+    template = "red" if failed else ("green" if done else "blue")
+    card = new_card().header(title=f"Upgrade → {tag}"[:120], template=template).markdown(body)
+    if note:
+        card = card.footer(note)
+    return card.build().data
+
+
 def success(*, org: str, domain: str, admin_email: str, image: str,
-            duration_s: float | None = None) -> dict[str, Any]:
+            duration_s: float | None = None, healthz_ok: bool | None = None) -> dict[str, Any]:
     console = f"https://{org}.hl.{domain}"
     took = f" · ⏱ {duration_s:g}s" if duration_s is not None else ""
-    return (
+    card = (
         new_card()
         .header(title=f"✅ {org} is live", template="green")
         .markdown(
@@ -105,9 +120,12 @@ def success(*, org: str, domain: str, admin_email: str, image: str,
             f"— the link creates/picks their Feishu app and the bot comes online with no "
             f"restart. Then connect Composio/GitHub/Notion the same way."
         )
-        .build()
-        .data
     )
+    # Fold the /healthz warning into this card instead of a separate chat message.
+    if healthz_ok is False:
+        card = card.note([{"tag": "plain_text", "content":
+                           f"⚠️ /healthz not answering yet — check docker service ps {org}_core"}])
+    return card.build().data
 
 
 def failure(*, title: str, stage: str, log_tail: str, token: str | None) -> dict[str, Any]:
@@ -178,147 +196,124 @@ def _degraded(replicas: str) -> bool:
 
 def fleet_ls(*, rows: list[Any], shared: list[Any], latest_tag: str | None,
              warnings: list[str]) -> dict[str, Any]:
-    """`ls` — one middot-separated line per org (Feishu markdown tables are unreliable
-    across clients; upgrade_flow's plan card uses the same line style)."""
-    lines = []
-    for r in rows:
-        if r.tag is None:
-            lines.append(f"▫️ `{r.org}` · {r.channel} · not provisioned — `retry {r.org}`")
-            continue
-        svcs = " · ".join(
-            f"{name} {'**' + reps + '**❗' if _degraded(reps) else reps}"
-            for name, reps in sorted(r.services.items()))
-        line = f"{_health_mark(r.healthy)} `{r.org}` · {r.channel} · `{r.tag}` · {svcs}"
-        if r.update_available:
-            line += " ⬆️"
-        lines.append(line)
-
-    footer = []
-    if latest_tag:
-        footer.append(f"latest main: `{latest_tag}`")
-    if shared:
-        footer.append("shared: " + " · ".join(
-            f"{s.stack} {s.replicas}" for s in sorted(shared, key=lambda s: s.stack)))
-    body = "\n".join(lines) or "no orgs on the fleet"
-    if footer:
-        body += "\n\n" + "\n".join(footer)
-    if warnings:
-        body += "\n\n" + "\n".join(f"⚠️ {w}" for w in warnings)
-
+    """`ls` — fleet overview as a native Card 2.0 table (compact + reliable, unlike the
+    old wall of middot lines / GFM pipe-tables)."""
     unhealthy = any(r.healthy is False for r in rows)
     attention = warnings or any(r.update_available or r.tag is None for r in rows)
     template = "red" if unhealthy else ("orange" if attention else "green")
-    return (
-        new_card()
-        .header(title=f"Fleet — {len(rows)} orgs", template=template)
-        .markdown(body)
-        .build()
-        .data
-    )
+
+    card = new_card().header(title=f"Fleet — {len(rows)} orgs", template=template)
+    table_rows: list[list[str]] = []
+    for r in rows:
+        if r.tag is None:
+            table_rows.append(["▫️", f"`{r.org}`", r.channel, "*not provisioned*", "—"])
+            continue
+        core = r.services.get("core", "?")
+        core_cell = f"**{core}**❗" if _degraded(core) else core
+        image = f"`{r.tag}`" + (" ⬆️" if r.update_available else "")
+        table_rows.append([_health_mark(r.healthy), f"`{r.org}`", r.channel, image, core_cell])
+    if table_rows:
+        card = card.table(["", "org", "chan", "image", "core"], table_rows, page_size=10)
+    else:
+        card = card.markdown("no orgs on the fleet")
+
+    footer = []
+    if latest_tag:
+        footer.append(f"latest main `{latest_tag}`")
+    if shared:
+        footer.append("shared — " + " · ".join(
+            f"{s.stack} {s.replicas}" for s in sorted(shared, key=lambda s: s.stack)))
+    if footer:
+        card = card.footer(" · ".join(footer))
+    for w in warnings:
+        card = card.note([{"tag": "plain_text", "content": f"⚠️ {w}"}])
+    return card.build().data
 
 
 def org_status(*, status: Any, domain: str) -> dict[str, Any]:
     """`status <org>` — detail card built from a fleet_status.OrgStatus."""
     running = [t for t in status.tasks if t.desired == "Running"]
     failed = [t for t in status.tasks if t.error][-5:]
-
-    body = (
-        f"**Console:** https://{status.org}.hl.{domain}\n"
-        f"**Channel:** {status.channel} · **Image:** `{status.tag or 'not provisioned'}` · "
-        f"**Healthz:** {_health_mark(status.healthy)}\n"
-    )
-    if running:
-        body += "\n" + "\n".join(
-            f"`{t.name}` · {t.current} · node {t.node or '?'}" for t in running)
-    if failed:
-        fails = "\n".join(f"{t.name}: {t.error[:200]}" for t in failed)
-        body += f"\n\n**Recent failures:**\n```\n{fails}\n```"
-    if status.warnings:
-        body += "\n\n" + "\n".join(f"⚠️ {w}" for w in status.warnings)
-
     template = ("orange" if status.healthy is None
                 else "green" if status.healthy else "red")
-    return (
+
+    card = (
         new_card()
         .header(title=f"{status.org} — status"[:120], template=template)
-        .markdown(body)
-        .build()
-        .data
+        .markdown(f"**Console** https://{status.org}.hl.{domain}")
+        .note([
+            {"tag": "plain_text", "content": f"channel {status.channel}"},
+            {"tag": "plain_text", "content": f"image {status.tag or 'not provisioned'}"},
+            {"tag": "plain_text", "content": f"healthz {_health_mark(status.healthy)}"},
+        ])
     )
+    if running:
+        card = card.divider().table(
+            ["task", "state", "node"],
+            [[f"`{t.name}`", t.current, t.node or "?"] for t in running], page_size=10)
+    if failed:
+        card = (card.divider().markdown("**Recent failures**")
+                .code_block("\n".join(f"{t.name}: {t.error[:200]}" for t in failed)))
+    for w in status.warnings:
+        card = card.note([{"tag": "plain_text", "content": f"⚠️ {w}"}])
+    return card.build().data
 
 
 def fleet_stats(*, report: Any) -> dict[str, Any]:
-    """`stats` — per-node/host/per-stack resources from a fleet_status.StatsReport."""
-    sections = []
+    """`stats` — per-node/host/per-stack resources as native tables + grey notes."""
+    card = new_card().header(
+        title="Fleet stats", template="orange" if report.warnings else "green")
     if report.per_node:
-        node_lines = []
+        rows = []
         for n in report.per_node:
-            head = (f"`{n.hostname}`{' ⭐' if n.is_self else ''} · {n.role} · "
-                    f"{n.state}/{n.availability}")
-            if n.manager_status:
-                head += f" · {n.manager_status}"
-            node_lines.append(head)
-            node_lines.append(
-                f"   {n.cpus:g} cpu · {n.mem_h} · {n.tasks} tasks · "
-                f"live {n.live or n.live_note or '—'}")
-        sections.append("**Nodes**\n" + "\n".join(node_lines))
-    sections.append(f"**Host**\n{report.load}\n{report.memory}\n{report.disk}")
+            name = f"`{n.hostname}`" + (" ⭐" if n.is_self else "")
+            role = n.role + (f"/{n.manager_status}" if n.manager_status else "")
+            rows.append([name, role, f"{n.state}/{n.availability}", f"{n.cpus:g}",
+                         n.mem_h, str(n.tasks), n.live or n.live_note or "—"])
+        card = card.markdown("**Nodes**").table(
+            ["node", "role", "status", "cpu", "mem", "tasks", "live"], rows, page_size=10)
     if report.per_stack:
-        sections.append("**Per stack**\n" + "\n".join(
-            f"`{stack}` · {usage}" for stack, usage in report.per_stack))
+        card = card.divider().markdown("**Per stack**").table(
+            ["stack", "cpu · mem"],
+            [[f"`{stack}`", usage] for stack, usage in report.per_stack], page_size=10)
+    card = card.divider().note([
+        {"tag": "plain_text", "content": report.load},
+        {"tag": "plain_text", "content": report.memory},
+        {"tag": "plain_text", "content": report.disk},
+    ])
     if report.docker_df:
-        sections.append(f"**Docker disk**\n{report.docker_df}")
-    body = "\n\n".join(sections)
-    if report.warnings:
-        body += "\n\n" + "\n".join(f"⚠️ {w}" for w in report.warnings)
-    return (
-        new_card()
-        .header(title="Fleet stats", template="orange" if report.warnings else "green")
-        .markdown(body)
-        .build()
-        .data
-    )
+        card = card.footer(report.docker_df)
+    for w in report.warnings:
+        card = card.note([{"tag": "plain_text", "content": f"⚠️ {w}"}])
+    return card.build().data
 
 
 def org_logs(*, org: str, service: str, lines: int, report: Any) -> dict[str, Any]:
     """`logs <org>` — recent task events (why it died) above the log tail."""
-    body = ""
+    card = new_card().header(
+        title=f"{org}_{service} — last {lines} lines"[:120], template="blue")
     if report.events:
-        body += "**Recent task events**\n" + "\n".join(report.events) + "\n\n"
-    body += f"```\n{report.tail}\n```"
-    if report.warnings:
-        body += "\n\n" + "\n".join(f"⚠️ {w}" for w in report.warnings)
-    return (
-        new_card()
-        .header(title=f"{org}_{service} — last {lines} lines"[:120], template="blue")
-        .markdown(body)
-        .build()
-        .data
-    )
+        card = card.markdown("**Recent task events**\n" + "\n".join(report.events)).divider()
+    card = card.code_block(report.tail)
+    for w in report.warnings:
+        card = card.note([{"tag": "plain_text", "content": f"⚠️ {w}"}])
+    return card.build().data
 
 
 def op_history(*, records: list[Any], org: str | None = None) -> dict[str, Any]:
-    """`history` — recent fleet operations with durations, newest first."""
+    """`history` — recent fleet operations with durations, newest first, as a table."""
     scope = f" — `{org}`" if org else ""
+    card = new_card().header(title=f"Op history{scope}"[:120], template="blue")
     if not records:
-        body = f"No recorded operations yet{scope}."
-    else:
-        lines = [
-            f"{'✅' if r.ok else '❌'} `{r.kind}` `{r.org}` · {r.duration_s:g}s · "
-            f"{_ago(r.ts_epoch)}" for r in records
-        ]
-        body = "\n".join(lines)
-        top = records[0]
-        if top.stages:
-            body += (f"\n\n**Latest stage breakdown** (`{top.kind} {top.org}`)\n"
-                     + " · ".join(f"{s} {d:g}s" for s, d in top.stages))
-    return (
-        new_card()
-        .header(title=f"Op history{scope}"[:120], template="blue")
-        .markdown(body)
-        .build()
-        .data
-    )
+        return card.markdown(f"No recorded operations yet{scope}.").build().data
+    rows = [[("✅" if r.ok else "❌"), f"`{r.kind}`", f"`{r.org}`",
+             f"{r.duration_s:g}s", _ago(r.ts_epoch)] for r in records]
+    card = card.table(["", "op", "org", "dur", "when"], rows, page_size=10)
+    top = records[0]
+    if top.stages:
+        card = card.footer(f"latest ({top.kind} {top.org}): "
+                           + " · ".join(f"{s} {d:g}s" for s, d in top.stages))
+    return card.build().data
 
 
 def decided(*, title: str, approved: bool, status: str) -> dict[str, Any]:
