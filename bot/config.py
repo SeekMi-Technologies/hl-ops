@@ -50,8 +50,20 @@ class Config:
     registry: str       # e.g. ghcr.io/seekmi-technologies/hidden-layer
     domain: str         # fleet apex, e.g. olatech.ai
 
+    # --- optional: live per-worker stats over SSH (absent key ⇒ manager-local only) ---
+    # Node capacity + task placement always come from the manager; this key only unlocks
+    # LIVE cpu/mem on worker nodes. A dedicated key (not the git deploy key) that can reach
+    # each worker's docker — see README §G "per-worker stats" for the trust-model note.
+    node_ssh_user: str
+    node_ssh_key_path: Path | None      # None = remote live stats disabled
+    node_known_hosts_path: Path         # TOFU pin store on the persisted volume
+
     dry_run: bool = False
     poll_interval_s: float = field(default=5.0)
+
+    @property
+    def remote_stats_enabled(self) -> bool:
+        return self.node_ssh_key_path is not None
 
     @property
     def registry_package(self) -> tuple[str, str]:
@@ -100,5 +112,10 @@ def load() -> Config:
         ),
         registry=registry,
         domain=os.environ.get("FLEETBOT_DOMAIN", "olatech.ai"),
+        node_ssh_user=os.environ.get("FLEETBOT_NODE_SSH_USER", "hlops"),
+        node_ssh_key_path=(node_key if (node_key := SECRETS_DIR / "fleetbot_node_ssh_key")
+                           .exists() else None),
+        node_known_hosts_path=Path(os.environ.get(
+            "FLEETBOT_NODE_KNOWN_HOSTS", str(repo_dir.parent / "node_known_hosts"))),
         dry_run=os.environ.get("FLEETBOT_DRY_RUN", "") not in ("", "0", "false"),
     )

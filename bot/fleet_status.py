@@ -85,8 +85,26 @@ class OrgStatus:
 
 
 @dataclass
+class NodeStat:
+    """One swarm node: capacity + placement (from the manager) + optional live usage."""
+    hostname: str
+    role: str            # "manager" | "worker"
+    state: str           # "ready" | "down"
+    availability: str    # "active" | "drain" | "pause"
+    manager_status: str  # "Leader" | "Reachable" | "" (workers)
+    addr: str            # node advertise addr (used for the optional ssh live pull)
+    cpus: float          # capacity, cores (NanoCPUs / 1e9)
+    mem_h: str           # capacity, human ("15.6GiB")
+    engine: str          # docker engine version
+    tasks: int           # running tasks placed here (the "what runs on this worker")
+    is_self: bool        # the node the bot runs on (manager) — live via local socket
+    live: str | None = None   # "cpu X% · mem Y" or None when not collected
+    live_note: str = ""       # why live is missing ("remote stats off", "unreachable")
+
+
+@dataclass
 class StatsReport:
-    nodes: list[dict] = field(default_factory=list)
+    per_node: list[NodeStat] = field(default_factory=list)
     load: str = "?"
     memory: str = "?"
     disk: str = "?"
@@ -172,6 +190,30 @@ def parse_stack_ps(rows: list[dict]) -> list[TaskInfo]:
     ) for r in rows]
 
 
+def parse_node_inspect(insp: dict, *, tasks: int, is_self: bool) -> NodeStat:
+    """`docker node inspect` dict → NodeStat (capacity + role + addr)."""
+    desc = insp.get("Description", {})
+    res = desc.get("Resources", {})
+    spec = insp.get("Spec", {})
+    status = insp.get("Status", {})
+    mgr = insp.get("ManagerStatus") or {}
+    manager_status = ("Leader" if mgr.get("Leader")
+                      else str(mgr.get("Reachability", "")).capitalize() if mgr else "")
+    return NodeStat(
+        hostname=desc.get("Hostname", "?"),
+        role=spec.get("Role", "?"),
+        state=status.get("State", "?"),
+        availability=spec.get("Availability", "?"),
+        manager_status=manager_status,
+        addr=status.get("Addr", ""),  # worker advertise addr — the ssh target
+        cpus=res.get("NanoCPUs", 0) / 1e9,
+        mem_h=_human_bytes(res.get("MemoryBytes", 0)),
+        engine=desc.get("Engine", {}).get("EngineVersion", "?"),
+        tasks=tasks,
+        is_self=is_self,
+    )
+
+
 def task_events(tasks: list[TaskInfo], org: str, service: str, limit: int = 6) -> list[str]:
     """Recent lifecycle events for one org service, in docker's order (newest first).
 
@@ -218,25 +260,45 @@ def _human_bytes(n: float) -> str:
     return f"{n:.1f}TiB"
 
 
+def _cpu_perc(row: dict) -> float:
+    try:
+        return float(row.get("CPUPerc", "0%").rstrip("%"))
+    except ValueError:
+        return 0.0
+
+
+def _mem_used_limit(row: dict) -> tuple[float, float]:
+    """`docker stats` MemUsage 'used / limit' → (used_bytes, limit_bytes)."""
+    used, _, limit = row.get("MemUsage", "0B / 0B").partition("/")
+    return _mem_to_bytes(used), _mem_to_bytes(limit)
+
+
+def _sum_live(rows: list[dict]) -> str:
+    """Sum a set of `docker stats` rows → 'cpu X% · mem used [/ limit]'."""
+    cpu = used = limit = 0.0
+    for r in rows:
+        cpu += _cpu_perc(r)
+        u, l = _mem_used_limit(r)
+        used += u
+        limit += l
+    tail = f" / {_human_bytes(limit)}" if limit else ""
+    return f"cpu {cpu:.1f}% · mem {_human_bytes(used)}{tail}"
+
+
 def group_stats_by_stack(rows: list[dict]) -> list[tuple[str, str]]:
-    """`docker stats` rows → [(stack, 'cpu X% · mem Y')] sorted by name.
+    """`docker stats` rows → [(stack, 'cpu X% · mem used / limit')] sorted by name.
 
     Task containers are named `<stack>_<service>.<slot>.<taskid>`; standalone
-    containers group under their own name.
+    containers group under their own name. The memory limit (right of the `/`) is
+    the swarm reservation/limit — previously discarded, now shown so an org nearing
+    its cap is visible.
     """
-    agg: dict[str, tuple[float, float]] = {}
+    groups: dict[str, list[dict]] = {}
     for r in rows:
         name = r.get("Name", "")
         stack = name.partition("_")[0] if "_" in name.split(".", 1)[0] else name.split(".", 1)[0]
-        try:
-            cpu = float(r.get("CPUPerc", "0%").rstrip("%"))
-        except ValueError:
-            cpu = 0.0
-        mem = _mem_to_bytes(r.get("MemUsage", "0B / 0B").split("/")[0])
-        prev = agg.get(stack, (0.0, 0.0))
-        agg[stack] = (prev[0] + cpu, prev[1] + mem)
-    return [(stack, f"cpu {cpu:.1f}% · mem {_human_bytes(mem)}")
-            for stack, (cpu, mem) in sorted(agg.items())]
+        groups.setdefault(stack, []).append(r)
+    return [(stack, _sum_live(rs)) for stack, rs in sorted(groups.items())]
 
 
 # ------------------------------------------------------------- docker sources
@@ -254,9 +316,64 @@ async def node_ls() -> list[dict]:
     return await _docker_json("node", "ls")
 
 
+async def local_node_id() -> str:
+    """The node the bot runs on (the manager) — its live stats come from the local socket."""
+    return (await _docker("info", "--format", "{{.Swarm.NodeID}}")).strip()
+
+
+async def node_inspect(node_id: str) -> dict:
+    rows = await _docker_json("node", "inspect", node_id)
+    return rows[0] if rows else {}
+
+
+async def node_ps_count(node_id: str) -> int:
+    """Desired-running tasks placed on a node — the 'what runs on this worker' count.
+    Reads from the manager (no ssh); works for every node."""
+    rows = await _docker_json(
+        "node", "ps", node_id, "--filter", "desired-state=running", "--no-trunc")
+    return len(rows)
+
+
 async def container_stats() -> list[dict]:
     # `docker stats` samples for ~2s even with --no-stream; give it room.
     return await _docker_json("stats", "--no-stream", timeout=20.0)
+
+
+async def remote_container_stats(cfg: Config, addr: str, timeout: float = 15.0) -> list[dict]:
+    """`docker stats` on a worker over SSH (opt-in). FleetStatusError on any failure.
+
+    Direct `ssh -i <key> … docker stats` (not docker-over-ssh) for full control of the
+    key + host-key policy. TOFU-pins the worker in a persistent known_hosts on the volume.
+    """
+    argv = [
+        "ssh", "-i", str(cfg.node_ssh_key_path),
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=5",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", f"UserKnownHostsFile={cfg.node_known_hosts_path}",
+        f"{cfg.node_ssh_user}@{addr}",
+        "docker", "stats", "--no-stream", "--format", "{{json .}}",
+    ]
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        raise FleetStatusError(f"ssh {addr} timed out after {timeout:.0f}s") from None
+    except OSError as exc:
+        raise FleetStatusError(f"ssh unavailable: {exc}") from exc
+    if proc.returncode != 0:
+        raise FleetStatusError(f"ssh {addr} failed: {err.decode(errors='replace')[-200:]}")
+    rows: list[dict] = []
+    for line in out.decode(errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            pass
+    return rows
 
 
 async def system_df() -> list[dict]:
@@ -423,26 +540,82 @@ async def _stack_ps_safe(org: str) -> list[TaskInfo] | str:
         return f"task list unavailable: {exc}"
 
 
+async def _local_node_id_safe() -> str:
+    try:
+        return await local_node_id()
+    except FleetStatusError:
+        return ""
+
+
+async def _gather_nodes(cfg: Config, node_rows: list[dict], self_id: str,
+                        local_stats: list[dict]) -> list[NodeStat]:
+    """One NodeStat per swarm node — capacity + placement from the manager, live usage
+    from the local socket (self) or the opt-in ssh pull (workers). Each node degrades
+    independently: a failed inspect/ssh becomes a note on that node, never a crash."""
+    async def build(nl: dict) -> NodeStat:
+        node_id = str(nl.get("ID", "")).strip().rstrip("*")
+        is_self = bool(self_id) and (node_id == self_id
+                                     or self_id.startswith(node_id)
+                                     or node_id.startswith(self_id))
+        try:
+            insp = await node_inspect(node_id)
+        except FleetStatusError:
+            insp = {}
+        try:
+            tasks = await node_ps_count(node_id)
+        except FleetStatusError:
+            tasks = 0
+        ns = parse_node_inspect(insp, tasks=tasks, is_self=is_self)
+        if ns.hostname == "?":  # inspect failed → fall back to the node ls row
+            ns.hostname = nl.get("Hostname", "?")
+        if is_self:
+            ns.live = _sum_live(local_stats)
+        elif not cfg.remote_stats_enabled:
+            ns.live_note = "remote stats off"
+        elif not ns.addr:
+            ns.live_note = "no addr"
+        else:
+            try:
+                ns.live = _sum_live(await remote_container_stats(cfg, ns.addr))
+            except FleetStatusError:
+                ns.live_note = "unreachable"
+        return ns
+
+    return list(await asyncio.gather(*(build(nl) for nl in node_rows)))
+
+
 async def gather_stats(cfg: Config) -> StatsReport:
-    """Node + host + per-stack resource report. Every source degrades independently."""
+    """Per-node (capacity + placement + live) + host + per-stack report. Every source
+    degrades independently."""
     if cfg.dry_run:
         return _fake_stats()
     report = StatsReport()
 
-    nodes_res, stats_res, df_res = await asyncio.gather(
-        node_ls(), container_stats(), system_df(), return_exceptions=True)
+    nodes_res, self_res, local_stats_res, df_res = await asyncio.gather(
+        node_ls(), _local_node_id_safe(), container_stats(), system_df(),
+        return_exceptions=True)
 
+    node_rows = [] if isinstance(nodes_res, BaseException) else nodes_res
     if isinstance(nodes_res, BaseException):
         report.warnings.append(f"node list unavailable: {nodes_res}")
+    self_id = "" if isinstance(self_res, BaseException) else self_res
+
+    if isinstance(local_stats_res, BaseException):
+        report.warnings.append(f"container stats unavailable: {local_stats_res}")
+        local_stats: list[dict] = []
     else:
-        report.nodes = nodes_res
-        if len(nodes_res) > 1:
-            report.warnings.append(
-                f"container stats cover the manager node only (1 of {len(nodes_res)} nodes)")
-    if isinstance(stats_res, BaseException):
-        report.warnings.append(f"container stats unavailable: {stats_res}")
-    else:
-        report.per_stack = group_stats_by_stack(stats_res)
+        local_stats = local_stats_res
+        report.per_stack = group_stats_by_stack(local_stats)
+
+    report.per_node = await _gather_nodes(cfg, node_rows, self_id, local_stats)
+
+    # Multi-node fleet without the ssh key: workers show capacity + placement but no live
+    # cpu/mem (docker stats is manager-local). Say it once, not once per worker.
+    if len(node_rows) > 1 and not cfg.remote_stats_enabled:
+        report.warnings.append(
+            "worker live cpu/mem needs the node ssh key (README §G) — "
+            "showing manager-local live stats only")
+
     if isinstance(df_res, BaseException):
         report.warnings.append(f"docker df unavailable: {df_res}")
     else:
@@ -523,14 +696,22 @@ def _fake_status(org: str) -> OrgStatus:
 
 def _fake_stats() -> StatsReport:
     return StatsReport(
-        nodes=[{"Hostname": "hl-manager", "Status": "Ready",
-                "Availability": "Active", "ManagerStatus": "Leader"}],
+        per_node=[
+            NodeStat(hostname="hl-manager", role="manager", state="ready",
+                     availability="active", manager_status="Leader", addr="100.64.0.1",
+                     cpus=4.0, mem_h="15.6GiB", engine="27.5.1", tasks=6, is_self=True,
+                     live="cpu 4.7% · mem 1.9GiB / 4.1GiB"),
+            NodeStat(hostname="hl-worker-1", role="worker", state="ready",
+                     availability="active", manager_status="", addr="100.64.0.2",
+                     cpus=2.0, mem_h="7.8GiB", engine="27.5.1", tasks=2, is_self=False,
+                     live_note="remote stats off"),
+        ],
         load="load 0.42 / 0.38 / 0.35 (1/5/15m)",
         memory="mem 5.2GiB used / 15.6GiB",
         disk="disk 41.0GiB used / 97.9GiB",
-        per_stack=[("acme", "cpu 3.2% · mem 512MiB"),
-                   ("embedder", "cpu 0.4% · mem 890MiB"),
-                   ("gingiris", "cpu 1.1% · mem 498MiB")],
+        per_stack=[("acme", "cpu 3.2% · mem 512MiB / 700MiB"),
+                   ("embedder", "cpu 0.4% · mem 890MiB / 2GiB"),
+                   ("gingiris", "cpu 1.1% · mem 498MiB / 700MiB")],
         docker_df="Images 12.4GB (3.1GB reclaimable) · Containers 1.2GB (0B reclaimable)",
         warnings=["dry-run: canned data"],
     )

@@ -10,6 +10,7 @@ from bot.fleet_status import (
     _human_bytes,
     _mem_to_bytes,
     group_stats_by_stack,
+    parse_node_inspect,
     parse_service_ls,
     parse_stack_ps,
     task_events,
@@ -58,9 +59,55 @@ def test_parse_stack_ps_keeps_error_and_states():
 
 def test_group_stats_sums_per_stack():
     grouped = dict(group_stats_by_stack(STATS_ROWS))
-    # One task per org now (`core` only) — the group is just that task's usage.
-    assert grouped["acme"] == "cpu 3.1% · mem 512.0MiB"
-    assert grouped["embedder"] == "cpu 0.1% · mem 890.0MiB"
+    # One task per org now (`core` only) — the group is just that task's usage. The mem
+    # limit (right of the `/`) is now retained so a stack nearing its cap is visible.
+    assert grouped["acme"] == "cpu 3.1% · mem 512.0MiB / 700.0MiB"
+    assert grouped["embedder"] == "cpu 0.1% · mem 890.0MiB / 2.0GiB"
+
+
+NODE_INSPECT_WORKER = {
+    "ID": "w0rk3r",
+    "Spec": {"Role": "worker", "Availability": "active"},
+    "Description": {
+        "Hostname": "hl-worker-1",
+        "Resources": {"NanoCPUs": 2_000_000_000, "MemoryBytes": 8_000_000_000},
+        "Engine": {"EngineVersion": "27.5.1"},
+    },
+    "Status": {"State": "ready", "Addr": "100.64.0.2"},
+    # a worker has no ManagerStatus key
+}
+
+NODE_INSPECT_MANAGER = {
+    "ID": "m4nag3r",
+    "Spec": {"Role": "manager", "Availability": "active"},
+    "Description": {
+        "Hostname": "hl-manager",
+        "Resources": {"NanoCPUs": 4_000_000_000, "MemoryBytes": 16_000_000_000},
+        "Engine": {"EngineVersion": "27.5.1"},
+    },
+    "Status": {"State": "ready", "Addr": "100.64.0.1"},
+    "ManagerStatus": {"Leader": True, "Reachability": "reachable"},
+}
+
+
+def test_parse_node_inspect_worker_capacity_and_addr():
+    ns = parse_node_inspect(NODE_INSPECT_WORKER, tasks=3, is_self=False)
+    assert ns.hostname == "hl-worker-1" and ns.role == "worker"
+    assert ns.cpus == 2.0 and ns.mem_h == _human_bytes(8_000_000_000)
+    assert ns.addr == "100.64.0.2"   # the ssh target for live stats
+    assert ns.tasks == 3 and ns.manager_status == "" and not ns.is_self
+
+
+def test_parse_node_inspect_manager_leader():
+    ns = parse_node_inspect(NODE_INSPECT_MANAGER, tasks=6, is_self=True)
+    assert ns.role == "manager" and ns.manager_status == "Leader" and ns.is_self
+    assert ns.cpus == 4.0
+
+
+def test_parse_node_inspect_tolerates_empty():
+    # A failed `node inspect` yields {} → placeholder NodeStat, never a crash.
+    ns = parse_node_inspect({}, tasks=0, is_self=False)
+    assert ns.hostname == "?" and ns.cpus == 0.0 and ns.manager_status == ""
 
 
 def test_task_events_surfaces_kill_reason():
