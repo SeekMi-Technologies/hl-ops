@@ -35,9 +35,10 @@ HELP = """\
 `status <org>` — one org in detail: tasks, failures, health
 `stats` — node + host + per-stack resource usage
 `logs <org> [lines]` — tail the org core's logs
+`history [org] [n]` — recent fleet operations + how long they took
 `help` — this message
 
-Read-only commands (`ls`, `status`, `stats`, `logs`, `help`) also work in a DM.
+Read-only commands (`ls`, `status`, `stats`, `logs`, `history`, `help`) also work in a DM.
 
 New org's Feishu app? Not needed here — after deploy the org connects it themselves
 from their console ("Connect Feishu"). Docs: hl-ops README §B/§G.
@@ -161,6 +162,22 @@ async def _logs(bot: "FleetBot", chat_id: str, _sender: str, args: list[str]) ->
         org=org, service=service, lines=lines, report=report))
 
 
+async def _history(bot: "FleetBot", chat_id: str, _sender: str, args: list[str]) -> None:
+    org: str | None = None
+    n = 10
+    rest = list(args)
+    if rest and not rest[0].isdigit():   # `history acme` vs `history 20`
+        org = rest.pop(0)
+    if rest:
+        try:
+            n = max(1, min(int(rest[0]), 50))
+        except ValueError:
+            await bot.send(chat_id, "usage: `history [org] [n]`")
+            return
+    records = bot.metrics.recent(org=org, limit=n)
+    await bot.send_card(chat_id, cards.op_history(records=records, org=org))
+
+
 COMMANDS: dict[str, Command] = {
     "help": Command("help", _help, "help", dm_ok=True),
     "deploy": Command("deploy", _deploy, "deploy <org> <admin_email> [repo] [image]"),
@@ -172,6 +189,7 @@ COMMANDS: dict[str, Command] = {
     "status": Command("status", _status, "status <org>", dm_ok=True),
     "stats": Command("stats", _stats, "stats — node/host resources", dm_ok=True),
     "logs": Command("logs", _logs, "logs <org> [lines]", dm_ok=True),
+    "history": Command("history", _history, "history [org] [n]", dm_ok=True),
 }
 COMMANDS["list"] = COMMANDS["ls"]  # alias
 

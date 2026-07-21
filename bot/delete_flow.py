@@ -19,16 +19,19 @@ import shutil
 from . import cards, gitops, images, orggen, provisioner
 from .config import Config
 from .deploy_flow import Channel
+from .metrics import MetricsStore, OpRecord, OpTimer
 from .state import PendingAction, RunState
 
 log = logging.getLogger("fleetbot.delete")
 
 
 class DeleteFlow:
-    def __init__(self, cfg: Config, channel: Channel, state: RunState) -> None:
+    def __init__(self, cfg: Config, channel: Channel, state: RunState,
+                 metrics: MetricsStore) -> None:
         self.cfg = cfg
         self.channel = channel
         self.state = state
+        self.metrics = metrics
 
     # ------------------------------------------------------------ command entry
 
@@ -99,8 +102,9 @@ class DeleteFlow:
             title=title, done=["queued"], current="stack",
             stages=cards.DELETE_STAGES))
 
-        ok = await self._run(progress_id, title, org, chat_id)
-        if not ok:
+        record = await self._run(progress_id, title, org, chat_id,
+                                 requester=action.requester_open_id)
+        if record is None:
             return
 
         # Git removal LAST: until the runtime teardown actually succeeded, the org
@@ -131,19 +135,21 @@ class DeleteFlow:
             org=org,
             removed=[f"stack `{org}`", f"`{org}_*` secrets + configs",
                      f"database `hl_{org}` + role", f"`orgs/{org}` (commit `{sha}`)"],
-            sha=sha))
+            sha=sha, duration_s=record.duration_s))
 
     async def _run(self, progress_id: str | None, title: str, org: str,
-                   chat_id: str) -> bool:
-        """deprovision.sh with live card updates. True = success. Mirrors
-        deploy_flow._run, minus the image plumbing."""
+                   chat_id: str, *, requester: str = "") -> OpRecord | None:
+        """deprovision.sh with live card updates + timing. Returns the recorded OpRecord
+        on success, None on failure. Mirrors deploy_flow._run, minus the image plumbing."""
         done: list[str] = ["queued"]
         current: list[str | None] = [None]
+        timer = OpTimer(kind="delete", org=org, requester=requester)
 
         def on_stage(stage: str) -> None:
             if current[0]:
                 done.append(current[0])
             current[0] = stage
+            timer.mark(stage)
             if progress_id:
                 asyncio.get_running_loop().create_task(
                     self.channel.update_card(progress_id, cards.progress(
@@ -154,6 +160,7 @@ class DeleteFlow:
             async with self.state.exec_lock:
                 await provisioner.deprovision(self.cfg, org, on_stage)
         except provisioner.ProvisionError as exc:
+            self.metrics.record(timer.done(ok=False, error=f"failed at {exc.stage}"))
             retry_token = self.state.add_pending(PendingAction(
                 kind="delete", params={"org": org, "chat_id": chat_id},
                 requester_open_id="",  # whoever taps Retry is re-authorized at tap time
@@ -164,5 +171,7 @@ class DeleteFlow:
                 await self.channel.update_card(progress_id, failure_card)
             else:
                 await self.channel.send_card(chat_id, failure_card)
-            return False
-        return True
+            return None
+        record = timer.done(ok=True)
+        self.metrics.record(record)
+        return record

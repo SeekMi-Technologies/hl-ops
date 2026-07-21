@@ -13,16 +13,19 @@ import logging
 from . import cards, gitops, images, provisioner
 from .config import Config
 from .deploy_flow import Channel
+from .metrics import MetricsStore, OpTimer
 from .state import PendingAction, RunState
 
 log = logging.getLogger("fleetbot.upgrade")
 
 
 class UpgradeFlow:
-    def __init__(self, cfg: Config, channel: Channel, state: RunState) -> None:
+    def __init__(self, cfg: Config, channel: Channel, state: RunState,
+                 metrics: MetricsStore) -> None:
         self.cfg = cfg
         self.channel = channel
         self.state = state
+        self.metrics = metrics
 
     async def request(self, *, chat_id: str, requester: str, target: str) -> None:
         """target = an org slug or "all". Posts the confirm card with a current→new diff."""
@@ -87,13 +90,17 @@ class UpgradeFlow:
         p = action.params
         orgs, image, chat_id = p["orgs"], p["image"], p["chat_id"]
         try:
+            total = 0.0
             for i, org in enumerate(orgs, 1):
                 await self.channel.send(
                     chat_id, f"⬆️ [{i}/{len(orgs)}] rolling `{org}` → `{image.split(':')[-1]}` …")
+                timer = OpTimer(kind="upgrade", org=org, image=image,
+                                requester=action.requester_open_id)
                 try:
                     async with self.state.exec_lock:
-                        await provisioner.deploy(self.cfg, org, image, lambda _s: None)
+                        await provisioner.deploy(self.cfg, org, image, timer.mark)
                 except provisioner.ProvisionError as exc:
+                    self.metrics.record(timer.done(ok=False, error=f"failed at {exc.stage}"))
                     retry_token = self.state.add_pending(PendingAction(
                         kind="redeploy",
                         params={"org": org, "image": image, "chat_id": chat_id},
@@ -110,9 +117,12 @@ class UpgradeFlow:
                             f"⏸️ not upgraded: {', '.join(remaining)} — fix `{org}` then "
                             f"`upgrade all` again (already-current orgs are skipped).")
                     return
+                rec = timer.done(ok=True)
+                self.metrics.record(rec)
+                total += rec.duration_s
             await self.channel.send(
                 chat_id, f"✅ upgrade complete — {len(orgs)} org(s) on "
-                         f"`{image.split(':')[-1]}`")
+                         f"`{image.split(':')[-1]}` in {total:g}s")
         finally:
             for org in orgs:
                 self.state.busy_orgs.discard(org)

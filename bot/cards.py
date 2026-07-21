@@ -8,9 +8,22 @@ second tap is impossible.
 """
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from lark_channel import new_card
+
+
+def _ago(ts: float) -> str:
+    """Compact relative time for the history card. 0 → 'just now' guard via max()."""
+    d = max(0, int(time.time() - ts))
+    if d < 60:
+        return f"{d}s ago"
+    if d < 3600:
+        return f"{d // 60}m ago"
+    if d < 86400:
+        return f"{d // 3600}h ago"
+    return f"{d // 86400}d ago"
 
 # Ordered provisioning stages, matched against provision.sh/deploy.sh output markers
 # (provisioner.py). Key → label shown on the progress card.
@@ -76,8 +89,10 @@ def progress(*, title: str, done: list[str], current: str | None, note: str = ""
     )
 
 
-def success(*, org: str, domain: str, admin_email: str, image: str) -> dict[str, Any]:
+def success(*, org: str, domain: str, admin_email: str, image: str,
+            duration_s: float | None = None) -> dict[str, Any]:
     console = f"https://{org}.hl.{domain}"
+    took = f" · ⏱ {duration_s:g}s" if duration_s is not None else ""
     return (
         new_card()
         .header(title=f"✅ {org} is live", template="green")
@@ -85,7 +100,7 @@ def success(*, org: str, domain: str, admin_email: str, image: str) -> dict[str,
             f"**Console:** {console}\n"
             f"**Admin:** {admin_email} (password DM'd to the requester — rotate after "
             f"first login)\n"
-            f"**Image:** `{image}`\n\n"
+            f"**Image:** `{image}`{took}\n\n"
             f"**Next step for the org:** log into the console and click **Connect Feishu** "
             f"— the link creates/picks their Feishu app and the bot comes online with no "
             f"restart. Then connect Composio/GitHub/Notion the same way."
@@ -129,13 +144,15 @@ def delete_warning(*, org: str, footprint_md: str) -> dict[str, Any]:
     )
 
 
-def offboarded(*, org: str, removed: list[str], sha: str) -> dict[str, Any]:
+def offboarded(*, org: str, removed: list[str], sha: str,
+               duration_s: float | None = None) -> dict[str, Any]:
     checklist = "\n".join(f"✅ {item}" for item in removed)
+    took = f"\n\n⏱ teardown ran in {duration_s:g}s" if duration_s is not None else ""
     return (
         new_card()
         .header(title=f"🗑️ {org} offboarded"[:120], template="green")
         .markdown(
-            f"{checklist}\n\n"
+            f"{checklist}{took}\n\n"
             f"**Manual cleanup reminders:** cancel the org's Stripe subscription · "
             f"retire the org's Feishu app · Langfuse traces for env `{org}` age out via "
             f"retention.\n\n"
@@ -274,6 +291,30 @@ def org_logs(*, org: str, service: str, lines: int, report: Any) -> dict[str, An
     return (
         new_card()
         .header(title=f"{org}_{service} — last {lines} lines"[:120], template="blue")
+        .markdown(body)
+        .build()
+        .data
+    )
+
+
+def op_history(*, records: list[Any], org: str | None = None) -> dict[str, Any]:
+    """`history` — recent fleet operations with durations, newest first."""
+    scope = f" — `{org}`" if org else ""
+    if not records:
+        body = f"No recorded operations yet{scope}."
+    else:
+        lines = [
+            f"{'✅' if r.ok else '❌'} `{r.kind}` `{r.org}` · {r.duration_s:g}s · "
+            f"{_ago(r.ts_epoch)}" for r in records
+        ]
+        body = "\n".join(lines)
+        top = records[0]
+        if top.stages:
+            body += (f"\n\n**Latest stage breakdown** (`{top.kind} {top.org}`)\n"
+                     + " · ".join(f"{s} {d:g}s" for s, d in top.stages))
+    return (
+        new_card()
+        .header(title=f"Op history{scope}"[:120], template="blue")
         .markdown(body)
         .build()
         .data

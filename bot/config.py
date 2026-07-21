@@ -58,6 +58,10 @@ class Config:
     node_ssh_key_path: Path | None      # None = remote live stats disabled
     node_known_hosts_path: Path         # TOFU pin store on the persisted volume
 
+    # bounded JSON op-history (durations can't be re-derived from swarm — persist them);
+    # on the volume but OUTSIDE the git clone so a deploy's `git reset` can't clobber it.
+    metrics_path: Path
+
     dry_run: bool = False
     poll_interval_s: float = field(default=5.0)
 
@@ -117,5 +121,7 @@ def load() -> Config:
                            .exists() else None),
         node_known_hosts_path=Path(os.environ.get(
             "FLEETBOT_NODE_KNOWN_HOSTS", str(repo_dir.parent / "node_known_hosts"))),
+        metrics_path=Path(os.environ.get(
+            "FLEETBOT_METRICS_PATH", str(repo_dir.parent / "fleetbot-metrics.json"))),
         dry_run=os.environ.get("FLEETBOT_DRY_RUN", "") not in ("", "0", "false"),
     )
