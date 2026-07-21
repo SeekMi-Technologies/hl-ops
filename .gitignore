@@ -6,3 +6,7 @@ age.key
 key
 fleetbot_deploy_key
 fleetbot_deploy_key.pub
+
+# Python bytecode
+__pycache__/
+*.pyc
