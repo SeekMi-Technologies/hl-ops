@@ -257,11 +257,18 @@ def fleet_stats(*, report: Any) -> dict[str, Any]:
     )
 
 
-def org_logs(*, org: str, service: str, lines: int, text: str) -> dict[str, Any]:
+def org_logs(*, org: str, service: str, lines: int, report: Any) -> dict[str, Any]:
+    """`logs <org>` — recent task events (why it died) above the log tail."""
+    body = ""
+    if report.events:
+        body += "**Recent task events**\n" + "\n".join(report.events) + "\n\n"
+    body += f"```\n{report.tail}\n```"
+    if report.warnings:
+        body += "\n\n" + "\n".join(f"⚠️ {w}" for w in report.warnings)
     return (
         new_card()
         .header(title=f"{org}_{service} — last {lines} lines"[:120], template="blue")
-        .markdown(f"```\n{text}\n```")
+        .markdown(body)
         .build()
         .data
     )

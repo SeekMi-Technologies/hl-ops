@@ -95,6 +95,19 @@ class StatsReport:
     warnings: list[str] = field(default_factory=list)
 
 
+@dataclass
+class LogsReport:
+    """`logs <org>` result: recent task lifecycle events + the log tail.
+
+    The events come from `docker stack ps` (desired/current state + Error) — this is
+    where a kill shows up (exit 137 / OOM), which the log tail alone can miss once the
+    swarm has replaced the dead task.
+    """
+    events: list[str] = field(default_factory=list)
+    tail: str = ""
+    warnings: list[str] = field(default_factory=list)
+
+
 # ---------------------------------------------------------------- CLI runners
 
 
@@ -157,6 +170,30 @@ def parse_stack_ps(rows: list[dict]) -> list[TaskInfo]:
         current=r.get("CurrentState", ""),
         error=r.get("Error", ""),
     ) for r in rows]
+
+
+def task_events(tasks: list[TaskInfo], org: str, service: str, limit: int = 6) -> list[str]:
+    """Recent lifecycle events for one org service, in docker's order (newest first).
+
+    A running task renders ✅; a shut-down/failed one renders ⚠️ with its Error
+    (exit code / OOM) — the "why did it die" that the log tail omits once the swarm
+    has replaced the dead task.
+    """
+    want = f"{org}_{service}"
+    events: list[str] = []
+    for t in tasks:
+        if t.name.split(".", 1)[0] != want:  # "acme_core.1[.<id>]" → "acme_core"
+            continue
+        ok = t.desired == "Running" and not t.error
+        parts = [t.current or t.desired or "?"]
+        if t.node:
+            parts.append(f"node {t.node}")
+        if t.error:
+            parts.append(t.error)
+        events.append(("✅ " if ok else "⚠️ ") + " · ".join(parts))
+        if len(events) >= limit:
+            break
+    return events
 
 
 def _mem_to_bytes(s: str) -> float:
@@ -227,9 +264,11 @@ async def system_df() -> list[dict]:
 
 
 async def service_logs(org: str, service: str, lines: int) -> str:
+    # --timestamps so a line can be placed relative to a kill; --raw drops the
+    # task-name prefix (the task events block already carries task identity).
     return await _docker(
-        "service", "logs", "--tail", str(lines), "--raw", f"{org}_{service}",
-        timeout=15.0)
+        "service", "logs", "--timestamps", "--tail", str(lines), "--raw",
+        f"{org}_{service}", timeout=15.0)
 
 
 # ------------------------------------------------------------------- healthz
@@ -419,15 +458,25 @@ async def gather_stats(cfg: Config) -> StatsReport:
     return report
 
 
-async def gather_logs(cfg: Config, org: str, service: str, lines: int) -> str:
-    """Tail of one org service's logs, truncated to card-safe size."""
+async def gather_logs(cfg: Config, org: str, service: str, lines: int) -> LogsReport:
+    """Recent task events + the (timestamped) log tail, truncated to card-safe size."""
     if cfg.dry_run:
-        return f"[dry-run] would tail {lines} lines of {org}_{service}"
-    text = await service_logs(org, service, min(lines, LOGS_MAX_LINES))
-    text = text.strip() or "(no log output)"
+        return _fake_logs(org, service, lines)
+    report = LogsReport()
+    # Task events first, and safely: this is where a kill is explained, and it still
+    # works when the service currently has no running task to stream logs from.
+    tasks = await _stack_ps_safe(org)
+    if isinstance(tasks, str):
+        report.warnings.append(tasks)
+    else:
+        report.events = task_events(tasks, org, service)
+    # service_logs may raise (unknown org) — let it propagate to the caller's handler.
+    text = (await service_logs(org, service, min(lines, LOGS_MAX_LINES))).strip()
+    text = text or "(no log output)"
     if len(text) > LOGS_MAX_CHARS:
         text = "…" + text[-LOGS_MAX_CHARS:]
-    return text
+    report.tail = text
+    return report
 
 
 # ------------------------------------------------------------- dry-run fakes
@@ -483,5 +532,17 @@ def _fake_stats() -> StatsReport:
                    ("embedder", "cpu 0.4% · mem 890MiB"),
                    ("gingiris", "cpu 1.1% · mem 498MiB")],
         docker_df="Images 12.4GB (3.1GB reclaimable) · Containers 1.2GB (0B reclaimable)",
+        warnings=["dry-run: canned data"],
+    )
+
+
+def _fake_logs(org: str, service: str, lines: int) -> LogsReport:
+    return LogsReport(
+        events=[
+            "✅ Running 3 hours ago · node hl-manager",
+            '⚠️ Failed 4 hours ago · node hl-manager · '
+            'task: non-zero exit (137): "OOM killed"',
+        ],
+        tail=f"[dry-run] would tail {lines} timestamped lines of {org}_{service}",
         warnings=["dry-run: canned data"],
     )
