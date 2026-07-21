@@ -14,6 +14,7 @@ import logging
 
 from . import cards, fleet_status, gitops, images, orggen, provisioner
 from .config import Config
+from .metrics import MetricsStore, OpRecord, OpTimer
 from .state import PendingAction, RunState
 
 log = logging.getLogger("fleetbot.deploy")
@@ -28,10 +29,12 @@ class Channel:
 
 
 class DeployFlow:
-    def __init__(self, cfg: Config, channel: Channel, state: RunState) -> None:
+    def __init__(self, cfg: Config, channel: Channel, state: RunState,
+                 metrics: MetricsStore) -> None:
         self.cfg = cfg
         self.channel = channel
         self.state = state
+        self.metrics = metrics
 
     # ------------------------------------------------------------ command entry
 
@@ -163,10 +166,11 @@ class DeployFlow:
         ))
 
         # 3. Provision with live stage updates (serialized fleet-wide).
-        ok = await self._run(progress_id, f"Onboarding {org}",
-                             provisioner.provision, org, image, chat_id,
-                             retry_kind="retry")
-        if not ok:
+        record = await self._run(progress_id, f"Onboarding {org}",
+                                 provisioner.provision, org, image, chat_id,
+                                 kind="deploy", retry_kind="retry",
+                                 requester=action.requester_open_id)
+        if record is None:
             return
 
         # 4. Belt-and-braces beyond deploy.sh's own smoke.
@@ -179,6 +183,7 @@ class DeployFlow:
         await self.channel.send_card(chat_id, cards.success(
             org=org, domain=self.cfg.domain,
             admin_email=generated.admin_email, image=image,
+            duration_s=record.duration_s,
         ))
         # 5. The password reaches chat exactly once per run: a DM to the requester.
         await self._dm_credentials(
@@ -196,11 +201,12 @@ class DeployFlow:
             current="db" if action.kind == "retry" else "deploy",
             note=f"image `{image}`",
         ))
-        ok = await self._run(progress_id, title, script, org, image, chat_id,
-                             retry_kind=action.kind)
-        if ok:
+        record = await self._run(progress_id, title, script, org, image, chat_id,
+                                 kind=action.kind, retry_kind=action.kind,
+                                 requester=action.requester_open_id)
+        if record is not None:
             await self.channel.send(
-                chat_id, f"✅ `{org}` {action.kind} done — "
+                chat_id, f"✅ `{org}` {action.kind} done in {record.duration_s:g}s — "
                          f"https://{org}.hl.{self.cfg.domain}/healthz is green")
             if action.kind == "retry":
                 await self._dm_creds_after_retry(action, org, chat_id)
@@ -235,15 +241,19 @@ class DeployFlow:
         )
 
     async def _run(self, progress_id: str | None, title: str, script, org: str,
-                   image: str, chat_id: str, *, retry_kind: str) -> bool:
-        """Run one provision/deploy subprocess with live card updates. True = success."""
+                   image: str, chat_id: str, *, kind: str, retry_kind: str,
+                   requester: str = "") -> OpRecord | None:
+        """Run one provision/deploy subprocess with live card updates + timing.
+        Returns the recorded OpRecord on success, None on failure (failure card posted)."""
         done: list[str] = ["queued"]
         current: list[str | None] = [None]
+        timer = OpTimer(kind=kind, org=org, image=image, requester=requester)
 
         def on_stage(stage: str) -> None:
             if current[0]:
                 done.append(current[0])
             current[0] = stage
+            timer.mark(stage)
             if progress_id:
                 asyncio.get_running_loop().create_task(
                     self.channel.update_card(progress_id, cards.progress(
@@ -254,6 +264,7 @@ class DeployFlow:
             async with self.state.exec_lock:
                 await script(self.cfg, org, image, on_stage)
         except provisioner.ProvisionError as exc:
+            self.metrics.record(timer.done(ok=False, error=f"failed at {exc.stage}"))
             retry_token = self.state.add_pending(PendingAction(
                 kind=retry_kind, params={"org": org, "image": image, "chat_id": chat_id},
                 requester_open_id="",  # whoever taps Retry is re-authorized at tap time
@@ -264,11 +275,13 @@ class DeployFlow:
                 await self.channel.update_card(progress_id, failure_card)
             else:
                 await self.channel.send_card(chat_id, failure_card)
-            return False
+            return None
         if current[0]:
             done.append(current[0])
+        record = timer.done(ok=True)
+        self.metrics.record(record)
         if progress_id:
             await self.channel.update_card(progress_id, cards.progress(
                 title=title, done=done + [k for k, _ in cards.STAGES],
-                current=None, note="all stages complete"))
-        return True
+                current=None, note=f"all stages complete · {record.duration_s:g}s"))
+        return record

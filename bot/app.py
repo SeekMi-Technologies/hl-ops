@@ -20,6 +20,7 @@ from . import auth, commands, gitops
 from .config import Config, load
 from .delete_flow import DeleteFlow
 from .deploy_flow import DeployFlow
+from .metrics import MetricsStore
 from .state import RunState
 from .upgrade_flow import UpgradeFlow
 from . import cards
@@ -37,9 +38,10 @@ class FleetBot:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
         self.state = RunState()
-        self.deploy_flow = DeployFlow(cfg, self, self.state)
-        self.upgrade_flow = UpgradeFlow(cfg, self, self.state)
-        self.delete_flow = DeleteFlow(cfg, self, self.state)
+        self.metrics = MetricsStore(cfg)
+        self.deploy_flow = DeployFlow(cfg, self, self.state, self.metrics)
+        self.upgrade_flow = UpgradeFlow(cfg, self, self.state, self.metrics)
+        self.delete_flow = DeleteFlow(cfg, self, self.state, self.metrics)
         self._sdk: Any = None
         self._loop: asyncio.AbstractEventLoop | None = None
 
