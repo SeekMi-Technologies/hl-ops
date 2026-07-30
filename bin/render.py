@@ -110,6 +110,19 @@ def _secret_defs(org: str) -> tuple[dict, list]:
 
 
 PLACEMENT_HOSTNAME = None  # set in main() from orgs/<org>/config.toml [deploy].node_hostname
+CORE_NODE_ROLE = "worker"  # set in main() from base.toml [fleet].core_node_role (org may override)
+
+
+def _placement(role: str | None, hostname: str | None) -> dict:
+    """The `placement:` block, or {} when nothing constrains the core.
+
+    Swarm ANDs the constraints: the fleet-wide role policy first (keeps cores off the manager),
+    then an org's optional node pin narrowing it to one box. Both off → no `placement:` key.
+    """
+    constraints = [f"node.role=={role}"] if role else []
+    if hostname:
+        constraints.append(f"node.hostname=={hostname}")
+    return {"placement": {"constraints": constraints}} if constraints else {}
 
 
 def _service(
@@ -127,13 +140,12 @@ def _service(
         "networks": ["backend", "traefik", "data"],
         "deploy": {
             "replicas": 1,
-            # Optional per-org node pin (orgs/<org>/config.toml [deploy].node_hostname). With
-            # honest reservations below, swarm packs by reservation and the pin is no longer
-            # required — keep it only for orgs that need a specific box (2026-07-13 fleet
-            # measurement: a core actually runs 364–530 MiB, peaks ~535; the old 1300M limit
-            # predates the embedder decoupling).
-            **({"placement": {"constraints": [f"node.hostname=={PLACEMENT_HOSTNAME}"]}}
-               if PLACEMENT_HOSTNAME else {}),
+            # Placement = fleet role policy (base.toml [fleet].core_node_role — cores never on the
+            # manager) AND an optional per-org node pin ([deploy].node_hostname), which is now just
+            # a narrowing for orgs that need a specific box, not the only packing control.
+            # (2026-07-13 fleet measurement: a core actually runs 364–530 MiB, peaks ~535; the old
+            # 1300M limit predates the embedder decoupling.)
+            **_placement(CORE_NODE_ROLE, PLACEMENT_HOSTNAME),
             "restart_policy": {"condition": "any"},
             # Reservation is what swarm's scheduler actually accounts when placing tasks —
             # without it the pin was the only packing control. Limit stays above measured peaks.
@@ -149,10 +161,15 @@ def _service(
 
 
 def main() -> None:
-    global ORG, IMAGE_TAG, PLACEMENT_HOSTNAME
+    global ORG, IMAGE_TAG, PLACEMENT_HOSTNAME, CORE_NODE_ROLE
     ORG, IMAGE_TAG = sys.argv[1], sys.argv[2]
-    PLACEMENT_HOSTNAME = _load_toml(ROOT / "orgs" / ORG / "config.toml").get("deploy", {}).get("node_hostname")
-    domain = _load_toml(ROOT / "base.toml").get("fleet", {}).get("domain", "<DOMAIN>")
+    org_deploy = _load_toml(ROOT / "orgs" / ORG / "config.toml").get("deploy", {})
+    PLACEMENT_HOSTNAME = org_deploy.get("node_hostname")
+    fleet = _load_toml(ROOT / "base.toml").get("fleet", {})
+    # Fleet policy, overridable per org. `.get` with the fleet value as default so an org that sets
+    # node_role = "" really disables the constraint (distinct from the key being absent).
+    CORE_NODE_ROLE = org_deploy.get("node_role", fleet.get("core_node_role", "worker"))
+    domain = fleet.get("domain", "<DOMAIN>")
 
     env = _merge_env(ORG, domain)
     secret_defs, mounts = _secret_defs(ORG)

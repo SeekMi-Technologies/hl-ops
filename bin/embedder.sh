@@ -8,6 +8,11 @@ NODE_HOSTNAME="${HL_EMBEDDER_NODE_HOSTNAME:-$(hostname)}"
 SERVICE="${HL_EMBEDDER_SERVICE:-embedder}"
 CACHE_VOLUME="${HL_EMBEDDER_CACHE_VOLUME:-hl_embedder_cache}"
 MEMORY_LIMIT="${HL_EMBEDDER_MEMORY_LIMIT:-1200M}"
+# Swarm's scheduler bin-packs on RESERVATIONS ONLY — it never looks at real usage. This service
+# keeps ~600MB resident (fastembed model + load spike) but used to advertise `Reservations={}`,
+# so the node running it looked like the emptiest in the fleet and won new org cores. That is
+# what put a core next to the embedder on the 1.83Gi manager and global-OOM'd the node (#24).
+MEMORY_RESERVE="${HL_EMBEDDER_MEMORY_RESERVE:-700M}"
 HEALTH_CMD="python -c \"import urllib.request; urllib.request.urlopen(\\\"http://localhost:8100/health\\\")\""
 
 if ! docker network inspect hl-data >/dev/null 2>&1; then
@@ -21,6 +26,7 @@ if docker service inspect "$SERVICE" >/dev/null 2>&1; then
     --image "$IMAGE_TAG" \
     --env-add "HL_EMBEDDING_MODEL=$MODEL" \
     --limit-memory "$MEMORY_LIMIT" \
+    --reserve-memory "$MEMORY_RESERVE" \
     --health-cmd "$HEALTH_CMD" \
     --health-interval 5s \
     --health-timeout 5s \
@@ -38,6 +44,7 @@ else
     --env "HL_EMBEDDING_MODEL=$MODEL" \
     --mount "type=volume,source=$CACHE_VOLUME,target=/cache" \
     --limit-memory "$MEMORY_LIMIT" \
+    --reserve-memory "$MEMORY_RESERVE" \
     --restart-condition any \
     --health-cmd "$HEALTH_CMD" \
     --health-interval 5s \
