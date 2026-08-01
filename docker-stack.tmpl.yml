@@ -27,7 +27,14 @@ services:
     networks: [backend, traefik]
     deploy:
       replicas: 1
-      resources: { limits: { memory: 700M } }
+      placement:
+        # Fleet policy from base.toml [fleet].core_node_role — cores never run on the manager
+        # (it carries traefik/fleetbot/postgres + non-swarm containers swarm can't account).
+        # An org's optional [deploy].node_hostname is ANDed after it as a narrowing.
+        constraints: ["node.role==worker"]        # + node.hostname==${NODE_HOSTNAME} when pinned
+      # Reservation is what swarm's scheduler bin-packs on; the limit stays above measured peaks
+      # (a core runs 364–530 MiB, peaks ~535).
+      resources: { limits: { memory: 768M }, reservations: { memory: 640M } }
       labels:                             # Traefik discovers these → <org>.hl.<domain>
         traefik.enable: "true"
         traefik.http.routers.${ORG}.rule: Host(`${ORG}.hl.${DOMAIN}`)

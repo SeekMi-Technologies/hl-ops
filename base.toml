@@ -8,6 +8,13 @@
 # deploy (Cloudflare *.hl.<domain> record + Traefik wildcard cert must match).
 domain = "olatech.ai"
 registry = "ghcr.io/seekmi-technologies/hidden-layer"
+# Node role an org core may run on — ONE fleet-wide policy, not a per-org hostname pin (a missing
+# pin is what let a new core co-schedule with the embedder on the manager and global-OOM the node,
+# #24). The manager carries traefik, fleetbot, shared-postgres and the plain-compose devboards,
+# whose usage swarm's scheduler cannot see at all, so cores stay off it. render.py ANDs an org's
+# optional [deploy].node_hostname on top of this. Set "" (here, or per-org [deploy].node_role) to
+# drop the constraint — needed on a single-node swarm, where the only node IS the manager.
+core_node_role = "worker"
 
 [env]
 # Model pins + platform defaults — same for all orgs (shared-config quadrant).
