@@ -58,6 +58,9 @@ SHARED_SECRETS = {
     "langfuse_public_key": "langfuse_public_key",
     "langfuse_secret_key": "langfuse_secret_key",
     "stripe_secret_key": "stripe_secret_key",
+    # Absent → the app simply never mounts the transcribe_audio tool (the key IS the
+    # feature flag: Settings.transcription_configured is bool(elevenlabs_api_key)).
+    "elevenlabs_api_key": "elevenlabs_api_key",
 }
 
 
