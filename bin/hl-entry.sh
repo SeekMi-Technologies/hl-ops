@@ -22,6 +22,7 @@ composio_webhook_secret:HL_COMPOSIO_WEBHOOK_SECRET
 langfuse_public_key:HL_LANGFUSE_PUBLIC_KEY
 langfuse_secret_key:HL_LANGFUSE_SECRET_KEY
 stripe_secret_key:HL_STRIPE_SECRET_KEY
+elevenlabs_api_key:HL_ELEVENLABS_API_KEY
 '
 
 for pair in $map; do
