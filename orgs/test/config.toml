@@ -10,7 +10,7 @@ HL_GITHUB_TARGET_REPO = "SeekMi-Technologies/Hidden_Layer_Internal"
 HL_INGEST_REPO = ""            # blank → HL_GITHUB_TARGET_REPO
 HL_INGEST_ROOT = ""            # "" = whole repo; a subtree to scope
 HL_INGEST_BRANCH = "main"
-HL_SKILLS_REF = "6c80cad"
+HL_SKILLS_REF = "b66a067"
 
 # Browser origin allowed to call the API (the org's own console).
 HL_CORS_ORIGINS = "https://test.hl.olatech.ai"
