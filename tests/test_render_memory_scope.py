@@ -34,8 +34,9 @@ def test_dry_run_is_private_single_shot_and_reuses_core_identity_wiring():
 
     assert service["image"] == "test:sha"
     assert service["command"] == [
-        "hl",
-        "migrate-user-memory-scope",
+        "python",
+        "-m",
+        "hidden_layer.memory.scope_migration",
         "--tenant",
         "acme",
     ]
@@ -50,6 +51,7 @@ def test_dry_run_is_private_single_shot_and_reuses_core_identity_wiring():
     assert service["secrets"] == [{"source": "acme_pg_password", "target": "pg_password"}]
     assert service["environment"]["HL_PG_DBNAME"] == "hl_acme"
     assert service["environment"]["HL_PG_USER"] == "acme"
+    assert service["deploy"]["resources"]["limits"] == {"memory": "256M"}
 
 
 def test_mutating_modes_select_only_the_packaged_explicit_flag():
