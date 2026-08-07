@@ -1,0 +1,69 @@
+name: memory-scope
+
+on:
+  workflow_dispatch:
+    inputs:
+      org:
+        description: "org slug"
+        required: true
+      mode:
+        description: "dry-run reads only; apply/rollback mutate tagged identity metadata"
+        required: true
+        default: dry-run
+        type: choice
+        options: [dry-run, apply, rollback]
+      confirmation:
+        description: "required for mutation: APPLY <org> or ROLLBACK <org>"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: memory-scope-${{ inputs.org }}
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate request
+        env:
+          ORG: ${{ inputs.org }}
+          MODE: ${{ inputs.mode }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          [[ "$ORG" =~ ^[a-z0-9_]+$ ]] || { echo "invalid org '$ORG'"; exit 2; }
+          [ -f "orgs/$ORG/config.toml" ] || { echo "unknown org '$ORG'"; exit 2; }
+          case "$MODE" in
+            dry-run) ;;
+            apply) [ "$CONFIRMATION" = "APPLY $ORG" ] || { echo "expected APPLY $ORG"; exit 2; } ;;
+            rollback) [ "$CONFIRMATION" = "ROLLBACK $ORG" ] || { echo "expected ROLLBACK $ORG"; exit 2; } ;;
+            *) echo "invalid mode '$MODE'"; exit 2 ;;
+          esac
+
+      - name: Run isolated Swarm maintenance task
+        env:
+          ORG: ${{ inputs.org }}
+          MODE: ${{ inputs.mode }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          GHCR_USER: ${{ secrets.GHCR_USER }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+        run: |
+          install -m600 /dev/stdin key <<< "$SSH_KEY"
+          rsync -az -e "ssh -i key -o StrictHostKeyChecking=accept-new" \
+            --exclude .git ./ "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:~/hl-ops/"
+          printf -v user_q '%q' "$GHCR_USER"
+          printf -v org_q '%q' "$ORG"
+          printf -v mode_q '%q' "$MODE"
+          printf -v confirmation_q '%q' "$CONFIRMATION"
+          printf -v run_q '%q' "$GITHUB_RUN_ID"
+          remote="docker login ghcr.io -u $user_q --password-stdin >/dev/null && cd ~/hl-ops && bin/memory-scope.sh $org_q $mode_q $confirmation_q $run_q"
+          printf '%s' "$GHCR_TOKEN" | ssh -i key -o StrictHostKeyChecking=accept-new \
+            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" "$remote"
