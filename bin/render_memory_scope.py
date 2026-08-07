@@ -41,7 +41,19 @@ def build_stack(org: str, image_tag: str, mode: str) -> dict:
     domain = fleet.get("domain", "<DOMAIN>")
     env = render._merge_env(org, domain)
     secret_defs, mounts = render._secret_defs(org)
-    command = ["hl", "migrate-user-memory-scope", "--tenant", org]
+    # The Typer ``hl`` entrypoint imports the long-running application surface before
+    # dispatching subcommands (~342 MB RSS with the locked application dependencies).  This
+    # task has a deliberately small 256 MB limit, so invoke the exact same packaged
+    # migration module directly (~43 MB RSS) instead of paying for unrelated channels,
+    # model and MCP imports.  ``hl migrate-user-memory-scope`` remains the human-facing
+    # CLI; both paths end in scope_migration.main/run_user_memory_scope_migration.
+    command = [
+        "python",
+        "-m",
+        "hidden_layer.memory.scope_migration",
+        "--tenant",
+        org,
+    ]
     if mode != "dry-run":
         command.append(f"--{mode}")
     service = render._service(command, env, mounts, 256)
