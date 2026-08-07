@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Render a one-shot Swarm service for the USER-memory identity migration.
+
+The job reuses the same image, environment, Docker secrets, entrypoint config, data
+network, and placement policy as the org core. It has no Traefik labels or public port,
+and restart condition ``none`` makes the migration execute exactly once.
+
+Usage: render_memory_scope.py <org> <image_tag> <dry-run|apply|rollback>
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+
+import render
+
+_ORG_RE = re.compile(r"^[a-z0-9_]+$")
+_MODES = {"dry-run", "apply", "rollback"}
+
+
+def build_stack(org: str, image_tag: str, mode: str) -> dict:
+    """Build the isolated maintenance stack, or fail before resolving any paths."""
+    if not _ORG_RE.fullmatch(org):
+        raise ValueError("org must contain only lowercase letters, digits, and underscores")
+    if mode not in _MODES:
+        raise ValueError("mode must be dry-run, apply, or rollback")
+
+    org_cfg = render._load_toml(render.ROOT / "orgs" / org / "config.toml")
+    if not org_cfg:
+        raise ValueError(f"unknown org {org!r}")
+    org_deploy = org_cfg.get("deploy", {})
+    fleet = render._load_toml(render.ROOT / "base.toml").get("fleet", {})
+    render.ORG = org
+    render.IMAGE_TAG = image_tag
+    render.PLACEMENT_HOSTNAME = org_deploy.get("node_hostname")
+    render.CORE_NODE_ROLE = org_deploy.get(
+        "node_role", fleet.get("core_node_role", "worker")
+    )
+
+    domain = fleet.get("domain", "<DOMAIN>")
+    env = render._merge_env(org, domain)
+    secret_defs, mounts = render._secret_defs(org)
+    command = ["hl", "migrate-user-memory-scope", "--tenant", org]
+    if mode != "dry-run":
+        command.append(f"--{mode}")
+    service = render._service(command, env, mounts, 256)
+    service["networks"] = ["data"]
+    service["deploy"]["restart_policy"] = {"condition": "none"}
+
+    return {
+        "services": {"memory_scope": service},
+        "networks": {"data": {"external": True, "name": "hl-data"}},
+        "secrets": secret_defs,
+        "configs": {
+            f"{org}_{render.ENTRY_NAME}": {"file": "./bin/hl-entry.sh"},
+        },
+    }
+
+
+def main() -> None:
+    if len(sys.argv) != 4:
+        raise SystemExit(
+            "usage: render_memory_scope.py <org> <image_tag> <dry-run|apply|rollback>"
+        )
+    try:
+        stack = build_stack(sys.argv[1], sys.argv[2], sys.argv[3])
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    json.dump(stack, sys.stdout, indent=2)
+
+
+if __name__ == "__main__":
+    main()
