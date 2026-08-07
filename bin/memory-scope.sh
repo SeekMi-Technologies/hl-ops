@@ -37,9 +37,33 @@ IMAGE_TAG="$(docker service inspect --format \
 STACK="hl-maintenance-${ORG}-memory-${RUN_ID}"
 SERVICE="${STACK}_memory_scope"
 cleanup() {
-  docker stack rm "$STACK" >/dev/null 2>&1 || true
+  if ! docker stack rm "$STACK" >/dev/null 2>&1; then
+    echo "memory-scope: cleanup request failed stack=$STACK" >&2
+    return 1
+  fi
+  for _ in $(seq 1 30); do
+    remaining_services="$(docker service ls \
+      --filter "label=com.docker.stack.namespace=$STACK" -q 2>/dev/null || true)"
+    remaining_configs="$(docker config ls \
+      --filter "label=com.docker.stack.namespace=$STACK" -q 2>/dev/null || true)"
+    if [[ -z "$remaining_services" && -z "$remaining_configs" ]]; then
+      echo "memory-scope: cleanup confirmed stack=$STACK"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "memory-scope: cleanup not confirmed stack=$STACK" >&2
+  return 1
 }
-trap cleanup EXIT
+finish() {
+  local status="$1"
+  trap - EXIT
+  if ! cleanup; then
+    status=1
+  fi
+  exit "$status"
+}
+trap 'finish $?' EXIT
 
 PRESENT_SECRETS="$(docker secret ls --format '{{.Name}}' | paste -sd, -)"
 cd "$HERE"
