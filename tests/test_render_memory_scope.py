@@ -59,10 +59,20 @@ def test_mutating_modes_select_only_the_packaged_explicit_flag():
     assert _render("rollback")["services"]["memory_scope"]["command"][-1] == "--rollback"
 
 
+def test_audit_selects_the_packaged_read_only_module():
+    assert _render("audit")["services"]["memory_scope"]["command"] == [
+        "python",
+        "-m",
+        "hidden_layer.memory.history_audit",
+        "--tenant",
+        "acme",
+    ]
+
+
 def test_renderer_rejects_untrusted_org_and_unknown_mode():
     for org, mode, message in (
         ("ACME;bad", "dry-run", "org must contain only lowercase"),
-        ("acme", "delete", "mode must be dry-run, apply, or rollback"),
+        ("acme", "delete", "mode must be audit, dry-run, apply, or rollback"),
     ):
         result = subprocess.run(
             [sys.executable, "bin/render_memory_scope.py", org, "test:sha", mode],

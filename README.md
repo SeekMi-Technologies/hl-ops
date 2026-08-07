@@ -117,10 +117,12 @@ sessions (expected).
 
 - **Health:** `curl …/healthz`; `docker service ls` / `docker service ps <org>_*`.
 - **Logs:** `docker service logs -f <org>_core`.
-- **USER-memory migration:** run the `memory-scope` Actions workflow in `dry-run` mode
-  first. It launches a private, one-shot Swarm task on the org's current image and removes
-  its maintenance stack after printing counts. `apply` requires `APPLY <org>` and
-  `rollback` requires `ROLLBACK <org>`; review the dry-run report before either mutation.
+- **Memory history maintenance:** run the `memory-scope` Actions workflow. `audit` reports
+  content-free `__org__` and rolling-summary review queues; `dry-run` reports USER-scope
+  migration counts. Both are read-only. The workflow launches a private, one-shot Swarm
+  task on the org's current image and removes its maintenance stack after printing counts.
+  `apply` requires `APPLY <org>` and `rollback` requires `ROLLBACK <org>`; review the
+  dry-run report before either mutation.
 - **Offboard:** bot `delete <org>` (§G), or by hand `bin/deprovision.sh <org>` (stack +
   `<org>_*` secrets/configs + `DROP DATABASE hl_<org>` + role) then `git rm -r orgs/<org>`.
   Wildcard DNS unchanged.

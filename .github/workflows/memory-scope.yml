@@ -7,11 +7,11 @@ on:
         description: "org slug"
         required: true
       mode:
-        description: "dry-run reads only; apply/rollback mutate tagged identity metadata"
+        description: "audit/dry-run read only; apply/rollback mutate tagged identity metadata"
         required: true
         default: dry-run
         type: choice
-        options: [dry-run, apply, rollback]
+        options: [audit, dry-run, apply, rollback]
       confirmation:
         description: "required for mutation: APPLY <org> or ROLLBACK <org>"
         required: false
@@ -41,7 +41,7 @@ jobs:
           [[ "$ORG" =~ ^[a-z0-9_]+$ ]] || { echo "invalid org '$ORG'"; exit 2; }
           [ -f "orgs/$ORG/config.toml" ] || { echo "unknown org '$ORG'"; exit 2; }
           case "$MODE" in
-            dry-run) ;;
+            audit|dry-run) ;;
             apply) [ "$CONFIRMATION" = "APPLY $ORG" ] || { echo "expected APPLY $ORG"; exit 2; } ;;
             rollback) [ "$CONFIRMATION" = "ROLLBACK $ORG" ] || { echo "expected ROLLBACK $ORG"; exit 2; } ;;
             *) echo "invalid mode '$MODE'"; exit 2 ;;
