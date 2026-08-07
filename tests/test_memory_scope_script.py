@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
     ("args", "message"),
     [
         (["ACME;bad", "dry-run"], "invalid org"),
-        (["acme", "delete"], "mode must be dry-run, apply, or rollback"),
+        (["acme", "delete"], "mode must be audit, dry-run, apply, or rollback"),
         (["acme", "apply"], "apply requires confirmation: APPLY acme"),
         (["acme", "rollback", "WRONG"], "rollback requires confirmation: ROLLBACK acme"),
         (["acme", "dry-run", "", "not-a-run"], "run-id must be numeric"),

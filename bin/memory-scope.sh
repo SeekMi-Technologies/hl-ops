@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Run the packaged USER-memory identity migration as a one-shot Swarm service.
-# Dry-run is the default operational path. Mutating modes require an exact confirmation
-# phrase and are still subject to the GitHub production-environment gate.
+# Run packaged memory-history audit/migration modules as a one-shot Swarm service.
+# Audit and dry-run are read-only. Mutating modes require an exact confirmation phrase
+# and are still subject to the GitHub production-environment gate.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ORG="${1:?usage: memory-scope.sh <org> <dry-run|apply|rollback> [confirmation] [run-id]}"
-MODE="${2:?usage: memory-scope.sh <org> <dry-run|apply|rollback> [confirmation] [run-id]}"
+ORG="${1:?usage: memory-scope.sh <org> <audit|dry-run|apply|rollback> [confirmation] [run-id]}"
+MODE="${2:?usage: memory-scope.sh <org> <audit|dry-run|apply|rollback> [confirmation] [run-id]}"
 CONFIRMATION="${3:-}"
 RUN_ID="${4:-$(date +%s)}"
 
 [[ "$ORG" =~ ^[a-z0-9_]+$ ]] || { echo "invalid org '$ORG'" >&2; exit 2; }
 [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "run-id must be numeric" >&2; exit 2; }
 case "$MODE" in
-  dry-run) ;;
+  audit|dry-run) ;;
   apply)
     [[ "$CONFIRMATION" == "APPLY $ORG" ]] || {
       echo "apply requires confirmation: APPLY $ORG" >&2; exit 2;
@@ -24,7 +24,7 @@ case "$MODE" in
       echo "rollback requires confirmation: ROLLBACK $ORG" >&2; exit 2;
     }
     ;;
-  *) echo "mode must be dry-run, apply, or rollback" >&2; exit 2 ;;
+  *) echo "mode must be audit, dry-run, apply, or rollback" >&2; exit 2 ;;
 esac
 [[ -f "$HERE/orgs/$ORG/config.toml" ]] || { echo "unknown org '$ORG'" >&2; exit 2; }
 
