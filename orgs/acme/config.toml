@@ -10,7 +10,7 @@
 # Activity summaries use the org's local calendar day and must resolve personal
 # GitHub activity from a stable Feishu open_id, never from a display-name guess.
 HL_ACTIVITY_TIMEZONE = "Asia/Shanghai"
-HL_GITHUB_AUTHORS = '{"ou_248b80ccb7dda69fbfb26ac6f2a64576":"larry-ziyue-yin","ou_37dc5a94342b6bf5e4206016a1183a34":"willziheng"}'
+HL_GITHUB_AUTHORS = '{"ou_248b80ccb7dda69fbfb26ac6f2a64576":"larry-ziyue-yin","ou_37dc5a94342b6bf5e4206016a1183a34":"willziheng","ou_5522d32f1beb85287cef670f15ade1a6":"Ydz0616","ou_b47cbfe184a0c9a3411173ba5a79fcbc":"pigpig-yz","ou_ec76eab7fb8e79c7e512459b98e92e45":"binghan1227"}'
 
 # Observe USER-memory reconciliation decisions in production without mutating
 # stored memories. Promotion to "apply" is a separate, evidence-gated change.
