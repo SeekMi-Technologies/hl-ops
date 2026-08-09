@@ -38,4 +38,4 @@ HL_CORS_ORIGINS = "https://acme.hl.olatech.ai"
 [deploy]
 # RAM-tight fleet: pin this org to its own node so two cores never co-schedule
 # and OOM (see render.py). worker node.
-node_hostname = "iZrj90f9nb3lghbl578i61Z"
+node_hostname = "vmi3484979"
