@@ -16,6 +16,7 @@ feishu_verification_token:HL_FEISHU_VERIFICATION_TOKEN
 jwt_secret:HL_JWT_SECRET
 pg_password:HL_PG_PASSWORD
 admin_password:HL_ADMIN_PASSWORD
+wa_bridge_token:HL_WA_BRIDGE_TOKEN
 deepseek_api_key:HL_DEEPSEEK_API_KEY
 composio_api_key:HL_COMPOSIO_API_KEY
 composio_webhook_secret:HL_COMPOSIO_WEBHOOK_SECRET

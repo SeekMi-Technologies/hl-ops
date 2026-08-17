@@ -54,3 +54,9 @@ def test_rendered_core_is_worker_pinned_and_reserves_memory():
     # Reservation is what the scheduler accounts; the limit stays above measured peaks (~535 MiB).
     assert deploy["resources"]["reservations"]["memory"] == "640M"
     assert deploy["resources"]["limits"]["memory"] == "768M"
+
+
+def test_whatsapp_bearer_is_a_per_org_secret():
+    defs, mounts = render._secret_defs("acme")
+    assert defs["acme_wa_bridge_token"] == {"external": True}
+    assert {"source": "acme_wa_bridge_token", "target": "wa_bridge_token"} in mounts

@@ -43,7 +43,7 @@ def test_dry_run_is_private_single_shot_and_reuses_core_identity_wiring():
     assert service["deploy"]["restart_policy"] == {"condition": "none"}
     assert service["deploy"]["placement"]["constraints"] == [
         "node.role==worker",
-        "node.hostname==iZrj90f9nb3lghbl578i61Z",
+        "node.hostname==vmi3484979",
     ]
     assert "labels" not in service["deploy"]
     assert service["networks"] == ["data"]

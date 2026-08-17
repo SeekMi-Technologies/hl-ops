@@ -49,6 +49,9 @@ ORG_SECRETS = {
     "jwt_secret": "jwt_secret",
     "pg_password": "pg_password",
     "admin_password": "admin_password",
+    # Per-core bearer shared with HIDE-whatsapp. Each org must use a unique token so the
+    # bridge can authenticate outbound calls and cores reject cross-tenant webhooks.
+    "wa_bridge_token": "wa_bridge_token",
 }
 # SHARED secrets (one value fleet-wide) — same target name, source is the shared secret.
 SHARED_SECRETS = {
