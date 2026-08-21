@@ -72,3 +72,32 @@ def test_whatsapp_bearer_is_a_per_org_secret():
     defs, mounts = render._secret_defs("acme")
     assert defs["acme_wa_bridge_token"] == {"external": True}
     assert {"source": "acme_wa_bridge_token", "target": "wa_bridge_token"} in mounts
+
+
+def test_a_capability_label_narrows_placement_without_naming_a_box():
+    """The long-run shape for "this org needs a node that can do X". A hostname pin makes
+    the same sentence about a BOX, and quietly becomes wrong the day that box is replaced."""
+    assert render._placement("worker", None, ["landlock=true"]) == {
+        "placement": {"constraints": ["node.role==worker", "node.labels.landlock==true"]}
+    }
+
+
+def test_a_bare_label_asserts_only_that_it_exists():
+    assert render._placement("", None, ["gpu"]) == {
+        "placement": {"constraints": ["node.labels.gpu!="]}
+    }
+
+
+def test_labels_compose_with_a_hostname_pin_and_ignore_blanks():
+    assert render._placement("worker", "vmi3484979", ["landlock=true", "  "]) == {
+        "placement": {
+            "constraints": ["node.role==worker", "node.hostname==vmi3484979",
+                            "node.labels.landlock==true"],
+        }
+    }
+
+
+def test_no_labels_renders_exactly_what_it_did_before():
+    """Every org that does not ask for one must produce a byte-identical stack file."""
+    assert render._placement("worker", None, ()) == render._placement("worker", None)
+    assert render._placement("worker", None, None) == render._placement("worker", None)

@@ -129,18 +129,45 @@ def _secret_defs(
 
 
 PLACEMENT_HOSTNAME = None  # set in main() from orgs/<org>/config.toml [deploy].node_hostname
+PLACEMENT_LABELS = ()      # set in main() from orgs/<org>/config.toml [deploy].node_labels
 CORE_NODE_ROLE = "worker"  # set in main() from base.toml [fleet].core_node_role (org may override)
 
 
-def _placement(role: str | None, hostname: str | None) -> dict:
+def _placement(role: str | None, hostname: str | None, labels=()) -> dict:
     """The `placement:` block, or {} when nothing constrains the core.
 
     Swarm ANDs the constraints: the fleet-wide role policy first (keeps cores off the manager),
-    then an org's optional node pin narrowing it to one box. Both off → no `placement:` key.
+    then an org's optional node pin narrowing it to one box, then any capability labels the
+    org requires. All off -> no `placement:` key.
+
+    A LABEL is the right way to say "this org needs a node that can do X"; a hostname pin
+    says "this org lives on that box", and the two are not the same claim. The hostname pin
+    silently becomes wrong the day the fleet grows or a node is replaced -- nothing notices,
+    the org just keeps running wherever the name still resolves. A label follows the
+    capability instead:
+
+        docker node update --label-add landlock=true vmi3484979
+
+    Live case: CodeAct's kernel boundary needs Landlock, which two of the three workers
+    (kernel 5.10) do not have. `node_labels = ["landlock=true"]` is what keeps a
+    CodeAct-enabled org on a node that can actually confine it. The core fails closed on a
+    node that cannot, so this is scheduling hygiene rather than the security boundary.
     """
     constraints = [f"node.role=={role}"] if role else []
     if hostname:
         constraints.append(f"node.hostname=={hostname}")
+    for label in labels or ():
+        text = str(label).strip()
+        if not text:
+            continue
+        # Swarm's equality operator is `==`, so `landlock=true` in config becomes
+        # `node.labels.landlock==true`. A bare `key` asserts the label EXISTS, which swarm
+        # spells as "not equal to empty". Writing `key==value` in config also works.
+        if "=" not in text:
+            constraints.append(f"node.labels.{text}!=")
+            continue
+        key, _, value = text.partition("=")
+        constraints.append(f"node.labels.{key.rstrip('=')}=={value.lstrip('=')}")
     return {"placement": {"constraints": constraints}} if constraints else {}
 
 
@@ -164,7 +191,7 @@ def _service(
             # a narrowing for orgs that need a specific box, not the only packing control.
             # (2026-07-13 fleet measurement: a core actually runs 364–530 MiB, peaks ~535; the old
             # 1300M limit predates the embedder decoupling.)
-            **_placement(CORE_NODE_ROLE, PLACEMENT_HOSTNAME),
+            **_placement(CORE_NODE_ROLE, PLACEMENT_HOSTNAME, PLACEMENT_LABELS),
             "restart_policy": {"condition": "any"},
             # Reservation is what swarm's scheduler actually accounts when placing tasks —
             # without it the pin was the only packing control. Limit stays above measured peaks.
@@ -180,10 +207,11 @@ def _service(
 
 
 def main() -> None:
-    global ORG, IMAGE_TAG, PLACEMENT_HOSTNAME, CORE_NODE_ROLE
+    global ORG, IMAGE_TAG, PLACEMENT_HOSTNAME, PLACEMENT_LABELS, CORE_NODE_ROLE
     ORG, IMAGE_TAG = sys.argv[1], sys.argv[2]
     org_deploy = _load_toml(ROOT / "orgs" / ORG / "config.toml").get("deploy", {})
     PLACEMENT_HOSTNAME = org_deploy.get("node_hostname")
+    PLACEMENT_LABELS = tuple(org_deploy.get("node_labels") or ())
     fleet = _load_toml(ROOT / "base.toml").get("fleet", {})
     # Fleet policy, overridable per org. `.get` with the fleet value as default so an org that sets
     # node_role = "" really disables the constraint (distinct from the key being absent).
