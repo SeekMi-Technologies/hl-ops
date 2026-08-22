@@ -18,7 +18,11 @@ _apply() {  # $1 = plaintext file (dotenv)  $2 = name prefix ("" for shared, "<o
   local plain="$1" prefix="$2"
   while IFS='=' read -r key val; do
     [[ -z "$key" || "$key" == \#* ]] && continue
-    local name="${prefix}${key,,}"          # e.g. acme_jwt_secret / deepseek_api_key
+    # macOS operator machines still ship Bash 3.2, which has no `${key,,}` case
+    # expansion. Keep this hot path portable across operator macOS and manager Linux.
+    local lower_key
+    lower_key="$(printf '%s' "$key" | tr '[:upper:]' '[:lower:]')"
+    local name="${prefix}${lower_key}"      # e.g. acme_jwt_secret / deepseek_api_key
     # Skip blanks: docker rejects a 0-byte secret, and optional platform keys (langfuse,
     # composio_webhook) are legitimately empty. render.py only wires secrets that exist, so a
     # skipped one is simply absent → the app falls back to its "" default (feature off).
