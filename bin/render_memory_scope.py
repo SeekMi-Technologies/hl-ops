@@ -40,7 +40,9 @@ def build_stack(org: str, image_tag: str, mode: str) -> dict:
 
     domain = fleet.get("domain", "<DOMAIN>")
     env = render._merge_env(org, domain)
-    secret_defs, mounts = render._secret_defs(org)
+    # This job only talks to the org-scoped database. In particular, it must not inherit
+    # provider credentials such as the Realtime API key from the long-running core.
+    secret_defs, mounts = render._secret_defs(org, only_targets={"pg_password"})
     # The Typer ``hl`` entrypoint imports the long-running application surface before
     # dispatching subcommands (~342 MB RSS with the locked application dependencies).  This
     # task has a deliberately small 256 MB limit, so invoke the selected packaged

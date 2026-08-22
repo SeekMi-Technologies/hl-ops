@@ -53,6 +53,9 @@ jwt_secret={jwt_secret}
 pg_password={pg_password}
 admin_email={admin_email}
 admin_password={admin_password}
+# Optional, project-scoped OpenAI key for this org's Realtime voice sessions.
+# Leave empty to keep Realtime session creation disabled.
+realtime_api_key=
 """
 
 

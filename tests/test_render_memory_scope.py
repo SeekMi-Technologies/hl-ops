@@ -10,7 +10,16 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def _render(mode: str) -> dict:
-    env = {**os.environ, "HL_PRESENT_SECRETS": "acme_pg_password"}
+    env = {
+        **os.environ,
+        "HL_PRESENT_SECRETS": ",".join(
+            [
+                "acme_pg_password",
+                "acme_realtime_api_key",
+                "deepseek_api_key",
+            ]
+        ),
+    }
     output = subprocess.run(
         [
             sys.executable,
