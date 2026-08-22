@@ -1,0 +1,21 @@
+# MARK 12 — production HIDE org for Realtime voice and Feishu integration.
+# Secrets live only in the SOPS-encrypted secrets.enc beside this file.
+
+[env]
+
+# The Realtime model may delegate authenticated task execution to this HIDE org.
+HL_REALTIME_HIDE_ENABLED = "true"
+
+# GitHub action target + ingest scope for this org.
+HL_GITHUB_TARGET_REPO = "https://github.com/SeekMi-Technologies/Hidden_Layer_Internal"
+HL_INGEST_REPO = ""            # blank -> HL_GITHUB_TARGET_REPO
+HL_INGEST_ROOT = ""            # whole repository
+HL_INGEST_BRANCH = "main"
+
+# Browser origin allowed to call the API.
+HL_CORS_ORIGINS = "https://mark12.hl.olatech.ai"
+
+[deploy]
+# MARK 12 follows the shared main image. Swarm selects a worker using the
+# fleet-wide placement and memory-reservation policy.
+image_channel = "main"
