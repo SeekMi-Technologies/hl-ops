@@ -101,3 +101,40 @@ def test_no_labels_renders_exactly_what_it_did_before():
     """Every org that does not ask for one must produce a byte-identical stack file."""
     assert render._placement("worker", None, ()) == render._placement("worker", None)
     assert render._placement("worker", None, None) == render._placement("worker", None)
+
+
+def test_the_core_memory_envelope_defaults_to_the_fleet_value(monkeypatch):
+    """Every org that says nothing keeps 768/640 — the value the whole fleet runs on."""
+    assert render.CORE_LIMIT_MB == 768
+    assert render.CORE_RESERVE_MB == 640
+
+
+def test_an_org_can_raise_its_envelope_for_code_execution(tmp_path):
+    """A CodeAct org needs more than 768, and the reason is address space rather than
+    memory: [code_exec] mem_mb is RLIMIT_AS, which caps what a child may RESERVE. A chart
+    peaks at 70 MiB RSS but needs a 512 MiB AS limit (matplotlib and numpy reserve far
+    more than they touch). A program can still touch its whole limit, so the core's cap
+    has to clear core + mem_mb or the cgroup OOM killer takes the org's bot down with it:
+
+        340 (core) + 512 (child) = 852  ->  a 768M org cannot host it
+
+    Rendered end to end through the real script, like the fleet-default test above."""
+    import shutil
+    org_dir = ROOT / "orgs" / "envelope-test"
+    shutil.copytree(ROOT / "orgs" / "iris", org_dir, dirs_exist_ok=True)
+    try:
+        cfg = org_dir / "config.toml"
+        # iris already has a [deploy] section; append INTO it, or tomllib refuses the
+        # duplicate table.
+        cfg.write_text(cfg.read_text().replace(
+            "[deploy]", "[deploy]\ncore_limit_mb = 1024", 1))
+        out = subprocess.run(
+            [sys.executable, "bin/render.py", "envelope-test", "test:tag"],
+            cwd=ROOT, capture_output=True, check=True,
+        ).stdout
+        deploy = json.loads(out)["services"]["core"]["deploy"]
+        assert deploy["resources"]["limits"]["memory"] == "1024M"
+        # The reservation is what the scheduler packs on, and it did NOT move.
+        assert deploy["resources"]["reservations"]["memory"] == "640M"
+    finally:
+        shutil.rmtree(org_dir, ignore_errors=True)

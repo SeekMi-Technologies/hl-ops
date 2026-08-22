@@ -128,6 +128,16 @@ def _secret_defs(
     return defs, mounts
 
 
+# The core's memory envelope. 768/640 is the fleet default and what every org has run on;
+# an org only needs more when it runs something that RESERVES address space, which today
+# means CodeAct with matplotlib. RLIMIT_AS caps virtual address space, not resident memory,
+# so [code_exec] mem_mb = 512 does not mean the child uses 512 MiB (measured RSS for a
+# chart: 70 MiB) — but a program CAN touch its whole limit, so the core's cap has to clear
+# core + mem_mb or the cgroup OOM killer takes the org's bot down with the runaway.
+#     340 (core) + 512 (child) = 852  ->  a 768M org cannot host it
+CORE_LIMIT_MB = 768        # set in main() from orgs/<org>/config.toml [deploy].core_limit_mb
+CORE_RESERVE_MB = 640      # ...and [deploy].core_reserve_mb
+
 PLACEMENT_HOSTNAME = None  # set in main() from orgs/<org>/config.toml [deploy].node_hostname
 PLACEMENT_LABELS = ()      # set in main() from orgs/<org>/config.toml [deploy].node_labels
 CORE_NODE_ROLE = "worker"  # set in main() from base.toml [fleet].core_node_role (org may override)
@@ -208,10 +218,16 @@ def _service(
 
 def main() -> None:
     global ORG, IMAGE_TAG, PLACEMENT_HOSTNAME, PLACEMENT_LABELS, CORE_NODE_ROLE
+    global CORE_LIMIT_MB, CORE_RESERVE_MB
     ORG, IMAGE_TAG = sys.argv[1], sys.argv[2]
     org_deploy = _load_toml(ROOT / "orgs" / ORG / "config.toml").get("deploy", {})
     PLACEMENT_HOSTNAME = org_deploy.get("node_hostname")
     PLACEMENT_LABELS = tuple(org_deploy.get("node_labels") or ())
+    CORE_LIMIT_MB = int(org_deploy.get("core_limit_mb") or 768)
+    CORE_RESERVE_MB = int(org_deploy.get("core_reserve_mb") or 640)
+    if CORE_RESERVE_MB > CORE_LIMIT_MB:
+        raise SystemExit(f"{ORG}: core_reserve_mb ({CORE_RESERVE_MB}) exceeds "
+                         f"core_limit_mb ({CORE_LIMIT_MB})")
     fleet = _load_toml(ROOT / "base.toml").get("fleet", {})
     # Fleet policy, overridable per org. `.get` with the fleet value as default so an org that sets
     # node_role = "" really disables the constraint (distinct from the key being absent).
@@ -237,7 +253,8 @@ def main() -> None:
         # console) and drives ingest internally. There is no separate watch/ingest-notion command
         # anymore (removed after 071b1e8), so no watcher/notion services.
         "services": {
-            "core": _service(["hl", "run"], env, mounts, 768, reserve_mb=640, labels=core_labels),
+            "core": _service(["hl", "run"], env, mounts, CORE_LIMIT_MB,
+                             reserve_mb=CORE_RESERVE_MB, labels=core_labels),
         },
         "networks": {
             "backend": {"driver": "overlay"},
