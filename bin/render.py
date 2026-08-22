@@ -46,6 +46,9 @@ ORG_SECRETS = {
     "feishu_app_secret": "feishu_app_secret",
     "feishu_encrypt_key": "feishu_encrypt_key",
     "feishu_verification_token": "feishu_verification_token",
+    # Realtime usage and revocation are isolated per org. An absent secret leaves
+    # Settings.realtime_api_key empty, so the voice session route stays disabled.
+    "realtime_api_key": "realtime_api_key",
     "jwt_secret": "jwt_secret",
     "pg_password": "pg_password",
     "admin_password": "admin_password",
@@ -96,18 +99,28 @@ def _merge_env(org: str, domain: str) -> dict[str, str]:
     return {k: str(v) for k, v in env.items()}
 
 
-def _secret_defs(org: str) -> tuple[dict, list]:
+def _secret_defs(
+    org: str, *, only_targets: set[str] | None = None
+) -> tuple[dict, list]:
     """The stack-level `secrets:` map (external, created by provision/deploy) + the per-service
-    mount list (source=<org>_<key> or shared, target=stable file the shim reads)."""
+    mount list (source=<org>_<key> or shared, target=stable file the shim reads).
+
+    ``only_targets`` lets narrow maintenance services request the exact secret files they
+    need instead of inheriting every core credential.
+    """
     defs: dict = {}
     mounts: list = []
     for key, target in ORG_SECRETS.items():
+        if only_targets is not None and target not in only_targets:
+            continue
         name = f"{org}_{key}"
         if not _has(name):
             continue
         defs[name] = {"external": True}
         mounts.append({"source": name, "target": target})
     for key, target in SHARED_SECRETS.items():
+        if only_targets is not None and target not in only_targets:
+            continue
         if not _has(key):  # shared secrets keep their bare name
             continue
         defs[key] = {"external": True}

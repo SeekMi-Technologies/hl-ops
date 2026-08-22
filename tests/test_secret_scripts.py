@@ -1,0 +1,100 @@
+"""Behavioral contracts for Docker-secret rotation and the container env shim."""
+
+import os
+import subprocess
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _executable(path: Path, body: str) -> None:
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def test_org_secrets_cover_blank_create_rotate_and_in_use_keep(tmp_path):
+    calls = tmp_path / "docker-calls"
+    _executable(
+        tmp_path / "sops",
+        """#!/usr/bin/env bash
+set -eu
+printf '%s' "$SOPS_PAYLOAD"
+""",
+    )
+    _executable(
+        tmp_path / "docker",
+        """#!/usr/bin/env bash
+set -eu
+name="${3:-}"
+case "$1 $2 $name" in
+  "secret inspect mark12_jwt_secret") exit 1 ;;
+  "secret inspect mark12_pg_password"|"secret inspect mark12_admin_password") exit 0 ;;
+  "secret rm mark12_pg_password") exit 0 ;;
+  "secret rm mark12_admin_password") exit 1 ;;
+  "secret create mark12_jwt_secret"|"secret create mark12_pg_password")
+    value="$(cat)"
+    printf 'create %s=%s\n' "$name" "$value" >> "$DOCKER_CALLS"
+    ;;
+  *) printf 'unexpected %s\n' "$*" >&2; exit 90 ;;
+esac
+""",
+    )
+    env = {
+        **os.environ,
+        "DOCKER_CALLS": str(calls),
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "SOPS_PAYLOAD": (
+            "realtime_api_key=\n"
+            "jwt_secret=new-jwt\n"
+            "pg_password=new-pg\n"
+            "admin_password=new-admin\n"
+        ),
+    }
+
+    result = subprocess.run(
+        ["bash", "bin/secrets.sh", "org", "mark12"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "skip mark12_realtime_api_key (empty" in result.stdout
+    assert "secret mark12_jwt_secret" in result.stdout
+    assert "rotated mark12_pg_password" in result.stdout
+    assert "kept mark12_admin_password (in use" in result.stdout
+    recorded = calls.read_text("utf-8")
+    assert "create mark12_jwt_secret=new-jwt" in recorded
+    assert "create mark12_pg_password=new-pg" in recorded
+    assert "realtime" not in recorded
+    assert "new-admin" not in recorded
+
+
+def test_entrypoint_exports_realtime_key_without_printing_it(tmp_path):
+    secret_dir = tmp_path / "secrets"
+    secret_dir.mkdir()
+    (secret_dir / "realtime_api_key").write_text("server-secret", encoding="utf-8")
+    source = (ROOT / "bin" / "hl-entry.sh").read_text("utf-8")
+    source = source.replace(
+        'file="/run/secrets/${pair%%:*}"',
+        f'file="{secret_dir}/${{pair%%:*}}"',
+    )
+    entrypoint = tmp_path / "hl-entry.sh"
+    _executable(entrypoint, source)
+
+    result = subprocess.run(
+        [
+            str(entrypoint),
+            "sh",
+            "-c",
+            'test "$HL_REALTIME_API_KEY" = "server-secret"',
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
+    assert result.stderr == ""

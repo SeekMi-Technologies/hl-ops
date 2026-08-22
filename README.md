@@ -26,7 +26,7 @@ base.toml               shared non-secret config + [fleet].domain / registry   (
 .sops.yaml              SOPS age recipient rule                                 (EDIT recipient)
 shared/secrets.enc      fleet-wide secrets (DeepSeek/Composio/Langfuse)         (from *.example)
 orgs/<org>/config.toml  per-org non-secret config
-orgs/<org>/secrets.enc  per-org secrets (jwt, pg pw, admin; Feishu via console) (from *.example)
+orgs/<org>/secrets.enc  per-org secrets (jwt, pg pw, admin, optional Realtime)   (from *.example)
 traefik/stack.yml       the one-time ingress stack (+ dynamic.yml wildcard cert)
 bin/render.py           authoritative stack generator (base+org → JSON compose)
                         computes LANGFUSE_TRACING_ENVIRONMENT=<org> for native Langfuse slicing
@@ -91,7 +91,17 @@ push, then `repository_dispatch` → this repo).
 4. **Verify + connect** — `curl https://<org>.hl.<domain>/healthz` → 200; log into the console;
    **Connect Feishu** (the link opens Feishu's page — create or pick an app; the bot comes online
    with no restart), plus Composio/GitHub/Notion — all Tier A live config.
-5. Per-org **code** branch only if this org needs different Python: `git checkout -b org/<org> main`
+5. **Optional Realtime voice** — use a project-scoped OpenAI API key that belongs only to
+   this org. Never send it through the fleet-bot chat or put it in `config.toml`:
+   ```
+   SOPS_AGE_KEY_FILE=/secure/path/age.key sops orgs/<org>/secrets.enc
+   # Add inside the decrypted editor buffer:
+   realtime_api_key=sk-...
+   ```
+   Save and commit only the SOPS ciphertext. The next deploy creates
+   `<org>_realtime_api_key`, mounts it only into the core, and exports it there as
+   `HL_REALTIME_API_KEY`. Leaving the field empty keeps session creation disabled.
+6. Per-org **code** branch only if this org needs different Python: `git checkout -b org/<org> main`
    in the code repo. Otherwise it runs `main`'s image.
 
 ## C. Deploy a code change
@@ -109,9 +119,21 @@ Push to `main` or `org/<org>` in the **code repo** → CI tests + isolation gate
 
 ## E. Rotate a secret
 
-Edit `orgs/<org>/secrets.enc` (or `shared/secrets.enc`) with `sops`, commit, push → the deploy
-job re-creates the docker secret and `service update`s. Rotating `jwt_secret` invalidates live
-sessions (expected).
+Docker secrets are immutable. A first-time secret addition is created normally by the next
+deploy. For an already-mounted per-org secret, `bin/secrets.sh` deliberately prints
+`kept ... (in use — unchanged)` instead of pretending a rotation happened. Use a controlled
+two-rollout rotation:
+
+1. Put the replacement value in `orgs/<org>/secrets.enc` with `sops`, then commit it.
+2. On the manager, detach the old secret:
+   `docker service update --secret-rm <org>_<key> <org>_core`.
+3. Run `bin/deploy.sh <org> <current-image>`. The script can now remove and recreate the
+   Docker secret, then remount it during the stack update.
+
+For a compromised Realtime key, revoke it in the OpenAI project first. To remove Realtime
+entirely, leave `realtime_api_key=` empty in the encrypted file, detach it as above, remove
+the now-unused Docker secret with `docker secret rm <org>_realtime_api_key`, then redeploy.
+Rotating `jwt_secret` invalidates live sessions (expected).
 
 ## F. Day-2
 
@@ -205,7 +227,8 @@ manager-local — capacity + task placement for every node still show without it
 | **Config** | `base.toml [env]` | `orgs/<org>/config.toml` (or Tier-A console) |
 | **Secret** | `shared/secrets.enc` → bare docker secret | `orgs/<org>/secrets.enc` → `<org>_*` docker secret |
 
-`jwt_secret` and `pg_password` **must be unique per org** (a shared JWT secret makes tokens
-forgeable across orgs). Platform API keys (DeepSeek/Composio/Langfuse) are shared by decision —
-Composio isolates by per-tenant MCP URL, not by key.
+`jwt_secret`, `pg_password`, and `realtime_api_key` **must be unique per org**. A shared JWT
+secret makes tokens forgeable across orgs; a shared Realtime key couples spend, rate limits,
+and revocation across customers. Platform API keys (DeepSeek/Composio/Langfuse) are shared by
+decision — Composio isolates by per-tenant MCP URL, not by key.
 Langfuse organization slicing is not a secret: render.py injects `LANGFUSE_TRACING_ENVIRONMENT=<org>` into every org service so Langfuse `environment` is the org dimension.
