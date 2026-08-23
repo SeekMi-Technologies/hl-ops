@@ -21,6 +21,7 @@ HL_INGEST_BRANCH = "main"
 HL_CORS_ORIGINS = "https://mark12.hl.olatech.ai"
 
 [deploy]
-# MARK 12 follows the shared main image. Swarm selects a worker using the
-# fleet-wide placement and memory-reservation policy.
+# MARK 12 follows the shared main image. Keep it on the worker with the proven
+# hl-data path while the newer worker's shared-Postgres overlay is investigated.
 image_channel = "main"
+node_hostname = "vmi3484979"

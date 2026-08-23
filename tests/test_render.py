@@ -56,6 +56,18 @@ def test_rendered_core_is_worker_pinned_and_reserves_memory():
     assert deploy["resources"]["limits"]["memory"] == "768M"
 
 
+def test_mark12_stays_on_worker_with_proven_shared_postgres_path():
+    out = subprocess.run(
+        [sys.executable, "bin/render.py", "mark12", "test:tag"],
+        cwd=ROOT, capture_output=True, check=True,
+    ).stdout
+    deploy = json.loads(out)["services"]["core"]["deploy"]
+    assert deploy["placement"]["constraints"] == [
+        "node.role==worker",
+        "node.hostname==vmi3484979",
+    ]
+
+
 def test_whatsapp_bearer_is_a_per_org_secret():
     defs, mounts = render._secret_defs("acme")
     assert defs["acme_wa_bridge_token"] == {"external": True}
