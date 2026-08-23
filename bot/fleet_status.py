@@ -396,18 +396,18 @@ async def service_logs(org: str, service: str, lines: int) -> str:
         f"{org}_{service}", timeout=15.0)
 
 
-# ------------------------------------------------------------------- healthz
+# ------------------------------------------------------------------- readyz
 
 
-async def healthz_ok(org: str, domain: str, timeout: float = 5.0) -> bool:
-    """Probe the org console's /healthz. Never raises — any failure is False."""
+async def readyz_ok(org: str, domain: str, timeout: float = 5.0) -> bool:
+    """Probe operational Postgres readiness. Never raises — any failure is False."""
 
     def probe() -> bool:
         try:
             # Cloudflare fronts the consoles and 403s the default Python-urllib
             # User-Agent (bot protection) — send our own, like curl does.
             req = urllib.request.Request(
-                f"https://{org}.hl.{domain}/healthz",
+                f"https://{org}.hl.{domain}/readyz",
                 headers={"User-Agent": "hl-fleetbot/1.0"})
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.status == 200
@@ -417,9 +417,9 @@ async def healthz_ok(org: str, domain: str, timeout: float = 5.0) -> bool:
     return await asyncio.get_running_loop().run_in_executor(None, probe)
 
 
-async def healthz_many(orgs: list[str], domain: str) -> dict[str, bool]:
+async def readyz_many(orgs: list[str], domain: str) -> dict[str, bool]:
     """Concurrent probes — wall time ≈ one probe timeout regardless of org count."""
-    results = await asyncio.gather(*(healthz_ok(org, domain) for org in orgs))
+    results = await asyncio.gather(*(readyz_ok(org, domain) for org in orgs))
     return dict(zip(orgs, results))
 
 
@@ -467,15 +467,15 @@ async def gather_ls(cfg: Config) -> tuple[list[OrgRow], list[ServiceInfo], str |
 
     services_res, health, latest_res = await asyncio.gather(
         service_ls(),
-        healthz_many(orgs, cfg.domain),
+        readyz_many(orgs, cfg.domain),
         _latest_main_tag_safe(cfg),
         return_exceptions=True,
     )
     if isinstance(services_res, BaseException):
         raise services_res if isinstance(services_res, FleetStatusError) \
             else FleetStatusError(str(services_res))
-    if isinstance(health, BaseException):  # healthz_many never raises, but belt-and-braces
-        warnings.append(f"healthz probes failed: {health}")
+    if isinstance(health, BaseException):  # readyz_many never raises, but belt-and-braces
+        warnings.append(f"readyz probes failed: {health}")
         health = {}
     latest_tag, latest_warning = latest_res if not isinstance(latest_res, BaseException) \
         else (None, str(latest_res))
@@ -522,7 +522,7 @@ async def gather_status(cfg: Config, org: str) -> OrgStatus | None:
     tag_ref, tasks, healthy = await asyncio.gather(
         images.current_image(org),
         _stack_ps_safe(org),
-        healthz_ok(org, cfg.domain),
+        readyz_ok(org, cfg.domain),
     )
     if not known and tag_ref is None:
         return None

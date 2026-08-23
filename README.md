@@ -13,7 +13,7 @@ container**.
                                                             └─ repository_dispatch ─▶ hl-ops
  hl-ops  (private)  edit orgs/acme/{config.toml,secrets.enc} ─▶ Actions (deploy) ◀─┘
                         sops-decrypt ─▶ docker secrets ─▶ render.py ─▶ ssh manager:
-                        docker stack deploy acme         (rolling update + /healthz smoke)
+                        docker stack deploy acme         (rolling update + /readyz smoke)
                                      │
    Cloudflare *.hl.<domain> ─▶ Traefik (wildcard cert) ─▶ Host(`acme.hl.<domain>`) ─▶ core:8080
         shared Postgres: db hl_acme   ·   shared pgvector: hl_mem_acme
@@ -33,7 +33,7 @@ bin/render.py           authoritative stack generator (base+org → JSON compose
 bin/hl-entry.sh         container entrypoint: secret files → HL_* env, then exec argv
 bin/secrets.sh          SOPS → docker secrets (shared | org)
 bin/embedder.sh         shared embedder sidecar ensure/update (idempotent)
-bin/deploy.sh           routine rolling (re)deploy of one org + /healthz smoke
+bin/deploy.sh           routine rolling (re)deploy of one org + /readyz smoke
 bin/provision.sh        onboard one org (DB + role + secrets + schema + deploy + admin)
 bot/                    fleet-admin Feishu bot: one-click onboarding + upgrades (see §G)
 .github/workflows/      hl-ops deploy pipeline (repository_dispatch / config-push)
@@ -88,7 +88,7 @@ push, then `repository_dispatch` → this repo).
    `PG_ADMIN_URL=… PG_HOST=… bin/provision.sh <org> ghcr.io/seekmi-technologies/hidden-layer:main-<sha>`
    — creates DB `hl_<org>` + role, materializes secrets, `hl init-db`, deploys, bootstraps admin.
    Idempotent.
-4. **Verify + connect** — `curl https://<org>.hl.<domain>/healthz` → 200; log into the console;
+4. **Verify + connect** — `curl https://<org>.hl.<domain>/readyz` → 200; log into the console;
    **Connect Feishu** (the link opens Feishu's page — create or pick an app; the bot comes online
    with no restart), plus Composio/GitHub/Notion — all Tier A live config.
 5. **Optional Realtime voice** — use a project-scoped OpenAI API key that belongs only to
@@ -107,7 +107,7 @@ push, then `repository_dispatch` → this repo).
 ## C. Deploy a code change
 
 Push to `main` or `org/<org>` in the **code repo** → CI tests + isolation gate, builds
-`…:<org>-<sha>`, dispatches hl-ops → rolling update + `/healthz` smoke. Watch
+`…:<org>-<sha>`, dispatches hl-ops → rolling update + `/readyz` smoke. Watch
 `docker service ps <org>_core`. **Rollback:** `bin/deploy.sh <org> …:<org>-<prev-sha>`.
 
 ## D. Edit config
@@ -137,7 +137,7 @@ Rotating `jwt_secret` invalidates live sessions (expected).
 
 ## F. Day-2
 
-- **Health:** `curl …/healthz`; `docker service ls` / `docker service ps <org>_*`.
+- **Readiness:** `curl …/readyz`; `docker service ls` / `docker service ps <org>_*`.
 - **Logs:** `docker service logs -f <org>_core`.
 - **Memory history maintenance:** run the `memory-scope` Actions workflow. `audit` reports
   content-free `__org__` and rolling-summary review queues; `dry-run` reports USER-scope
@@ -178,7 +178,7 @@ lock; also usable in a **DM** from an allowlisted operator, since reads need no 
 audit — the bot log still records who ran what):
 
 - `ls` (alias `list`) — fleet overview card: every org with image channel, deployed
-  `main-<sha>` tag, per-service replicas, `/healthz` state, and an ⬆️ marker when a
+  `main-<sha>` tag, per-service replicas, `/readyz` state, and an ⬆️ marker when a
   newer main image exists in GHCR. Shared services (traefik, embedder, fleetbot) in the
   footer.
 - `status <org>` — one org in detail: tasks with node + state, recent failed tasks with

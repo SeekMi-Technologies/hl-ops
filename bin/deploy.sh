@@ -33,8 +33,9 @@ docker run --rm -e HL_PRESENT_SECRETS="$PRESENT_SECRETS" -v "$HERE":/ops:ro -w /
   --entrypoint python3 "$IMAGE_TAG" bin/render.py "$ORG" "$IMAGE_TAG" \
   | docker stack deploy --with-registry-auth --detach=false --prune -c - "$ORG"
 
-# Smoke: the console /healthz must answer after the rolling update converges.
-url="https://${ORG}.hl.${DOMAIN}/healthz"
+# Smoke: readiness must include the org's operational Postgres connection. /healthz is
+# dependency-free liveness and can stay green while every authenticated route is blocked.
+url="https://${ORG}.hl.${DOMAIN}/readyz"
 echo "smoke: $url"
 for i in $(seq 1 30); do
   if curl -fsS --max-time 5 "$url" >/dev/null 2>&1; then echo "healthy"; exit 0; fi

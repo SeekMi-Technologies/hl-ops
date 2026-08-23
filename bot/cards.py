@@ -105,7 +105,7 @@ def upgrade_progress(*, image: str, states: list[tuple[str, str]], note: str = "
 
 
 def success(*, org: str, domain: str, admin_email: str, image: str,
-            duration_s: float | None = None, healthz_ok: bool | None = None) -> dict[str, Any]:
+            duration_s: float | None = None, readyz_ok: bool | None = None) -> dict[str, Any]:
     console = f"https://{org}.hl.{domain}"
     took = f" · ⏱ {duration_s:g}s" if duration_s is not None else ""
     card = (
@@ -121,10 +121,10 @@ def success(*, org: str, domain: str, admin_email: str, image: str,
             f"restart. Then connect Composio/GitHub/Notion the same way."
         )
     )
-    # Fold the /healthz warning into this card instead of a separate chat message.
-    if healthz_ok is False:
+    # Fold the /readyz warning into this card instead of a separate chat message.
+    if readyz_ok is False:
         card = card.note([{"tag": "plain_text", "content":
-                           f"⚠️ /healthz not answering yet — check docker service ps {org}_core"}])
+                           f"⚠️ /readyz not answering yet — check Postgres and docker service ps {org}_core"}])
     return card.build().data
 
 
@@ -244,7 +244,7 @@ def org_status(*, status: Any, domain: str) -> dict[str, Any]:
         .note([
             {"tag": "plain_text", "content": f"channel {status.channel}"},
             {"tag": "plain_text", "content": f"image {status.tag or 'not provisioned'}"},
-            {"tag": "plain_text", "content": f"healthz {_health_mark(status.healthy)}"},
+            {"tag": "plain_text", "content": f"readyz {_health_mark(status.healthy)}"},
         ])
     )
     if running:
