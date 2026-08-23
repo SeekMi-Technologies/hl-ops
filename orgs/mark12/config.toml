@@ -6,6 +6,11 @@
 # The Realtime model may delegate authenticated task execution to this HIDE org.
 HL_REALTIME_HIDE_ENABLED = "true"
 
+# Keep final voice transcripts useful for debugging while masking common PII and
+# credentials server-side. Raw audio and streaming deltas are never stored.
+HL_REALTIME_TRACE_MODE = "redacted"
+HL_REALTIME_TRANSCRIPTION_MODEL = "gpt-4o-mini-transcribe"
+
 # GitHub action target + ingest scope for this org.
 HL_GITHUB_TARGET_REPO = "https://github.com/SeekMi-Technologies/Hidden_Layer_Internal"
 HL_INGEST_REPO = ""            # blank -> HL_GITHUB_TARGET_REPO
