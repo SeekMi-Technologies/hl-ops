@@ -2,6 +2,12 @@ name: manager diagnostics
 
 on:
   workflow_dispatch:
+    inputs:
+      prune_unused_images:
+        description: "Remove Docker images not referenced by any container"
+        required: true
+        default: false
+        type: boolean
 
 jobs:
   inspect:
@@ -16,3 +22,13 @@ jobs:
           ssh -i key -o StrictHostKeyChecking=accept-new \
             "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
             'df -h / "$HOME"; docker system df; docker service ls; docker node ls'
+
+      - name: Prune unused images and verify free space
+        if: ${{ inputs.prune_unused_images }}
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+        run: |
+          install -m600 /dev/stdin key <<< "$SSH_KEY"
+          ssh -i key -o StrictHostKeyChecking=accept-new \
+            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
+            'docker image prune -a -f; df -h / "$HOME"; docker system df'
