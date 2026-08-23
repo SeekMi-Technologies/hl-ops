@@ -2,7 +2,7 @@
 
 Fleet policy: main pushes only BUILD the image; applying it is this deliberate action.
 `upgrade all` walks every org whose config.toml has image_channel = "main" (the default),
-sequentially, each gated by deploy.sh's own /healthz smoke; it stops at the first failure
+sequentially, each gated by deploy.sh's own /readyz smoke; it stops at the first failure
 (the swarm keeps that org's old task — nothing is left half-rolled except the one org,
 which gets a Retry card).
 """
@@ -82,7 +82,7 @@ class UpgradeFlow:
         await self.channel.send_card(chat_id, cards.confirm_action(
             title=f"Upgrade {len(plan)} org(s) → {image.split(':')[-1]}",
             body_md="\n".join(lines) + "\n\nSequential rolling deploys; each gated by its "
-                    "/healthz smoke; stops on first failure (swarm keeps the old task).",
+                    "/readyz smoke; stops on first failure (swarm keeps the old task).",
             token=token,
         ))
 

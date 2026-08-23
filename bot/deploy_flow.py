@@ -2,7 +2,7 @@
 
 deploy <org>:  validate → confirm card → generate org files → commit+push (audit trail,
                BEFORE provisioning) → provision.sh with live progress card → verify
-               /healthz → success card + one-time password DM to the requester.
+               /readyz → success card + one-time password DM to the requester.
 retry <org>:   org dir exists but the org isn't healthy → re-run provision.sh (idempotent)
                → on success, re-DM the admin creds (the failed deploy never sent them).
 redeploy <org>: healthy org, rolling redeploy at its CURRENT image (config pickup).
@@ -175,11 +175,11 @@ class DeployFlow:
 
         # 4. Belt-and-braces beyond deploy.sh's own smoke — the result folds into the
         #    success card as a ⚠️ note rather than a separate chat message.
-        healthy = self.cfg.dry_run or await fleet_status.healthz_ok(org, self.cfg.domain)
+        ready = self.cfg.dry_run or await fleet_status.readyz_ok(org, self.cfg.domain)
         await self.channel.send_card(chat_id, cards.success(
             org=org, domain=self.cfg.domain,
             admin_email=generated.admin_email, image=image,
-            duration_s=record.duration_s, healthz_ok=healthy,
+            duration_s=record.duration_s, readyz_ok=ready,
         ))
         # 5. The password reaches chat exactly once per run: a DM to the requester.
         await self._dm_credentials(
@@ -203,7 +203,7 @@ class DeployFlow:
         if record is not None:
             await self.channel.send(
                 chat_id, f"✅ `{org}` {action.kind} done in {record.duration_s:g}s — "
-                         f"https://{org}.hl.{self.cfg.domain}/healthz is green")
+                         f"https://{org}.hl.{self.cfg.domain}/readyz is ready")
             if action.kind == "retry":
                 await self._dm_creds_after_retry(action, org, chat_id)
 
