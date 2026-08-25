@@ -91,6 +91,10 @@ push, then `repository_dispatch` → this repo).
 4. **Verify + connect** — `curl https://<org>.hl.<domain>/readyz` → 200; log into the console;
    **Connect Feishu** (the link opens Feishu's page — create or pick an app; the bot comes online
    with no restart), plus Composio/GitHub/Notion — all Tier A live config.
+   While on Feishu's app page, grant the **message resource download** scope (`im:resource`).
+   Audio transcription refuses without it and says so with a console link; images just quietly
+   stay text handles, so this is the step that keeps "the bot ignores my screenshots" from
+   being a mystery later.
 5. **Optional Realtime voice** — use a project-scoped OpenAI API key that belongs only to
    this org. Never send it through the fleet-bot chat or put it in `config.toml`:
    ```
@@ -139,6 +143,11 @@ Rotating `jwt_secret` invalidates live sessions (expected).
 
 - **Readiness:** `curl …/readyz`; `docker service ls` / `docker service ps <org>_*`.
 - **Logs:** `docker service logs -f <org>_core`.
+- **"The bot ignores images":** first check the Feishu app has the message-resource-download
+  scope (§B step 4) — without it the download fails and the image silently stays a text
+  handle. Then check `HL_RESPONSES_MODEL` still contains `vision`: that name is the whole on
+  switch, so an org-level rollback in `orgs/<org>/config.toml` turns images off with it
+  (`base.toml` explains the pin).
 - **Memory history maintenance:** run the `memory-scope` Actions workflow. `audit` reports
   content-free `__org__` and rolling-summary review queues; `dry-run` reports USER-scope
   migration counts. Both are read-only. The workflow launches a private, one-shot Swarm
