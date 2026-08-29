@@ -16,6 +16,17 @@ registry = "ghcr.io/seekmi-technologies/hidden-layer"
 # drop the constraint — needed on a single-node swarm, where the only node IS the manager.
 core_node_role = "worker"
 
+# The memory envelope every org core gets unless its config.toml [deploy] overrides it.
+# `core_limit_mb` is the cgroup cap (exceed it and the kernel OOM-kills the container);
+# `core_reserve_mb` is what swarm's scheduler bin-packs on — it NEVER looks at real usage, so
+# the reservation is the only thing that stops two cores landing on a node that cannot hold
+# both (#24). A core measures 364-530 MiB resident and peaks around 535, so 768/640 carries a
+# comfortable margin; it also means every org books ~300 MiB it never touches, which is the
+# number to revisit here when the fleet gets tight.
+# Raising an org's limit REQUIRES raising its reservation too — render.py refuses otherwise.
+core_limit_mb = 768
+core_reserve_mb = 640
+
 [env]
 # Model pins + platform defaults — same for all orgs (shared-config quadrant).
 HL_DEEPSEEK_MODEL = "deepseek/deepseek-v4-flash"

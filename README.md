@@ -117,6 +117,36 @@ Push to `main` or `org/<org>` in the **code repo** → CI tests + isolation gate
 - **Deploy config (Tier B):** edit `orgs/<org>/config.toml`, commit, push → hl-ops re-renders +
   redeploys (no rebuild).
 
+### `[deploy]` keys
+
+Everything under `[env]` becomes an `HL_*` env var; `[deploy]` instead steers how swarm places
+and sizes the core. Each key has a fleet-wide default; the org only states what differs.
+
+| key | default | what it does |
+|---|---|---|
+| `image_channel` | `"main"` | `"org"` marks an org running its own `org/<org>` code branch — `upgrade all` skips it |
+| `node_role` | `[fleet].core_node_role` (`"worker"`) | `""` drops the constraint entirely (single-node swarm) |
+| `node_hostname` | unset | pin to one box: "this org lives *there*" |
+| `node_labels` | unset | require a node capability: `["landlock=true"]` → `node.labels.landlock==true` |
+| `core_limit_mb` | `[fleet].core_limit_mb` (768) | cgroup cap — exceed it and the kernel OOM-kills the container |
+| `core_reserve_mb` | `[fleet].core_reserve_mb` (640) | what swarm's scheduler bin-packs on |
+
+Prefer `node_labels` over `node_hostname` when the requirement is a *capability*: a hostname pin
+quietly becomes wrong the day the box is replaced, whereas a label follows the capability
+(`docker node update --label-add landlock=true <node>`).
+
+**The memory envelope.** A core measures 364–530 MiB resident and peaks around 535, so the
+default 768/640 is generous. An org needs more only when it runs something that *reserves*
+address space — today that means CodeAct with matplotlib, where `[code_exec] mem_mb` is an
+`RLIMIT_AS` ceiling rather than an RSS measurement (a chart peaks at ~70 MiB RSS but needs a
+512 MiB address-space limit). A program may still touch its whole limit, so the core's cap has
+to clear `core + mem_mb`: `340 + 512 = 852`, which a 768M org cannot host.
+
+Raising `core_limit_mb` **requires** raising `core_reserve_mb` — `render.py` exits non-zero
+otherwise. Swarm bin-packs on reservations and never looks at real usage, so an org with a
+1280M limit still advertising 640M would get neighbours packed onto its node against a number
+that understates it, and the node OOMs. That is exactly how #24 happened.
+
 ## E. Rotate a secret
 
 Docker secrets are immutable. A first-time secret addition is created normally by the next
