@@ -12,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("hl_render", ROOT / "bin" / "render.py")
 render = importlib.util.module_from_spec(_spec)
@@ -103,13 +105,54 @@ def test_no_labels_renders_exactly_what_it_did_before():
     assert render._placement("worker", None, None) == render._placement("worker", None)
 
 
-def test_the_core_memory_envelope_defaults_to_the_fleet_value(monkeypatch):
+def test_the_core_memory_envelope_defaults_to_the_fleet_value():
     """Every org that says nothing keeps 768/640 — the value the whole fleet runs on."""
-    assert render.CORE_LIMIT_MB == 768
-    assert render.CORE_RESERVE_MB == 640
+    assert render._envelope({}, {}) == (768, 640)
+    assert (render.CORE_LIMIT_MB, render.CORE_RESERVE_MB) == (768, 640)
 
 
-def test_an_org_can_raise_its_envelope_for_code_execution(tmp_path):
+def test_the_fleet_can_retune_the_default_for_everyone():
+    """Same shape as core_node_role: one number in base.toml [fleet], narrowed per org. Every
+    org books ~300 MiB it never touches, so this is the knob to reach for when the fleet is
+    tight — not fifteen org files."""
+    assert render._envelope({"core_limit_mb": 640, "core_reserve_mb": 512}, {}) == (640, 512)
+
+
+def test_an_org_overrides_the_fleet_value():
+    fleet = {"core_limit_mb": 768, "core_reserve_mb": 640}
+    assert render._envelope(fleet, {"core_limit_mb": 1280, "core_reserve_mb": 1024}) == (
+        1280, 1024
+    )
+    # One key alone is enough when it does not raise the limit.
+    assert render._envelope(fleet, {"core_reserve_mb": 700}) == (768, 700)
+
+
+def test_a_reservation_above_the_limit_is_refused():
+    """Swarm would book memory the cgroup can never hand out."""
+    with pytest.raises(SystemExit) as exc:
+        render._envelope({}, {"core_limit_mb": 768, "core_reserve_mb": 1024}, "acme")
+    assert "exceeds" in str(exc.value)
+
+
+def test_raising_the_limit_without_the_reservation_is_refused():
+    """The dangerous case, and the silent one. Swarm bin-packs on reservations and NEVER on
+    real usage, so an org entitled to 1280 MiB while still advertising 640 gets neighbours
+    packed onto its node against a number that understates it by 640 MiB — the node then OOMs
+    and takes unrelated orgs with it. That is the mechanism behind #24, and the reason this
+    fails closed instead of warning."""
+    with pytest.raises(SystemExit) as exc:
+        render._envelope({}, {"core_limit_mb": 1280}, "sandbox")
+    message = str(exc.value)
+    assert "core_reserve_mb" in message and "1280" in message
+
+
+def test_lowering_the_limit_alone_is_allowed():
+    """Only RAISING past the fleet limit needs an explicit reservation — an org that shrinks
+    is not overstating itself to the scheduler. The reserve>limit guard still applies."""
+    assert render._envelope({}, {"core_limit_mb": 700, "core_reserve_mb": 600}) == (700, 600)
+
+
+def test_an_org_can_raise_its_envelope_for_code_execution():
     """A CodeAct org needs more than 768, and the reason is address space rather than
     memory: [code_exec] mem_mb is RLIMIT_AS, which caps what a child may RESERVE. A chart
     peaks at 70 MiB RSS but needs a 512 MiB AS limit (matplotlib and numpy reserve far
@@ -127,14 +170,34 @@ def test_an_org_can_raise_its_envelope_for_code_execution(tmp_path):
         # iris already has a [deploy] section; append INTO it, or tomllib refuses the
         # duplicate table.
         cfg.write_text(cfg.read_text().replace(
-            "[deploy]", "[deploy]\ncore_limit_mb = 1024", 1))
+            "[deploy]",
+            "[deploy]\ncore_limit_mb = 1280\ncore_reserve_mb = 1024", 1))
         out = subprocess.run(
             [sys.executable, "bin/render.py", "envelope-test", "test:tag"],
             cwd=ROOT, capture_output=True, check=True,
         ).stdout
         deploy = json.loads(out)["services"]["core"]["deploy"]
-        assert deploy["resources"]["limits"]["memory"] == "1024M"
-        # The reservation is what the scheduler packs on, and it did NOT move.
-        assert deploy["resources"]["reservations"]["memory"] == "640M"
+        assert deploy["resources"]["limits"]["memory"] == "1280M"
+        # The reservation is what the scheduler packs on, so it has to move with the limit.
+        assert deploy["resources"]["reservations"]["memory"] == "1024M"
     finally:
         shutil.rmtree(org_dir, ignore_errors=True)
+
+
+def test_every_live_org_still_renders_its_current_envelope():
+    """The blast-radius guard for this whole change: no org in the fleet may have its memory
+    envelope moved by making the envelope configurable. None of them set the keys today, so
+    every one must still come out at the values it is running on right now.
+
+    Rendered through the real script, once per org dir, so a stray key committed to any
+    orgs/*/config.toml fails here rather than at deploy time."""
+    for org_dir in sorted((ROOT / "orgs").iterdir()):
+        if not (org_dir / "config.toml").exists():
+            continue
+        out = subprocess.run(
+            [sys.executable, "bin/render.py", org_dir.name, "test:tag"],
+            cwd=ROOT, capture_output=True, check=True,
+        ).stdout
+        resources = json.loads(out)["services"]["core"]["deploy"]["resources"]
+        assert resources["limits"]["memory"] == "768M", org_dir.name
+        assert resources["reservations"]["memory"] == "640M", org_dir.name
