@@ -30,6 +30,31 @@ core_reserve_mb = 640
 [env]
 # Model pins + platform defaults — same for all orgs (shared-config quadrant).
 HL_DEEPSEEK_MODEL = "deepseek/deepseek-v4-flash"
+
+# The main agent loop's model and endpoint. Pinned here rather than inherited from the app's
+# Python default, because this is a FLEET decision and this file is where fleet decisions are
+# reviewable: the model drives every commander turn in every org, background tasks included,
+# and `upgrade all` moves them all at once.
+#
+# The `-vision-` name is also the image feature's entire on switch: the app prepares Feishu
+# images only when "vision" appears in this value, so a name without it turns image download
+# and upload off wholesale. It prices identically to deepseek-v4-flash (image tokens bill as
+# input tokens), so carrying it on text-only turns costs nothing.
+#
+# ROLLBACK — per org, no image rebuild: set HL_RESPONSES_MODEL = "deepseek-v4-flash" in
+# orgs/<org>/config.toml, commit, push; CD re-renders and redeploys. Fleet-wide: change the
+# line below. NOT `docker service update --env-add` on the manager — the manager resets to
+# origin, so the next bin/deploy.sh wipes it.
+#
+# BEFORE CHANGING THIS VALUE: Langfuse needs a model definition for the new name AND its
+# `:peak` twin (the app suffixes time-of-day-priced DeepSeek models; see billing/pricing.py
+# TIME_OF_DAY_MODELS). Without both, generation cost silently reads $0 and the daily report
+# undercounts — there is no error, only a zero.
+#
+# The base URL is pinned for a second reason: the app derives the Files API host from it by
+# stripping an API-version segment, so image uploads follow whatever is set here.
+HL_RESPONSES_MODEL = "deepseek-v4-flash-vision-exp"
+HL_RESPONSES_BASE_URL = "https://api.deepseek.com"
 HL_COMPOSIO_GITHUB_VERSION = "20260501_01"
 HL_EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 HL_EMBEDDING_BASE_URL = "http://embedder:8100/v1"
