@@ -20,8 +20,21 @@ HL_CORS_ORIGINS = "https://gingiris.hl.olatech.ai"
 # HL_PUBLIC_URL = "https://acme.hl.<DOMAIN>"
 
 [deploy]
-# Pinned to box3 (2026-07-15): moved off the swap-pressured manager (~178Mi free)
-# to the fresh worker. render.py now sets honest reservations, so this pin is a
-# choice, not a requirement — drop it once the fleet packs by reservation alone.
-# (CD push-path validation edit 2026-07-15 — comment only, renders identically.)
-node_hostname = "box3"
+# Pin DROPPED 2026-08-31, taking the 2026-07-15 note below at its word.
+#
+# box3 is 1.82 GiB and was carrying gingiris AND iris — 2 x 640M reserved before this
+# org's own roll needs a third. Since deploys became start-first, both tasks exist while
+# converging, so the replacement could never be scheduled: the upgrade to main-afc3efb
+# sat Pending for 13 minutes with "no suitable node (scheduling constraints not satisfied
+# on 3 nodes; insufficient resources on 2 nodes)" while the old task kept serving. The
+# same over-subscription had already been OOM-killing this core (exit 137, three times in
+# four days) long before start-first existed.
+#
+# Unpinned, [fleet].core_node_role = "worker" still keeps it off the manager, and swarm
+# packs it by reservation onto a worker that fits — vmi3531928 is 7.75 GiB and nearly
+# empty. That is exactly the end-state the original note asked for.
+#
+# The original note, kept because it records why the pin existed at all:
+#   Pinned to box3 (2026-07-15): moved off the swap-pressured manager (~178Mi free)
+#   to the fresh worker. render.py now sets honest reservations, so this pin is a
+#   choice, not a requirement — drop it once the fleet packs by reservation alone.
