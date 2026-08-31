@@ -12,12 +12,7 @@ HL_INGEST_ROOT = ""            # "" = whole repo; a subtree to scope
 HL_INGEST_BRANCH = "main"
 
 # Browser origin allowed to call the API (the org's own console).
-HL_CORS_ORIGINS = "https://wa-test.hl.olatech.ai"
-
-# Shared HIDE-whatsapp service. wa-test has a distinct bearer and tenant database so
-# multi-core routing and cross-tenant rejection remain independently testable.
-HL_WA_ENABLED = "true"
-HL_WA_BRIDGE_URL = "http://acme-wa:8091"
+HL_CORS_ORIGINS = "https://hightor.hl.olatech.ai"
 
 [deploy]
 # image_channel: "main" (default — follows the shared fleet image via `upgrade all`)
@@ -25,4 +20,3 @@ HL_WA_BRIDGE_URL = "http://acme-wa:8091"
 image_channel = "main"
 # No node pin: swarm places by memory reservation (render.py). Add node_hostname
 # here only if this org must live on a specific box.
-node_hostname = "vmi3484979"

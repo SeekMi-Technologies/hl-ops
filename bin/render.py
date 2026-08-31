@@ -128,24 +128,117 @@ def _secret_defs(
     return defs, mounts
 
 
+# The core's memory envelope. 768/640 is what every org in the fleet has run on; an org only
+# needs more when it runs something that RESERVES address space, which today means CodeAct
+# with matplotlib. RLIMIT_AS caps virtual address space, not resident memory, so
+# [code_exec] mem_mb = 512 does not mean the child uses 512 MiB (measured RSS for a chart:
+# 70 MiB) — but a program CAN touch its whole limit, so the core's cap has to clear
+# core + mem_mb or the cgroup OOM killer takes the org's bot down with the runaway.
+#     340 (core) + 512 (child) = 852  ->  a 768M org cannot host it
+# These are the fallbacks used when base.toml says nothing; see _envelope() for the real
+# resolution order.
+FLEET_LIMIT_MB = 768       # base.toml [fleet].core_limit_mb
+FLEET_RESERVE_MB = 640     # base.toml [fleet].core_reserve_mb
+CORE_LIMIT_MB = FLEET_LIMIT_MB      # set in main(): fleet default, org [deploy] narrows it
+CORE_RESERVE_MB = FLEET_RESERVE_MB  # ...same for [deploy].core_reserve_mb
+
+
+def _envelope(fleet: dict, org_deploy: dict, org: str = "<org>") -> tuple[int, int]:
+    """(limit_mb, reserve_mb) for the core: base.toml [fleet] default, org [deploy] override.
+
+    Same shape as core_node_role — one fleet-wide number, narrowed per org — so retuning the
+    whole fleet stays a one-line edit (every org currently books ~300 MiB it never touches).
+
+    Two guards, both fail closed:
+
+      * a reservation above the limit is nonsense: swarm would book memory the cgroup can
+        never hand out.
+      * raising the limit WITHOUT raising the reservation is the dangerous one, because it is
+        silent. Swarm bin-packs on reservations only and never looks at real usage, so the org
+        would advertise 640 MiB to the scheduler while being entitled to consume 1280.
+        Neighbours then get packed onto that node against a number that lies, and the node
+        OOMs — the shape of #24. Whoever raises a limit has to say what the scheduler should
+        believe.
+    """
+    fleet_limit = int(fleet.get("core_limit_mb", FLEET_LIMIT_MB))
+    fleet_reserve = int(fleet.get("core_reserve_mb", FLEET_RESERVE_MB))
+    org_limit = org_deploy.get("core_limit_mb")
+    org_reserve = org_deploy.get("core_reserve_mb")
+    limit = fleet_limit if org_limit is None else int(org_limit)
+    reserve = fleet_reserve if org_reserve is None else int(org_reserve)
+    if reserve > limit:
+        raise SystemExit(
+            f"{org}: core_reserve_mb ({reserve}) exceeds core_limit_mb ({limit})"
+        )
+    if limit > fleet_limit and org_reserve is None:
+        raise SystemExit(
+            f"{org}: core_limit_mb is raised to {limit}M but core_reserve_mb is unset, so the "
+            f"org would still reserve {reserve}M. Swarm places tasks on reservations and never "
+            f"on real usage, so neighbours would be packed onto the node against a number that "
+            f"understates this org by {limit - reserve}M. Set core_reserve_mb in "
+            f"orgs/{org}/config.toml [deploy] to what this org should actually book."
+        )
+    return limit, reserve
+
+
 PLACEMENT_HOSTNAME = None  # set in main() from orgs/<org>/config.toml [deploy].node_hostname
+PLACEMENT_LABELS = ()      # set in main() from orgs/<org>/config.toml [deploy].node_labels
 CORE_NODE_ROLE = "worker"  # set in main() from base.toml [fleet].core_node_role (org may override)
+# How swarm replaces the core task. "start-first" keeps the old task serving until the new
+# one passes its healthcheck; "stop-first" (swarm's default, and what this fleet ran before)
+# kills it first and takes a short outage.
+#
+# THE COST OF start-first IS MEMORY, and it is not free on this fleet: during the roll BOTH
+# tasks exist, so the node must satisfy core_reserve_mb TWICE for one org — 1280 MiB at the
+# 640 default. The scheduler bin-packs on reservations and never looks at real usage (#24), so
+# on a node already carrying the embedder's 700 MiB reservation this does not fit in 1.8 GiB.
+# The failure mode is benign and loud rather than an outage: the new task stays unschedulable,
+# the OLD one keeps serving, and the deploy fails on the smoke. An org on a tight node can set
+# [deploy].update_order = "stop-first" to trade the mixed-version window back for a gap.
+UPDATE_ORDER = "start-first"  # set in main() from [deploy].update_order
 
 
-def _placement(role: str | None, hostname: str | None) -> dict:
+def _placement(role: str | None, hostname: str | None, labels=()) -> dict:
     """The `placement:` block, or {} when nothing constrains the core.
 
     Swarm ANDs the constraints: the fleet-wide role policy first (keeps cores off the manager),
-    then an org's optional node pin narrowing it to one box. Both off → no `placement:` key.
+    then an org's optional node pin narrowing it to one box, then any capability labels the
+    org requires. All off -> no `placement:` key.
+
+    A LABEL is the right way to say "this org needs a node that can do X"; a hostname pin
+    says "this org lives on that box", and the two are not the same claim. The hostname pin
+    silently becomes wrong the day the fleet grows or a node is replaced -- nothing notices,
+    the org just keeps running wherever the name still resolves. A label follows the
+    capability instead:
+
+        docker node update --label-add landlock=true vmi3484979
+
+    Live case: CodeAct's kernel boundary needs Landlock, which two of the three workers
+    (kernel 5.10) do not have. `node_labels = ["landlock=true"]` is what keeps a
+    CodeAct-enabled org on a node that can actually confine it. The core fails closed on a
+    node that cannot, so this is scheduling hygiene rather than the security boundary.
     """
     constraints = [f"node.role=={role}"] if role else []
     if hostname:
         constraints.append(f"node.hostname=={hostname}")
+    for label in labels or ():
+        text = str(label).strip()
+        if not text:
+            continue
+        # Swarm's equality operator is `==`, so `landlock=true` in config becomes
+        # `node.labels.landlock==true`. A bare `key` asserts the label EXISTS, which swarm
+        # spells as "not equal to empty". Writing `key==value` in config also works.
+        if "=" not in text:
+            constraints.append(f"node.labels.{text}!=")
+            continue
+        key, _, value = text.partition("=")
+        constraints.append(f"node.labels.{key.rstrip('=')}=={value.lstrip('=')}")
     return {"placement": {"constraints": constraints}} if constraints else {}
 
 
 def _service(
-    command: list[str], env: dict, mounts: list, limit_mb: int, *, reserve_mb: int = 0, labels=None
+    command: list[str], env: dict, mounts: list, limit_mb: int, *, reserve_mb: int = 0, labels=None,
+    rolling: bool = False,
 ) -> dict:
     svc = {
         "image": IMAGE_TAG,
@@ -164,7 +257,7 @@ def _service(
             # a narrowing for orgs that need a specific box, not the only packing control.
             # (2026-07-13 fleet measurement: a core actually runs 364–530 MiB, peaks ~535; the old
             # 1300M limit predates the embedder decoupling.)
-            **_placement(CORE_NODE_ROLE, PLACEMENT_HOSTNAME),
+            **_placement(CORE_NODE_ROLE, PLACEMENT_HOSTNAME, PLACEMENT_LABELS),
             "restart_policy": {"condition": "any"},
             # Reservation is what swarm's scheduler actually accounts when placing tasks —
             # without it the pin was the only packing control. Limit stays above measured peaks.
@@ -174,20 +267,65 @@ def _service(
             },
         },
     }
+    if rolling:
+        # OPT-IN, because the other caller (render_memory_scope.py) renders a one-shot
+        # maintenance job that serves no HTTP and must not be health-gated or rolled.
+        #
+        # Until this existed the org core had NO healthcheck and NO update_config, so swarm
+        # ran its defaults: stop-first, failure_action=pause, no rollback. A task counted as
+        # "running" the moment its process started — swarm never knew whether the app came up —
+        # and deploy.sh's own comments claimed an "old task kept by swarm" that nothing
+        # configured. A bad image took the service down and left it down.
+        port = env.get("HL_HTTP_PORT", "8080")
+        svc["healthcheck"] = {
+            # /readyz, not /healthz: readiness dials the operational Postgres, while /healthz
+            # is dependency-free liveness that stays green with every authenticated route
+            # blocked. curl ships in the image (Dockerfile installs it for lark-cli).
+            "test": ["CMD-SHELL", f"curl -fsS --max-time 5 http://localhost:{port}/readyz || exit 1"],
+            "interval": "10s",
+            "timeout": "5s",
+            "retries": 6,
+            # Generous: a cold core loads the fastembed model before it can answer /readyz.
+            # Too short here and swarm would kill a task that was merely still booting.
+            "start_period": "120s",
+        }
+        svc["deploy"]["update_config"] = {
+            "order": UPDATE_ORDER,
+            "failure_action": "rollback",
+            "delay": "5s",
+            # Longer than start_period, or the monitor window closes while the new task is
+            # still legitimately booting and every deploy "succeeds" without being checked.
+            "monitor": "180s",
+            "max_failure_ratio": 0,
+        }
+        svc["deploy"]["rollback_config"] = {
+            # pause, not rollback: rolling back a rollback is a loop.
+            "order": UPDATE_ORDER,
+            "failure_action": "pause",
+            "delay": "5s",
+            "monitor": "180s",
+        }
     if labels:
         svc["deploy"]["labels"] = labels
     return svc
 
 
 def main() -> None:
-    global ORG, IMAGE_TAG, PLACEMENT_HOSTNAME, CORE_NODE_ROLE
+    global ORG, IMAGE_TAG, PLACEMENT_HOSTNAME, PLACEMENT_LABELS, CORE_NODE_ROLE
+    global CORE_LIMIT_MB, CORE_RESERVE_MB, UPDATE_ORDER
     ORG, IMAGE_TAG = sys.argv[1], sys.argv[2]
     org_deploy = _load_toml(ROOT / "orgs" / ORG / "config.toml").get("deploy", {})
     PLACEMENT_HOSTNAME = org_deploy.get("node_hostname")
+    PLACEMENT_LABELS = tuple(org_deploy.get("node_labels") or ())
     fleet = _load_toml(ROOT / "base.toml").get("fleet", {})
+    CORE_LIMIT_MB, CORE_RESERVE_MB = _envelope(fleet, org_deploy, ORG)
     # Fleet policy, overridable per org. `.get` with the fleet value as default so an org that sets
     # node_role = "" really disables the constraint (distinct from the key being absent).
     CORE_NODE_ROLE = org_deploy.get("node_role", fleet.get("core_node_role", "worker"))
+    UPDATE_ORDER = org_deploy.get("update_order", fleet.get("update_order", "start-first"))
+    if UPDATE_ORDER not in ("start-first", "stop-first"):
+        sys.exit(f"{ORG}: [deploy].update_order must be start-first or stop-first, "
+                 f"got {UPDATE_ORDER!r}")
     domain = fleet.get("domain", "<DOMAIN>")
 
     env = _merge_env(ORG, domain)
@@ -209,7 +347,8 @@ def main() -> None:
         # console) and drives ingest internally. There is no separate watch/ingest-notion command
         # anymore (removed after 071b1e8), so no watcher/notion services.
         "services": {
-            "core": _service(["hl", "run"], env, mounts, 768, reserve_mb=640, labels=core_labels),
+            "core": _service(["hl", "run"], env, mounts, CORE_LIMIT_MB,
+                             reserve_mb=CORE_RESERVE_MB, labels=core_labels, rolling=True),
         },
         "networks": {
             "backend": {"driver": "overlay"},

@@ -15,6 +15,19 @@ on:
       org: { description: "org slug", required: true }
       image_tag: { description: "full image ref", required: true }
 
+# Two deploys against one org must not overlap: each now runs `hl db-upgrade` against that
+# org's database before rolling the service. The baseline takes a transaction-scoped advisory
+# lock so a race is safe rather than corrupting, but a blocked migration also blocks a deploy,
+# and serializing here keeps that from ever being the failure an operator has to diagnose.
+#
+# The org is only known inside the job for a config push (it is diffed out of the commit), and
+# workflow-level concurrency cannot read step outputs. So dispatch and manual runs get a
+# per-org group, and config pushes share one — which serializes them fleet-wide. That is
+# stricter than needed and correct; config pushes are rare.
+concurrency:
+  group: deploy-${{ github.event.client_payload.org || inputs.org || 'config-push' }}
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest

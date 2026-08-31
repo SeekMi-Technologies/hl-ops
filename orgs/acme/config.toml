@@ -44,3 +44,9 @@ HL_WA_BRIDGE_URL = "http://acme-wa:8091"
 # RAM-tight fleet: pin this org to its own node so two cores never co-schedule
 # and OOM (see render.py). worker node.
 node_hostname = "vmi3484979"
+# ...and say WHY that node, not just which one. CodeAct's kernel boundary needs Landlock,
+# which vmi3484979 has (6.8, ABI 4) and the two Alibaba Cloud Linux workers do not (5.10,
+# ENOSYS). The hostname above already places this org correctly today; the label is what
+# keeps the placement true after the fleet changes shape. Requires the node to carry it:
+#     docker node update --label-add landlock=true vmi3484979
+node_labels = ["landlock=true"]
