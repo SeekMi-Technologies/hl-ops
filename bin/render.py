@@ -184,6 +184,18 @@ def _envelope(fleet: dict, org_deploy: dict, org: str = "<org>") -> tuple[int, i
 PLACEMENT_HOSTNAME = None  # set in main() from orgs/<org>/config.toml [deploy].node_hostname
 PLACEMENT_LABELS = ()      # set in main() from orgs/<org>/config.toml [deploy].node_labels
 CORE_NODE_ROLE = "worker"  # set in main() from base.toml [fleet].core_node_role (org may override)
+# How swarm replaces the core task. "start-first" keeps the old task serving until the new
+# one passes its healthcheck; "stop-first" (swarm's default, and what this fleet ran before)
+# kills it first and takes a short outage.
+#
+# THE COST OF start-first IS MEMORY, and it is not free on this fleet: during the roll BOTH
+# tasks exist, so the node must satisfy core_reserve_mb TWICE for one org — 1280 MiB at the
+# 640 default. The scheduler bin-packs on reservations and never looks at real usage (#24), so
+# on a node already carrying the embedder's 700 MiB reservation this does not fit in 1.8 GiB.
+# The failure mode is benign and loud rather than an outage: the new task stays unschedulable,
+# the OLD one keeps serving, and the deploy fails on the smoke. An org on a tight node can set
+# [deploy].update_order = "stop-first" to trade the mixed-version window back for a gap.
+UPDATE_ORDER = "start-first"  # set in main() from [deploy].update_order
 
 
 def _placement(role: str | None, hostname: str | None, labels=()) -> dict:
@@ -225,7 +237,8 @@ def _placement(role: str | None, hostname: str | None, labels=()) -> dict:
 
 
 def _service(
-    command: list[str], env: dict, mounts: list, limit_mb: int, *, reserve_mb: int = 0, labels=None
+    command: list[str], env: dict, mounts: list, limit_mb: int, *, reserve_mb: int = 0, labels=None,
+    rolling: bool = False,
 ) -> dict:
     svc = {
         "image": IMAGE_TAG,
@@ -254,6 +267,44 @@ def _service(
             },
         },
     }
+    if rolling:
+        # OPT-IN, because the other caller (render_memory_scope.py) renders a one-shot
+        # maintenance job that serves no HTTP and must not be health-gated or rolled.
+        #
+        # Until this existed the org core had NO healthcheck and NO update_config, so swarm
+        # ran its defaults: stop-first, failure_action=pause, no rollback. A task counted as
+        # "running" the moment its process started — swarm never knew whether the app came up —
+        # and deploy.sh's own comments claimed an "old task kept by swarm" that nothing
+        # configured. A bad image took the service down and left it down.
+        port = env.get("HL_HTTP_PORT", "8080")
+        svc["healthcheck"] = {
+            # /readyz, not /healthz: readiness dials the operational Postgres, while /healthz
+            # is dependency-free liveness that stays green with every authenticated route
+            # blocked. curl ships in the image (Dockerfile installs it for lark-cli).
+            "test": ["CMD-SHELL", f"curl -fsS --max-time 5 http://localhost:{port}/readyz || exit 1"],
+            "interval": "10s",
+            "timeout": "5s",
+            "retries": 6,
+            # Generous: a cold core loads the fastembed model before it can answer /readyz.
+            # Too short here and swarm would kill a task that was merely still booting.
+            "start_period": "120s",
+        }
+        svc["deploy"]["update_config"] = {
+            "order": UPDATE_ORDER,
+            "failure_action": "rollback",
+            "delay": "5s",
+            # Longer than start_period, or the monitor window closes while the new task is
+            # still legitimately booting and every deploy "succeeds" without being checked.
+            "monitor": "180s",
+            "max_failure_ratio": 0,
+        }
+        svc["deploy"]["rollback_config"] = {
+            # pause, not rollback: rolling back a rollback is a loop.
+            "order": UPDATE_ORDER,
+            "failure_action": "pause",
+            "delay": "5s",
+            "monitor": "180s",
+        }
     if labels:
         svc["deploy"]["labels"] = labels
     return svc
@@ -261,7 +312,7 @@ def _service(
 
 def main() -> None:
     global ORG, IMAGE_TAG, PLACEMENT_HOSTNAME, PLACEMENT_LABELS, CORE_NODE_ROLE
-    global CORE_LIMIT_MB, CORE_RESERVE_MB
+    global CORE_LIMIT_MB, CORE_RESERVE_MB, UPDATE_ORDER
     ORG, IMAGE_TAG = sys.argv[1], sys.argv[2]
     org_deploy = _load_toml(ROOT / "orgs" / ORG / "config.toml").get("deploy", {})
     PLACEMENT_HOSTNAME = org_deploy.get("node_hostname")
@@ -271,6 +322,10 @@ def main() -> None:
     # Fleet policy, overridable per org. `.get` with the fleet value as default so an org that sets
     # node_role = "" really disables the constraint (distinct from the key being absent).
     CORE_NODE_ROLE = org_deploy.get("node_role", fleet.get("core_node_role", "worker"))
+    UPDATE_ORDER = org_deploy.get("update_order", fleet.get("update_order", "start-first"))
+    if UPDATE_ORDER not in ("start-first", "stop-first"):
+        sys.exit(f"{ORG}: [deploy].update_order must be start-first or stop-first, "
+                 f"got {UPDATE_ORDER!r}")
     domain = fleet.get("domain", "<DOMAIN>")
 
     env = _merge_env(ORG, domain)
@@ -293,7 +348,7 @@ def main() -> None:
         # anymore (removed after 071b1e8), so no watcher/notion services.
         "services": {
             "core": _service(["hl", "run"], env, mounts, CORE_LIMIT_MB,
-                             reserve_mb=CORE_RESERVE_MB, labels=core_labels),
+                             reserve_mb=CORE_RESERVE_MB, labels=core_labels, rolling=True),
         },
         "networks": {
             "backend": {"driver": "overlay"},

@@ -3,8 +3,17 @@
 Fleet policy: main pushes only BUILD the image; applying it is this deliberate action.
 `upgrade all` walks every org whose config.toml has image_channel = "main" (the default),
 sequentially, each gated by deploy.sh's own /readyz smoke; it stops at the first failure
-(the swarm keeps that org's old task — nothing is left half-rolled except the one org,
-which gets a Retry card).
+(nothing is left half-rolled except the one org, which gets a Retry card).
+
+"the swarm keeps that org's old task" is now true, and used not to be: the core is rendered
+with update_config.order=start-first and failure_action=rollback plus a /readyz healthcheck
+(bin/render.py), so the old task serves until the new one is healthy and swarm reverts on its
+own if it never gets there. Before that the rendered stack carried no update_config and no
+healthcheck at all, so swarm ran its defaults — stop-first, failure_action=pause — and a bad
+image took the org down and left it down.
+
+Each org's deploy also migrates its database first (deploy.sh runs `hl db-upgrade` before the
+roll), so a failure can be the schema rather than the image; the card links the deploy log.
 """
 from __future__ import annotations
 
@@ -81,8 +90,9 @@ class UpgradeFlow:
         ))
         await self.channel.send_card(chat_id, cards.confirm_action(
             title=f"Upgrade {len(plan)} org(s) → {image.split(':')[-1]}",
-            body_md="\n".join(lines) + "\n\nSequential rolling deploys; each gated by its "
-                    "/readyz smoke; stops on first failure (swarm keeps the old task).",
+            body_md="\n".join(lines) + "\n\nEach org migrates, then rolls start-first; "
+                    "gated by its /readyz smoke; stops on first failure "
+                    "(swarm rolls back to the old task).",
             token=token,
         ))
 

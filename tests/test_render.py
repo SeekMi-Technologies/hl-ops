@@ -201,3 +201,114 @@ def test_every_live_org_still_renders_its_current_envelope():
         resources = json.loads(out)["services"]["core"]["deploy"]["resources"]
         assert resources["limits"]["memory"] == "768M", org_dir.name
         assert resources["reservations"]["memory"] == "640M", org_dir.name
+
+
+# ── rolling contract: healthcheck + update_config + rollback_config ────────────────────
+#
+# None of this existed before the one-track cutover. The org core carried no healthcheck and
+# no update_config, so swarm ran its defaults — stop-first, failure_action=pause, no rollback
+# — and a task counted as "running" the moment its process started, whether or not the app
+# ever came up. deploy.sh and upgrade_flow both told operators the swarm "keeps the old task",
+# which nothing configured.
+
+
+def _core(org: str = "acme") -> dict:
+    out = subprocess.run(
+        [sys.executable, "bin/render.py", org, "test:tag"],
+        cwd=ROOT, capture_output=True, check=True,
+    ).stdout
+    return json.loads(out)["services"]["core"]
+
+
+def test_core_is_health_gated_on_readyz():
+    """/readyz, not /healthz: readiness dials the operational Postgres, while /healthz is
+    dependency-free liveness that stays green with every authenticated route blocked. Without
+    a healthcheck swarm cannot tell a booted app from a crash-looping one."""
+    health = _core()["healthcheck"]
+    assert "/readyz" in health["test"][-1]
+    assert "/healthz" not in health["test"][-1]
+    # A cold core loads the fastembed model before it can answer. Too short a start_period and
+    # swarm kills a task that was only still booting.
+    assert health["start_period"] == "120s"
+
+
+def test_core_rolls_start_first_and_rolls_back():
+    deploy = _core()["deploy"]
+    assert deploy["update_config"]["order"] == "start-first"
+    assert deploy["update_config"]["failure_action"] == "rollback"
+    # The monitor window must outlast the healthcheck's start_period, or it closes while the
+    # new task is still legitimately booting and every deploy "succeeds" unchecked.
+    assert deploy["update_config"]["monitor"] == "180s"
+    # Rolling back a rollback is a loop.
+    assert deploy["rollback_config"]["failure_action"] == "pause"
+
+
+def _probe_org(name: str, deploy_lines: str):
+    """A real org config with extra [deploy] keys — copied from a live one, because render.py
+    needs the whole config, not a bare [deploy] table. Same shape as the envelope test above."""
+    import shutil
+
+    org_dir = ROOT / "orgs" / name
+    shutil.copytree(ROOT / "orgs" / "iris", org_dir, dirs_exist_ok=True)
+    cfg = org_dir / "config.toml"
+    # iris already has a [deploy] section; append INTO it, or tomllib refuses the duplicate.
+    cfg.write_text(cfg.read_text().replace("[deploy]", "[deploy]\n" + deploy_lines, 1))
+    return org_dir
+
+
+def test_an_org_can_trade_start_first_back_for_stop_first():
+    """The escape hatch, and why it exists.
+
+    start-first keeps both tasks alive across a roll, so the node must satisfy
+    core_reserve_mb TWICE for one org. At the 640 default that is 1280 MiB; `sandbox` reserves
+    1024, so a start-first roll of sandbox needs 2048 MiB free on one node. The scheduler packs
+    on reservations and never looks at real usage (#24), so on a box already carrying the
+    embedder's 700 MiB reservation that does not fit.
+
+    The failure is benign and loud rather than an outage — the new task stays unschedulable,
+    the OLD one keeps serving, and the deploy fails on its smoke — but an org on a tight node
+    should set [deploy].update_order = "stop-first" and take the gap instead."""
+    import shutil
+
+    org_dir = _probe_org("stopfirstprobe", 'update_order = "stop-first"')
+    try:
+        deploy = _core("stopfirstprobe")["deploy"]
+        assert deploy["update_config"]["order"] == "stop-first"
+        assert deploy["rollback_config"]["order"] == "stop-first"
+        # Still health-gated and still rolls back — only the ordering is traded away.
+        assert deploy["update_config"]["failure_action"] == "rollback"
+    finally:
+        shutil.rmtree(org_dir, ignore_errors=True)
+
+
+def test_a_bad_update_order_fails_at_render_not_at_deploy():
+    import shutil
+
+    org_dir = _probe_org("badorderprobe", 'update_order = "sideways"')
+    try:
+        done = subprocess.run(
+            [sys.executable, "bin/render.py", "badorderprobe", "test:tag"],
+            cwd=ROOT, capture_output=True, text=True,
+        )
+        assert done.returncode != 0
+        assert "update_order" in done.stderr
+    finally:
+        shutil.rmtree(org_dir, ignore_errors=True)
+
+
+def test_the_one_shot_maintenance_job_is_not_health_gated():
+    """render_memory_scope renders a one-shot that serves no HTTP and must not be rolled or
+    probed — which is why the rolling contract is opt-in rather than baked into _service.
+
+    Rendered through the real script, the way tests/test_render_memory_scope.py does."""
+    import os
+
+    env = {**os.environ, "HL_PRESENT_SECRETS": "acme_pg_password,deepseek_api_key"}
+    out = subprocess.run(
+        [sys.executable, "bin/render_memory_scope.py", "acme", "test:sha", "audit"],
+        cwd=ROOT, capture_output=True, check=True, env=env,
+    ).stdout
+    svc = next(iter(json.loads(out)["services"].values()))
+    assert "healthcheck" not in svc
+    assert "update_config" not in svc["deploy"]
+    assert "rollback_config" not in svc["deploy"]
