@@ -100,7 +100,8 @@ class UpgradeFlow:
         # them in series. Never fatal: an org that cannot be inspected is reported as
         # unknown rather than blocking the whole card.
         schema = dict(zip(plan, await asyncio.gather(
-            *(provisioner.inspect_org(self.cfg, org, image) for org in plan))))
+            *(provisioner.inspect_org(self.cfg, org, image) for org in plan)),
+            strict=True))
         downtime_orgs = [o for o in plan if schema[o].get("downtime") == "1"]
         # BLOCKED, not merely annotated: a store ahead of the baseline migrates green onto
         # a shape nobody designed, and a pre-cutover image rewrites schema on its next

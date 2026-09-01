@@ -12,10 +12,18 @@
 # Formatting only: every answer comes from bin/db-inspect.sh, which is also what the fleet
 # bot calls, so the table and the bot's upgrade card can never disagree about an org.
 #
-#   db-survey.sh [org|all]
+# PASS THE IMAGE YOU ARE ABOUT TO DEPLOY. `db-check` and `db-plan` live in the image, so
+# an org still on an older tag cannot answer for itself — and the whole point of the
+# survey is to run it BEFORE anything is deployed. With a candidate image the questions
+# are asked by that image against each org's live database, in read-only one-shots that
+# never touch the running service, so the fleet is surveyable on day one instead of after
+# everyone has already taken the upgrade the survey exists to gate.
+#
+#   db-survey.sh [org|all] [candidate_image]
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET="${1:-all}"
+PROBE_IMAGE="${2:-}"
 
 if [[ "$TARGET" == "all" ]]; then
   mapfile -t ORGS < <(ls -1 "$HERE/orgs" | sort)
@@ -33,7 +41,8 @@ for org in "${ORGS[@]}"; do
       image) image="$value" ;; era) era="$value" ;; applied) applied="$value" ;;
       pending) pending="$value" ;; downtime) downtime="$value" ;; ahead) ahead="$value" ;;
     esac
-  done < <("$HERE/bin/db-inspect.sh" "$org" 2>/dev/null || echo "era=unreadable")
+  done < <("$HERE/bin/db-inspect.sh" "$org" "" "$PROBE_IMAGE" 2>/dev/null \
+           || echo "era=unreadable")
 
   case "$era" in
     unprovisioned)
@@ -44,13 +53,17 @@ for org in "${ORGS[@]}"; do
       attention+=("$org: could not be inspected — config or database unreachable")
       continue ;;
     boot-ddl)
-      printf '%-12s %-24s %-14s %-8s %s\n' "$org" "${image##*:}" "?" "?" "⚠️ BOOT-DDL IMAGE"
+      printf '%-12s %-24s %-14s %-8s %s\n' "$org" "${image##*:}" "${applied:-none}" \
+        "${pending:-?}" "⚠️ BOOT-DDL IMAGE${ahead:+ · 🛑 AHEAD OF BASELINE}"
       attention+=("$org: pre-cutover image ${image##*:} — its boot still writes schema, so one restart after a rename resurrects the renamed table. Upgrade it first.")
+      if [[ -n "$ahead" ]]; then
+        attention+=("$org: ahead of baseline — carries $ahead. Stamp it or converge it; do not deploy over it.")
+      fi
       continue ;;
   esac
 
   notes=""
-  [[ "${downtime:-0}" == "1" ]] && notes="⚠️ DOWNTIME"
+  if [[ "${downtime:-0}" == "1" ]]; then notes="⚠️ DOWNTIME"; fi
   if [[ -n "$ahead" ]]; then
     notes="${notes:+$notes · }🛑 AHEAD OF BASELINE"
     attention+=("$org: ahead of baseline — carries $ahead. Stamp it or converge it; do not deploy over it.")

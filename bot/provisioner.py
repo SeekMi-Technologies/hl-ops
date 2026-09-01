@@ -224,11 +224,17 @@ async def rehearse(cfg: Config, org: str, image: str,
     )
 
 
-async def survey(cfg: Config, target: str) -> str:
-    """The fleet's schema state as a table. Read-only, so no stages worth reporting."""
+async def survey(cfg: Config, target: str, probe_image: str = "") -> str:
+    """The fleet's schema state as a table. Read-only, so no stages worth reporting.
+
+    `probe_image` is the image the questions are asked BY — without it, orgs on tags that
+    predate `db-check` cannot answer, which is every org until the release this exists to
+    gate has already shipped."""
+    argv = ["bash", str(cfg.repo_dir / "bin" / "db-survey.sh"), target]
+    if probe_image:
+        argv.append(probe_image)
     return await _run_script(
-        cfg, ["bash", str(cfg.repo_dir / "bin" / "db-survey.sh"), target],
-        lambda _stage: None, start_stage="survey", markers=[],
+        cfg, argv, lambda _stage: None, start_stage="survey", markers=[],
     )
 
 
@@ -247,9 +253,10 @@ async def inspect_org(cfg: Config, org: str, image: str = "") -> dict[str, str]:
         return {"image": image or "hidden-layer:main-dryrun", "era": "current",
                 "applied": "adb1eb78fb58", "pending": "8", "downtime": "1",
                 "head": "c8c039912f27", "ahead": ""}
-    argv = ["bash", str(cfg.repo_dir / "bin" / "db-inspect.sh"), org]
-    if image:
-        argv.append(image)
+    # ("", image): let db-inspect resolve what the org is RUNNING (that is what decides
+    # `era`) and ask the CANDIDATE image the questions about what deploying it would do.
+    # Passing the candidate as the running image would report every org as up-to-date.
+    argv = ["bash", str(cfg.repo_dir / "bin" / "db-inspect.sh"), org, "", image]
     try:
         out = await _run_script(cfg, argv, lambda _stage: None,
                                 start_stage="inspect", markers=[])

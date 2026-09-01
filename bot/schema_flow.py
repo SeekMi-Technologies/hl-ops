@@ -78,9 +78,20 @@ class SchemaFlow:
         if target != "all" and not self._known(target):
             await self.channel.send(chat_id, f"❌ unknown org `{target}`")
             return
-        await self.channel.send(chat_id, f"reading schema state for {target}…")
+        # Survey WITH the newest main image, not with whatever each org happens to run:
+        # `db-check` and `db-plan` live in the image, so an org on an older tag cannot
+        # answer for itself — and the survey's whole job is to be run before that tag is
+        # rolled anywhere. Read-only one-shots; nothing is deployed.
         try:
-            table = await provisioner.survey(self.cfg, target)
+            probe = await images.latest_main_tag(self.cfg)
+        except images.ImageError as exc:
+            log.warning("no candidate image to survey with (%s)", exc)
+            probe = ""
+        await self.channel.send(
+            chat_id, f"reading schema state for {target}"
+                     + (f" as of `{probe.split(':')[-1]}`…" if probe else "…"))
+        try:
+            table = await provisioner.survey(self.cfg, target, probe)
         except provisioner.ProvisionError as exc:
             await self.channel.send(chat_id, f"❌ survey failed:\n```\n{exc.log_tail[-800:]}\n```")
             return

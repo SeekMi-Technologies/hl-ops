@@ -344,3 +344,87 @@ def test_a_broken_rehearsal_must_not_masquerade_as_a_finding(rehearse_rig, monke
     assert "did not finish" in text
     assert "says NOTHING about the org" in text
     assert "DIFFERS" not in text
+
+
+# --------------------------------------------------- asking with a candidate image
+
+
+def test_the_card_asks_the_candidate_image_not_the_running_one(monkeypatch, tmp_path):
+    """`db-check` and `db-plan` live in the IMAGE. An org still on an older tag cannot
+    answer for itself — and the survey and the upgrade card both exist to be consulted
+    BEFORE that tag is rolled anywhere. So the new image is passed as the probe (arg 3)
+    while the running image is left for db-inspect to resolve (arg 2, blank): passing the
+    candidate as the running image would report every org as already up to date.
+
+    Without this the check would be unusable until every org had taken the very upgrade
+    it is supposed to gate."""
+    seen = {}
+
+    async def _run(_cfg, argv, _on_stage, **_kw):
+        seen["argv"] = argv
+        return "era=current\npending=8\ndowntime=1\nahead="
+
+    monkeypatch.setattr(provisioner, "_run_script", _run)
+    cfg = SimpleNamespace(repo_dir=tmp_path, dry_run=False)
+    fields = asyncio.run(provisioner.inspect_org(cfg, "alpha", "ghcr.io/x/hl:main-new"))
+    assert seen["argv"][-3:] == ["alpha", "", "ghcr.io/x/hl:main-new"]
+    assert fields["downtime"] == "1"
+
+
+def test_the_survey_passes_the_candidate_image_through(monkeypatch, tmp_path):
+    seen = {}
+
+    async def _run(_cfg, argv, _on_stage, **_kw):
+        seen["argv"] = argv
+        return "ORG IMAGE"
+
+    monkeypatch.setattr(provisioner, "_run_script", _run)
+    cfg = SimpleNamespace(repo_dir=tmp_path, dry_run=False)
+    asyncio.run(provisioner.survey(cfg, "all", "ghcr.io/x/hl:main-new"))
+    assert seen["argv"][-2:] == ["all", "ghcr.io/x/hl:main-new"]
+    asyncio.run(provisioner.survey(cfg, "all"))
+    assert seen["argv"][-1] == "all", "no probe image must mean no trailing empty arg"
+
+
+def test_schema_surveys_with_the_newest_image_by_default(monkeypatch, tmp_path):
+    """An operator running `schema all` should not have to know that the answers come
+    from an image, let alone name one."""
+    seen = {}
+
+    async def _survey(_cfg, target, probe=""):
+        seen["target"], seen["probe"] = target, probe
+        return "ORG IMAGE"
+
+    async def _latest(_cfg):
+        return "ghcr.io/x/hidden-layer:main-new"
+
+    monkeypatch.setattr(gitops, "refresh", lambda _cfg: asyncio.sleep(0))
+    monkeypatch.setattr(gitops, "list_orgs", lambda _d: ["alpha"])
+    monkeypatch.setattr(images, "latest_main_tag", _latest)
+    monkeypatch.setattr(provisioner, "survey", _survey)
+    channel = FakeChannel()
+    flow = schema_flow.SchemaFlow(SimpleNamespace(repo_dir=tmp_path, dry_run=False),
+                                  channel, RunState(), FakeMetrics())
+    asyncio.run(flow.survey(chat_id="c", target="all"))
+    assert seen == {"target": "all", "probe": "ghcr.io/x/hidden-layer:main-new"}
+
+
+def test_a_survey_still_runs_when_there_is_no_candidate_image(monkeypatch, tmp_path):
+    """GHCR being unreachable degrades the answers; it must not remove the command."""
+    seen = {}
+
+    async def _survey(_cfg, target, probe=""):
+        seen["probe"] = probe
+        return "ORG IMAGE"
+
+    async def _latest(_cfg):
+        raise images.ImageError("ghcr unreachable")
+
+    monkeypatch.setattr(gitops, "refresh", lambda _cfg: asyncio.sleep(0))
+    monkeypatch.setattr(gitops, "list_orgs", lambda _d: ["alpha"])
+    monkeypatch.setattr(images, "latest_main_tag", _latest)
+    monkeypatch.setattr(provisioner, "survey", _survey)
+    flow = schema_flow.SchemaFlow(SimpleNamespace(repo_dir=tmp_path, dry_run=False),
+                                  FakeChannel(), RunState(), FakeMetrics())
+    asyncio.run(flow.survey(chat_id="c", target="all"))
+    assert seen["probe"] == ""

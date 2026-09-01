@@ -36,7 +36,9 @@ bin/embedder.sh         shared embedder sidecar ensure/update (idempotent)
 bin/deploy.sh           routine rolling (re)deploy of one org + /readyz smoke
 bin/provision.sh        onboard one org (DB + role + secrets + schema + deploy + admin)
 bin/_pgenv.sh           sourced: HL_PG_* out of the rendered spec + the pg client image
-bin/db-inspect.sh       one org's schema state as KEY=VALUE (what the bot's cards read)
+bin/db-inspect.sh       one org's schema state as KEY=VALUE (what the bot's cards read);
+                        takes a CANDIDATE image, so an org on an older tag can still be
+                        asked what deploying the new one would do to it
 bin/db-survey.sh        the same for the whole fleet, as a table
 bin/db-backup.sh        pg_dump one org (deploy.sh runs it before any migration)
 bin/db-restore.sh       reload one org from a dump — destructive, operator-only
@@ -144,8 +146,9 @@ dump a restore point: under a rolling update the old task keeps writing while th
 migration runs, so restoring that dump would silently discard exactly the writes made
 during the window someone is worried about.
 
-Before rolling such a release across the fleet: `bin/db-survey.sh all` (or the bot's
-`schema all`) to see who is where, then `bin/db-rehearse.sh <org>` — it migrates a copy
+Before rolling such a release across the fleet: `bin/db-survey.sh all <candidate-image>`
+(or the bot's `schema all`, which picks the newest main image for you) to see who is
+where, then `bin/db-rehearse.sh <org>` — it migrates a copy
 and diffs the result against a clean database. That diff is the only thing that catches a
 migration which SUCCEEDS onto a wrong shape, which is how a store built by the retired
 boot-DDL path reaches the right head carrying tables a later revision had removed.
