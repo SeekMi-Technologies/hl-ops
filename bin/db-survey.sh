@@ -32,6 +32,15 @@ else
   ORGS=("$TARGET")
 fi
 
+# A digest-pinned service (mark12 today) has no tag to show, and `${ref##*:}` on it
+# prints 64 characters of hex that shove every other column off the line.
+short_ref() {
+  case "$1" in
+    *@sha256:*) printf '@%.12s' "${1##*@sha256:}" ;;
+    *)          printf '%s' "${1##*:}" ;;
+  esac
+}
+
 printf '%-12s %-24s %-14s %-8s %s\n' ORG IMAGE APPLIED PENDING NOTES
 attention=()
 for org in "${ORGS[@]}"; do
@@ -50,13 +59,13 @@ for org in "${ORGS[@]}"; do
       printf '%-12s %-24s %-14s %-8s %s\n' "$org" "-" "-" "-" "not provisioned"
       continue ;;
     unreadable)
-      printf '%-12s %-24s %-14s %-8s %s\n' "$org" "${image##*:}" "?" "?" "could not read"
+      printf '%-12s %-24s %-14s %-8s %s\n' "$org" "$(short_ref "$image")" "?" "?" "could not read"
       # Say WHY. "config or database unreachable" sent an operator looking at Postgres
       # for what was a missing `docker login`.
       attention+=("$org: could not be inspected — ${error:-no reason reported}")
       continue ;;
     boot-ddl)
-      printf '%-12s %-24s %-14s %-8s %s\n' "$org" "${image##*:}" "${applied:-none}" \
+      printf '%-12s %-24s %-14s %-8s %s\n' "$org" "$(short_ref "$image")" "${applied:-none}" \
         "${pending:-?}" "⚠️ BOOT-DDL IMAGE${ahead:+ · 🛑 AHEAD OF BASELINE}"
       attention+=("$org: pre-cutover image ${image##*:} — its boot still writes schema, so one restart after a rename resurrects the renamed table. Upgrade it first.")
       if [[ -n "$ahead" ]]; then
@@ -75,7 +84,7 @@ for org in "${ORGS[@]}"; do
     attention+=("$org: ahead of baseline — carries $ahead. Stamp it or converge it; do not deploy over it.")
   fi
   printf '%-12s %-24s %-14s %-8s %s\n' \
-    "$org" "${image##*:}" "${applied:-none}" "${pending:-?}" "$notes"
+    "$org" "$(short_ref "$image")" "${applied:-none}" "${pending:-?}" "$notes"
 done
 
 if ((${#attention[@]})); then
