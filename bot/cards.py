@@ -37,6 +37,25 @@ STAGES: list[tuple[str, str]] = [
     ("admin", "admin bootstrap"),
 ]
 
+# Rehearsal stages (db-rehearse.sh): a dry run against a copy, so they name the
+# comparison rather than a roll.
+REHEARSE_STAGES: list[tuple[str, str]] = [
+    ("backup", "dump the live store"),
+    ("clone", "restore into a copy"),
+    ("check", "baseline preflight"),
+    ("migrate", "migrate the copy"),
+    ("compare", "diff against a clean database"),
+]
+
+# Restore stages (db-restore.sh). It ends with the org back up, so the last stage shares
+# the "deploy" name every other flow ends on.
+RESTORE_STAGES: list[tuple[str, str]] = [
+    ("quiesce", "scale to zero"),
+    ("db", "drop + recreate"),
+    ("restore", "load the dump"),
+    ("deploy", "scale back up"),
+]
+
 # Offboarding stages, matched against deprovision.sh output (provisioner.py). The git
 # removal runs in the delete flow itself, after the script succeeds.
 DELETE_STAGES: list[tuple[str, str]] = [
@@ -67,7 +86,12 @@ def confirm_action(*, title: str, body_md: str, token: str) -> dict[str, Any]:
 
 def progress(*, title: str, done: list[str], current: str | None, note: str = "",
              stages: list[tuple[str, str]] = STAGES) -> dict[str, Any]:
-    """In-place progress card: ✅ finished stages, ⏳ the current one, ▫️ the rest."""
+    """In-place progress card: ✅ finished stages, ⏳ the current one, ▫️ the rest.
+
+    A stage the table does not name still shows, appended as the current line. deploy.sh
+    grew stages (plan, backup, migrate, quiesce) that only some paths reach, and listing
+    every one of them in every table would show an onboarding a permanent "▫️ quiesce"
+    for something it correctly never does."""
     lines = []
     for key, label in stages:
         if key in done:
@@ -76,6 +100,12 @@ def progress(*, title: str, done: list[str], current: str | None, note: str = ""
             lines.append(f"⏳ {label} …")
         else:
             lines.append(f"▫️ {label}")
+    known = {key for key, _ in stages}
+    for key in done:
+        if key not in known:
+            lines.append(f"✅ {key}")
+    if current and current not in known:
+        lines.append(f"⏳ {current} …")
     body = "\n".join(lines)
     if note:
         body += f"\n\n{note}"
@@ -89,14 +119,25 @@ def progress(*, title: str, done: list[str], current: str | None, note: str = ""
     )
 
 
-def upgrade_progress(*, image: str, states: list[tuple[str, str]], note: str = "",
+def upgrade_progress(*, image: str, states: list[tuple[str, ...]], note: str = "",
                      done: bool = False) -> dict[str, Any]:
     """One in-place card for `upgrade` (replaces the per-org message spam).
-    `states` is [(org, mark)] with mark an emoji: ✅ done · ❌ failed · ⏳ rolling ·
-    ⏸️ not reached · ▫️ pending."""
+
+    `states` is [(org, mark)] or [(org, mark, stage)] with mark an emoji: ✅ done ·
+    ❌ failed · ⏳ rolling · ⏸️ not reached · ▫️ pending.
+
+    The optional stage is what the org is doing RIGHT NOW (backup, migrate, deploy…),
+    and it exists because a schema-breaking release parks an org between `quiesce` and
+    `deploy` for minutes with the service intentionally at zero replicas. A bare ⏳ for
+    that whole window looks indistinguishable from a wedged deploy."""
     tag = image.split(":")[-1]
-    body = "\n".join(f"{mark} `{org}`" for org, mark in states) or "nothing to upgrade"
-    failed = any(mark == "❌" for _, mark in states)
+    rows = []
+    for state in states:
+        org, mark = state[0], state[1]
+        stage = state[2] if len(state) > 2 else ""
+        rows.append(f"{mark} `{org}`" + (f" — {stage}" if stage else ""))
+    body = "\n".join(rows) or "nothing to upgrade"
+    failed = any(state[1] == "❌" for state in states)
     template = "red" if failed else ("green" if done else "blue")
     card = new_card().header(title=f"Upgrade → {tag}"[:120], template=template).markdown(body)
     if note:
@@ -128,15 +169,28 @@ def success(*, org: str, domain: str, admin_email: str, image: str,
     return card.build().data
 
 
-def failure(*, title: str, stage: str, log_tail: str, token: str | None) -> dict[str, Any]:
+def failure(*, title: str, stage: str, log_tail: str, token: str | None,
+            restore_hint: str = "") -> dict[str, Any]:
+    # "nothing to roll back" is true right up until a migration commits. Past that point
+    # the schema HAS moved, the previous image may not be able to read it, and the honest
+    # thing to show is where the pre-migration dump is — at the moment it is needed,
+    # rather than making someone go looking for the path under a failed deploy.
+    body = (
+        f"Failed at **{stage}**.\n\n```\n{log_tail[-1500:]}\n```\n"
+        "provision/deploy are idempotent — the swarm keeps the old task on a failed "
+        "rolling update; nothing to roll back."
+    )
+    if restore_hint:
+        body = (
+            f"Failed at **{stage}**.\n\n```\n{log_tail[-1500:]}\n```\n"
+            f"⚠️ **The migration already committed.** Auto-rollback is off for this "
+            f"release — the previous image cannot read the new schema. Roll forward, or "
+            f"restore the pre-migration dump:\n`{restore_hint}`"
+        )
     card = (
         new_card()
         .header(title=f"❌ {title}"[:120], template="red")
-        .markdown(
-            f"Failed at **{stage}**.\n\n```\n{log_tail[-1500:]}\n```\n"
-            "provision/deploy are idempotent — the swarm keeps the old task on a failed "
-            "rolling update; nothing to roll back."
-        )
+        .markdown(body)
     )
     if token:
         card = card.buttons([
@@ -157,6 +211,87 @@ def delete_warning(*, org: str, footprint_md: str) -> dict[str, Any]:
             f"Type `delete {org} confirm` within 5 minutes to proceed. "
             "Anything else (or silence) cancels."
         )
+        .build()
+        .data
+    )
+
+
+def restore_warning(*, org: str, dump: str, taken_at: str, size: str) -> dict[str, Any]:
+    """Armed-restore warning. NO buttons, for the same reason delete_warning has none.
+
+    A restore is not an undo. It is a jump back to a moment in time, and everything the
+    org did after that moment stops existing — so the operator types the slug rather than
+    taps, and the card says plainly what the cost is instead of implying a safe rollback."""
+    return (
+        new_card()
+        .header(title=f"⚠️ Restore {org} — destructive"[:120], template="red")
+        .markdown(
+            f"**Dump:** `{dump}`\n"
+            f"**Taken:** {taken_at} · {size}\n\n"
+            f"This REPLACES the live database:\n"
+            f"- every write to `{org}` since {taken_at} is **discarded**\n"
+            f"- `{org}` is **down** for the length of the restore\n"
+            f"- the schema goes back to the revision the dump holds\n\n"
+            f"Type `restore {org} {dump.split('/')[-1]} confirm` within 5 minutes. "
+            "Anything else (or silence) cancels."
+        )
+        .build()
+        .data
+    )
+
+
+def db_survey(*, target: str, table: str) -> dict[str, Any]:
+    """The fleet's schema state. Read-only, so no confirmation and no buttons."""
+    flagged = "AHEAD OF BASELINE" in table or "BOOT-DDL" in table
+    return (
+        new_card()
+        .header(title=f"Schema — {target}"[:120],
+                template="orange" if flagged else "blue")
+        .markdown(f"```\n{table[-2500:]}\n```")
+        .build()
+        .data
+    )
+
+
+def rehearsal(*, org: str, image: str, verdict: str, body: str) -> dict[str, Any]:
+    """The result of migrating a COPY of an org's database.
+
+    Three outcomes, not two, because "the rehearsal did not finish" and "the rehearsal
+    finished and the answer is bad" call for completely different next moves and must not
+    wear the same card. `clean` = the copy landed on the same shape as a clean database.
+    `differs` = it reached the right head carrying something else, which is the #557
+    failure exactly — right head, no missing column, silently wrong store. `failed` = the
+    rehearsal itself broke, and nothing has been learned about the org."""
+    header, template, tail = {
+        "clean": (f"✅ Rehearsal clean — {org}", "green", ""),
+        "differs": (f"🛑 Rehearsal DIFFERS — {org}", "red",
+                    "\n\nThis org would NOT land on the shape a clean database lands on. "
+                    "Deploying it converges nothing — decide what to do with the store "
+                    "first."),
+        "failed": (f"⚠️ Rehearsal did not finish — {org}", "orange",
+                   "\n\nThe rehearsal broke before it could compare anything, so this "
+                   "says NOTHING about the org's schema. Fix the rehearsal and re-run it "
+                   "— do not read a silence as a pass."),
+    }[verdict]
+    return (
+        new_card()
+        .header(title=header[:120], template=template)
+        .markdown(f"**Image:** `{image.split(':')[-1]}`\n\n```\n{body[-2200:]}\n```" + tail)
+        .build()
+        .data
+    )
+
+
+def backups(*, org: str, rows: list[tuple[str, str, str]]) -> dict[str, Any]:
+    """`backups [org]` — the ids `restore` takes. rows = [(id, age, size)]."""
+    if not rows:
+        body = f"No dumps for `{org}`. One is taken automatically by any deploy that migrates."
+    else:
+        body = "\n".join(f"`{name}` · {age} · {size}" for name, age, size in rows)
+    return (
+        new_card()
+        .header(title=f"Backups — {org}"[:120], template="blue")
+        .markdown(body)
         .build()
         .data
     )

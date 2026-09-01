@@ -14,7 +14,8 @@ from typing import Any
 
 # A confirm card older than this can't be tapped into action anymore.
 PENDING_TTL_S = 15 * 60
-# An armed `delete <org>` must be confirmed (typed) within this window.
+# An armed `delete <org>` / `restore <org> <dump>` must be confirmed (typed) within this
+# window. Both are irreversible and neither is confirmable by tapping a card.
 DELETE_ARM_TTL_S = 5 * 60
 
 
@@ -38,21 +39,33 @@ class RunState:
         self.exec_lock = asyncio.Lock()
         # Slugs with an in-flight flow (confirm pending or executing) — blocks dupes.
         self.busy_orgs: set[str] = set()
-        # Armed `delete <org>` requests awaiting the typed confirm. Deliberately NOT
-        # in busy_orgs: an unconfirmed arm must never wedge the slug — it just expires.
-        self.armed_deletes: dict[str, PendingAction] = {}
+        # Armed destructive requests awaiting a TYPED confirm, keyed (kind, org).
+        # Deliberately NOT in busy_orgs: an unconfirmed arm must never wedge the slug —
+        # it just expires.
+        self.armed: dict[tuple[str, str], PendingAction] = {}
 
-    def arm_delete(self, org: str, action: PendingAction) -> None:
-        """Arm (or re-arm — overwrite is the refresh) a delete for the org."""
-        self.armed_deletes[org] = action
+    def arm(self, kind: str, org: str, action: PendingAction) -> None:
+        """Arm (or re-arm — overwrite is the refresh) a typed-confirm act for the org.
+
+        Two kinds share this: `delete` and `restore`. Both destroy something that cannot
+        be recovered by re-running anything, so both cost a typed slug rather than a tap,
+        and neither may be confirmed by a card another operator can brush."""
+        self.armed[(kind, org)] = action
         self._sweep()
 
-    def take_armed_delete(self, org: str) -> PendingAction | None:
-        """Consume the armed delete (single-use). None = never armed or expired."""
-        action = self.armed_deletes.pop(org, None)
+    def take_armed(self, kind: str, org: str) -> PendingAction | None:
+        """Consume the armed act (single-use). None = never armed or expired."""
+        action = self.armed.pop((kind, org), None)
         if action is None or time.monotonic() - action.created > DELETE_ARM_TTL_S:
             return None
         return action
+
+    # The delete flow's original spelling, kept so its call sites read as they did.
+    def arm_delete(self, org: str, action: PendingAction) -> None:
+        self.arm("delete", org, action)
+
+    def take_armed_delete(self, org: str) -> PendingAction | None:
+        return self.take_armed("delete", org)
 
     def add_pending(self, action: PendingAction) -> str:
         token = secrets.token_urlsafe(16)
@@ -69,9 +82,9 @@ class RunState:
 
     def _sweep(self) -> None:
         now = time.monotonic()
-        for org in [o for o, a in self.armed_deletes.items()
+        for key in [k for k, a in self.armed.items()
                     if now - a.created > DELETE_ARM_TTL_S]:
-            del self.armed_deletes[org]  # never held busy_orgs — nothing to free
+            del self.armed[key]  # never held busy_orgs — nothing to free
         for token in [t for t, a in self.pending.items() if a.expired]:
             expired = self.pending.pop(token)
             # Free every org the expired confirm was holding ("orgs" for upgrade-all,
