@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Sourced helper: where ONE org's database lives, and what can talk to it.
+#
+# Not a script — `source` it. Exists because five callers now need the same three
+# answers and deploy.sh's own comment warned what a second copy would cost:
+# render.py owns the HL_PG_* defaults (dbname hl_<org>, user <org>, host
+# shared-postgres-pgvector), and an org that overrides one would silently be
+# dumped, restored, or surveyed against the WRONG database by whichever copy of
+# the logic drifted first. So the connection details keep coming out of the
+# rendered spec, and every caller reads them from here.
+#
+#   hl_pg_env_from_spec <spec-json>   -> HL_PG_* KEY=VALUE lines (deploy.sh already
+#                                        rendered the spec; don't render it twice)
+#   hl_pg_env <org> [image_tag]       -> same, rendering first; resolves the org's
+#                                        CURRENTLY RUNNING image when none is given
+#   hl_pg_password <org>              -> the org role's password from sops
+#   hl_pg_client_image                -> an image whose pg_dump/pg_restore can talk
+#                                        to the shared server
+
+# .enc has no sops-recognized extension, so sops would default to JSON and choke on the
+# leading `#` comment. Pin the dotenv store for every decrypt (same as provision.sh).
+HL_SOPS_DEC="sops --decrypt --input-type dotenv --output-type dotenv"
+
+hl_pg_env_from_spec() {
+  # The box's python3 is 3.6 — too old for tomllib (which is why render.py runs inside
+  # the image), but plenty for json.
+  printf '%s' "$1" | python3 -c '
+import json, sys
+env = json.load(sys.stdin)["services"]["core"]["environment"]
+for key in ("HL_PG_HOST", "HL_PG_PORT", "HL_PG_DBNAME", "HL_PG_USER"):
+    print("%s=%s" % (key, env[key]))
+'
+}
+
+hl_pg_env() {
+  local org="${1:?hl_pg_env: <org>}" image="${2:-}"
+  if [[ -z "$image" ]]; then
+    # Same resolution the deploy workflow does for a config-only push: whatever this
+    # org runs right now. Reading the org's database does not deserve a fleet image
+    # bump, and a backup taken with a NEWER image would render a spec for a shape the
+    # org has not been migrated to yet.
+    image="$(docker service inspect --format '{{ (index .Spec.TaskTemplate.ContainerSpec.Image) }}' \
+             "${org}_core" 2>/dev/null | sed 's/@.*//')"
+    [[ -n "$image" ]] || { echo "no ${org}_core service — pass an image tag explicitly" >&2; return 1; }
+  fi
+  local here spec
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  # cd so the compose's relative `./bin/hl-entry.sh` config path resolves on the HOST,
+  # and mount hl-ops read-only at /ops for base.toml + orgs/<org>/config.toml.
+  spec="$(cd "$here" && docker run --rm -v "$here":/ops:ro -w /ops \
+          --entrypoint python3 "$image" bin/render.py "$org" "$image")" || return 1
+  hl_pg_env_from_spec "$spec"
+}
+
+hl_pg_password() {
+  local org="${1:?hl_pg_password: <org>}" here pw
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  pw="$($HL_SOPS_DEC "$here/orgs/$org/secrets.enc" | sed -n 's/^pg_password=//p')"
+  [[ -n "$pw" ]] || { echo "pg_password missing from orgs/$org/secrets.enc" >&2; return 1; }
+  printf '%s' "$pw"
+}
+
+hl_pg_client_image() {
+  # The SERVER'S OWN image, so pg_dump can never be older than the server it dumps
+  # (libpq refuses a newer server than the client for dumps, and the fleet's postgres
+  # gets bumped by a different hand than this repo). No hardcoded tag to drift.
+  local image
+  image="$(docker service inspect --format '{{ (index .Spec.TaskTemplate.ContainerSpec.Image) }}' \
+           shared-postgres-pgvector 2>/dev/null | sed 's/@.*//')"
+  if [[ -z "$image" ]]; then
+    # Not a swarm service on some boxes (it predates the stack files). Fall back to the
+    # image the fleet actually runs; override with HL_PG_CLIENT_IMAGE if that changes.
+    image="${HL_PG_CLIENT_IMAGE:-pgvector/pgvector:pg16}"
+  fi
+  printf '%s' "$image"
+}

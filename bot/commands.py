@@ -31,6 +31,11 @@ HELP = """\
 `redeploy <org>` — rolling redeploy at the org's current image (config pickup)
 `upgrade <org>|all` — roll org(s) onto the newest shared main image
 `delete <org>` — offboard an org (destructive; asks you to type `delete <org> confirm`)
+`schema [org|all]` — what would migrate, what needs downtime, what is drifted
+`rehearse <org> [image]` — migrate a COPY and diff it against a clean database
+`backup <org>` — dump the org's database now (deploys that migrate do this themselves)
+`backups [org]` — the dumps on disk, newest first (these are `restore`'s ids)
+`restore <org> <dump>` — reload from a dump (destructive; asks you to type `... confirm`)
 `ls` — fleet overview: orgs, versions, replicas, health
 `status <org>` — one org in detail: tasks, failures, health
 `stats` — node + host + per-stack resource usage
@@ -38,7 +43,12 @@ HELP = """\
 `history [org] [n]` — recent fleet operations + how long they took
 `help` — this message
 
-Read-only commands (`ls`, `status`, `stats`, `logs`, `history`, `help`) also work in a DM.
+Read-only commands (`ls`, `status`, `stats`, `logs`, `history`, `schema`, `backups`,
+`help`) also work in a DM.
+
+Before a release that changes the schema: `schema all` → fix anything flagged → then
+`rehearse <org>` and `upgrade <org>` one org at a time. `upgrade all` refuses on its own
+when the release needs downtime.
 
 New org's Feishu app? Not needed here — after deploy the org connects it themselves
 from their console ("Connect Feishu"). Docs: hl-ops README §B/§G.
@@ -85,10 +95,15 @@ async def _redeploy(bot: "FleetBot", chat_id: str, sender: str, args: list[str])
 
 
 async def _upgrade(bot: "FleetBot", chat_id: str, sender: str, args: list[str]) -> None:
-    if len(args) != 1:
-        await bot.send(chat_id, "usage: `upgrade <org>` or `upgrade all`")
+    # `upgrade all anyway` — the override for a release that needs downtime, spelled as a
+    # word the operator has to mean rather than a flag they can autocomplete past.
+    force = len(args) == 2 and args[1].lower() == "anyway"
+    if len(args) != 1 and not force:
+        await bot.send(chat_id, "usage: `upgrade <org>` or `upgrade all` "
+                                "(`upgrade all anyway` overrides a downtime refusal)")
         return
-    await bot.upgrade_flow.request(chat_id=chat_id, requester=sender, target=args[0])
+    await bot.upgrade_flow.request(chat_id=chat_id, requester=sender, target=args[0],
+                                   force=force)
 
 
 async def _delete(bot: "FleetBot", chat_id: str, sender: str, args: list[str]) -> None:
@@ -102,8 +117,53 @@ async def _delete(bot: "FleetBot", chat_id: str, sender: str, args: list[str]) -
                             "within 5 min")
 
 
+async def _rehearse(bot: "FleetBot", chat_id: str, sender: str, args: list[str]) -> None:
+    if not 1 <= len(args) <= 2:
+        await bot.send(chat_id, "usage: `rehearse <org> [image]`")
+        return
+    await bot.schema_flow.rehearse(chat_id=chat_id, requester=sender, org=args[0],
+                                   image=args[1] if len(args) > 1 else "")
+
+
+async def _backup(bot: "FleetBot", chat_id: str, sender: str, args: list[str]) -> None:
+    if len(args) != 1:
+        await bot.send(chat_id, "usage: `backup <org>`")
+        return
+    await bot.schema_flow.backup(chat_id=chat_id, requester=sender, org=args[0])
+
+
+async def _restore(bot: "FleetBot", chat_id: str, sender: str, args: list[str]) -> None:
+    # Typed confirmation, exactly like `delete` — a restore discards every write made
+    # since the dump, so it must not be reachable by tapping a card.
+    if len(args) == 2:
+        await bot.schema_flow.request_restore(chat_id=chat_id, requester=sender,
+                                              org=args[0], dump_id=args[1])
+        return
+    if len(args) == 3 and args[2].lower() == "confirm":
+        await bot.schema_flow.confirm_restore(chat_id=chat_id, org=args[0],
+                                              dump_id=args[1])
+        return
+    await bot.send(chat_id, "usage: `restore <org> <dump>` — then "
+                            "`restore <org> <dump> confirm` within 5 min "
+                            "(`backups <org>` lists the ids)")
+
+
 # ---------------------------------------------------------- read-only commands
 # No confirm cards, no exec_lock, no busy_orgs — safe concurrently, even mid-deploy.
+
+
+async def _schema(bot: "FleetBot", chat_id: str, _sender: str, args: list[str]) -> None:
+    if len(args) > 1:
+        await bot.send(chat_id, "usage: `schema [org|all]`")
+        return
+    await bot.schema_flow.survey(chat_id=chat_id, target=args[0] if args else "all")
+
+
+async def _backups(bot: "FleetBot", chat_id: str, _sender: str, args: list[str]) -> None:
+    if len(args) != 1:
+        await bot.send(chat_id, "usage: `backups <org>`")
+        return
+    await bot.schema_flow.list_backups(chat_id=chat_id, org=args[0])
 
 
 async def _ls(bot: "FleetBot", chat_id: str, _sender: str, _args: list[str]) -> None:
@@ -185,6 +245,12 @@ COMMANDS: dict[str, Command] = {
     "redeploy": Command("redeploy", _redeploy, "redeploy <org>"),
     "upgrade": Command("upgrade", _upgrade, "upgrade <org>|all"),
     "delete": Command("delete", _delete, "delete <org>  (then: delete <org> confirm)"),
+    "rehearse": Command("rehearse", _rehearse, "rehearse <org> [image]"),
+    "backup": Command("backup", _backup, "backup <org>"),
+    "restore": Command("restore", _restore,
+                       "restore <org> <dump>  (then: restore <org> <dump> confirm)"),
+    "schema": Command("schema", _schema, "schema [org|all]", dm_ok=True),
+    "backups": Command("backups", _backups, "backups <org>", dm_ok=True),
     "ls": Command("ls", _ls, "ls — fleet overview", dm_ok=True),
     "status": Command("status", _status, "status <org>", dm_ok=True),
     "stats": Command("stats", _stats, "stats — node/host resources", dm_ok=True),

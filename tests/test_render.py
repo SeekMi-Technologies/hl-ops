@@ -8,6 +8,7 @@ render.py is a script, not a package module — load it by path.
 """
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -241,10 +242,11 @@ def test_every_live_org_still_renders_its_current_envelope():
 # which nothing configured.
 
 
-def _core(org: str = "acme") -> dict:
+def _core(org: str = "acme", env: dict[str, str] | None = None) -> dict:
     out = subprocess.run(
         [sys.executable, "bin/render.py", org, "test:tag"],
         cwd=ROOT, capture_output=True, check=True,
+        env={**os.environ, **(env or {})},
     ).stdout
     return json.loads(out)["services"]["core"]
 
@@ -308,6 +310,32 @@ def test_an_org_can_trade_start_first_back_for_stop_first():
         assert deploy["update_config"]["failure_action"] == "rollback"
     finally:
         shutil.rmtree(org_dir, ignore_errors=True)
+
+
+def test_a_schema_breaking_release_turns_rollback_off_and_forces_stop_first():
+    """HL_DEPLOY_NO_ROLLBACK — deploy.sh sets it for a release whose migration the OLD
+    code cannot survive (a revision declaring requires_downtime; see `hl db-plan`).
+
+    Rolling back such a release is worse than not rolling back: swarm would put the
+    PREVIOUS image in front of a schema that has already migrated past it, leaving the org
+    in a combination that cannot run at all. Pausing leaves a stopped roll and an intact
+    new schema, which an operator can go forward from — or restore the dump deploy.sh took
+    before it migrated.
+
+    Per-DEPLOY, not per-org: nothing to set in fourteen config.toml files before the
+    rollout and nothing to remember to revert afterwards."""
+    deploy = _core("acme", env={"HL_DEPLOY_NO_ROLLBACK": "1"})["deploy"]
+    assert deploy["update_config"]["failure_action"] == "pause"
+    assert deploy["update_config"]["order"] == "stop-first"
+    assert deploy["rollback_config"]["order"] == "stop-first"
+
+
+def test_an_ordinary_release_still_rolls_back_start_first():
+    """The flag is opt-in per deploy: unset must leave today's behaviour untouched, or
+    every ordinary deploy silently loses its safety net."""
+    deploy = _core("acme")["deploy"]
+    assert deploy["update_config"]["failure_action"] == "rollback"
+    assert deploy["update_config"]["order"] == "start-first"
 
 
 def test_a_bad_update_order_fails_at_render_not_at_deploy():

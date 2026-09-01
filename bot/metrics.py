@@ -26,6 +26,7 @@ MAX_RECORDS = 200
 class OpRecord:
     ts_epoch: float                # wall-clock start (for "when")
     kind: str                      # deploy | retry | redeploy | upgrade | delete
+    #                              | backup | restore | rehearse (schema_flow)
     org: str
     ok: bool
     duration_s: float

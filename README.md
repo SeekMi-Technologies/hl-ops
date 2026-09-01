@@ -35,6 +35,14 @@ bin/secrets.sh          SOPS → docker secrets (shared | org)
 bin/embedder.sh         shared embedder sidecar ensure/update (idempotent)
 bin/deploy.sh           routine rolling (re)deploy of one org + /readyz smoke
 bin/provision.sh        onboard one org (DB + role + secrets + schema + deploy + admin)
+bin/_pgenv.sh           sourced: HL_PG_* out of the rendered spec + the pg client image
+bin/db-inspect.sh       one org's schema state as KEY=VALUE (what the bot's cards read);
+                        takes a CANDIDATE image, so an org on an older tag can still be
+                        asked what deploying the new one would do to it
+bin/db-survey.sh        the same for the whole fleet, as a table
+bin/db-backup.sh        pg_dump one org (deploy.sh runs it before any migration)
+bin/db-restore.sh       reload one org from a dump — destructive, operator-only
+bin/db-rehearse.sh      migrate a COPY and diff it against a clean database
 bot/                    fleet-admin Feishu bot: one-click onboarding + upgrades (see §G)
 .github/workflows/      hl-ops deploy pipeline (repository_dispatch / config-push)
 ```
@@ -113,6 +121,37 @@ push, then `repository_dispatch` → this repo).
 Push to `main` or `org/<org>` in the **code repo** → CI tests + isolation gate, builds
 `…:<org>-<sha>`, dispatches hl-ops → rolling update + `/readyz` smoke. Watch
 `docker service ps <org>_core`. **Rollback:** `bin/deploy.sh <org> …:<org>-<prev-sha>`.
+
+### When the release changes the schema
+
+`deploy.sh` asks the image what the migration would do (`hl db-plan`) and takes one of
+three paths:
+
+| plan | what happens |
+|---|---|
+| nothing pending | roll, exactly as before — no dump, no preflight |
+| pending, compatible | `db-check` → dump → migrate → roll start-first |
+| pending, `requires_downtime` | `db-check` → **scale to 0** → dump → migrate → roll with swarm's auto-rollback OFF |
+
+A revision opts into the third path with `requires_downtime = True` at module level, and
+it means what it says: the org is down for 2-4 minutes. Two things force it.
+
+**Rollback stops being a safety net.** Reverting puts the previous image in front of a
+schema that has already migrated past it — an org in a combination that cannot run at
+all, which is worse than a roll that stopped. So that path pauses instead, and the way
+out is forward (fix and redeploy) or `bin/db-restore.sh`.
+
+**The quiesce comes BEFORE the dump, not after.** Scaling to zero first is what makes the
+dump a restore point: under a rolling update the old task keeps writing while the
+migration runs, so restoring that dump would silently discard exactly the writes made
+during the window someone is worried about.
+
+Before rolling such a release across the fleet: `bin/db-survey.sh all <candidate-image>`
+(or the bot's `schema all`, which picks the newest main image for you) to see who is
+where, then `bin/db-rehearse.sh <org>` — it migrates a copy
+and diffs the result against a clean database. That diff is the only thing that catches a
+migration which SUCCEEDS onto a wrong shape, which is how a store built by the retired
+boot-DDL path reaches the right head carrying tables a later revision had removed.
 
 ## D. Edit config
 
@@ -205,7 +244,18 @@ allowlist, every action behind a confirm card):
 - `upgrade <org>|all` — roll org(s) onto the newest shared `main-<sha>` image (built by
   the code repo on every main push; building and rolling out are deliberately separate).
   `upgrade all` skips orgs with `[deploy].image_channel = "org"` (custom code branch)
-  and stops on the first failed smoke.
+  and stops on the first failed smoke. The confirm card runs `bin/db-inspect.sh` per org
+  first, so it says what the release does to each database — how many revisions are
+  pending, and whether any of them needs downtime — before anyone taps. `upgrade all`
+  **refuses** a release that needs downtime (fourteen sequential outages behind one tap
+  is not a fleet operation); do those one at a time, or `upgrade all anyway`.
+- `rehearse <org> [image]` — migrate a COPY of the org's database and diff the result
+  against a clean one. Touches no live data. The check to run before a schema release.
+- `backup <org>` / `backups <org>` — dump on demand; list the dumps (newest first).
+  Deploys that migrate take their own dump first, so this is for everything else.
+- `restore <org> <dump>` — reload from a dump. Destructive and typed like `delete`: the
+  warning card names the timestamp and says plainly that every write after it is
+  discarded, then the operator types `restore <org> <dump> confirm` within 5 min.
 - `delete <org>` — offboard: warning card lists the footprint, then the operator must
   *type* `delete <org> confirm` within 5 min (no button — a stray tap can't destroy an
   org). Runs `bin/deprovision.sh` (stack → secrets/configs → database + role), then
@@ -227,6 +277,10 @@ audit — the bot log still records who ran what):
   Node capacity + placement come from the manager; live cpu/mem for **worker** nodes is
   opt-in (needs the node ssh key — see the trust-model note). Without it, workers still
   show capacity + placement and live stats are manager-local.
+- `schema [org|all]` — where each org's schema stands: applied revision, how many
+  revisions are pending, whether any needs downtime, whether the store is AHEAD of the
+  baseline, and whether the org still runs a pre-cutover image whose boot writes schema.
+- `backups <org>` — the dumps on disk with age and size; these are `restore`'s ids.
 - `logs <org> [lines]` — tail the org core's logs (≤200 lines, truncated to card
   size). Note logs can contain org data; treat DMs accordingly.
 

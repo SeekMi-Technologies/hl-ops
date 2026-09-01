@@ -21,6 +21,7 @@ from .config import Config, load
 from .delete_flow import DeleteFlow
 from .deploy_flow import DeployFlow
 from .metrics import MetricsStore
+from .schema_flow import SchemaFlow
 from .state import RunState
 from .upgrade_flow import UpgradeFlow
 from . import cards
@@ -42,6 +43,7 @@ class FleetBot:
         self.deploy_flow = DeployFlow(cfg, self, self.state, self.metrics)
         self.upgrade_flow = UpgradeFlow(cfg, self, self.state, self.metrics)
         self.delete_flow = DeleteFlow(cfg, self, self.state, self.metrics)
+        self.schema_flow = SchemaFlow(cfg, self, self.state, self.metrics)
         self._sdk: Any = None
         self._loop: asyncio.AbstractEventLoop | None = None
 
