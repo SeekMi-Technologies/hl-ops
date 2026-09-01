@@ -22,6 +22,8 @@
 #   db-survey.sh [org|all] [candidate_image]
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=bin/_pgenv.sh
+source "$HERE/bin/_pgenv.sh"
 TARGET="${1:-all}"
 PROBE_IMAGE="${2:-}"
 
@@ -41,6 +43,23 @@ short_ref() {
   esac
 }
 
+# RENDER THE WHOLE FLEET IN ONE CONTAINER, then hand each org its own values below.
+# db-inspect.sh would otherwise render per org, and that container start (~30s cold on
+# the manager) was half of what made this command take half an hour. Only possible with
+# a candidate image — without one there is no single image to render with, and each org
+# falls back to rendering with whatever it runs.
+declare -A ORG_ENV=()
+if [[ -n "$PROBE_IMAGE" ]]; then
+  current_org=""
+  while IFS= read -r line; do
+    case "$line" in
+      "#org="*)   current_org="${line#\#org=}" ;;
+      "#error="*) current_org="" ;;
+      HL_PG_*)    [[ -z "$current_org" ]] || ORG_ENV[$current_org]+="$line"$'\n' ;;
+    esac
+  done < <(hl_pg_env_batch "$PROBE_IMAGE" "${ORGS[@]}" 2>/dev/null)
+fi
+
 printf '%-12s %-24s %-14s %-8s %s\n' ORG IMAGE APPLIED PENDING NOTES
 attention=()
 for org in "${ORGS[@]}"; do
@@ -51,7 +70,9 @@ for org in "${ORGS[@]}"; do
       pending) pending="$value" ;; downtime) downtime="$value" ;; ahead) ahead="$value" ;;
       error) error="$value" ;;
     esac
-  done < <("$HERE/bin/db-inspect.sh" "$org" "" "$PROBE_IMAGE" 2>/dev/null \
+  # shellcheck disable=SC2046 # the pre-rendered KEY=VALUE lines are deliberately split
+  done < <(env $(printf '%s' "${ORG_ENV[$org]:-}") \
+             "$HERE/bin/db-inspect.sh" "$org" "" "$PROBE_IMAGE" 2>/dev/null \
            || echo "era=unreadable")
 
   case "$era" in

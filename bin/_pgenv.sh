@@ -13,6 +13,7 @@
 #                                        rendered the spec; don't render it twice)
 #   hl_pg_env <org> [image_tag]       -> same, rendering first; resolves the org's
 #                                        CURRENTLY RUNNING image when none is given
+#   hl_pg_env_batch <image> <org...>  -> the same for MANY orgs in ONE container
 #   hl_pg_password <org>              -> the org role's password from sops
 #   hl_pg_client_image                -> an image whose pg_dump/pg_restore can talk
 #                                        to the shared server
@@ -66,6 +67,26 @@ hl_pg_env() {
           --entrypoint python3 "$image" bin/render.py "$org" "$image")" || return 1
   hl_pg_env_from_spec "$spec"
 }
+
+hl_pg_env_batch() {
+  # One container, N renders inside it — instead of N containers.
+  #
+  # The image contributes nothing here but a Python 3.11+ to run bin/render.py with (the
+  # box's own python3 is 3.6, too old for tomllib); the script and the config both come
+  # from the mounted /ops. So the per-org container start was pure overhead: a cold start
+  # of this image on the manager is ~30s, which is most of what made a fleet-wide survey
+  # take half an hour. The loop lives in bin/_render_pg_env.py, which runs in there.
+  #
+  # Output is blocked per org (`#org=<slug>`, then its HL_PG_* lines, or `#error=<slug>`),
+  # so a caller can tell whose values are whose and one broken config cannot cost the
+  # other orgs their answers.
+  local image="${1:?hl_pg_env_batch: <image> <org...>}"; shift
+  local here
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  (cd "$here" && docker run --rm -v "$here":/ops:ro -w /ops \
+     --entrypoint python3 "$image" bin/_render_pg_env.py "$image" "$@")
+}
+
 
 hl_pg_password() {
   local org="${1:?hl_pg_password: <org>}" here pw
