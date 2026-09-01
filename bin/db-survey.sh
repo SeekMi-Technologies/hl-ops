@@ -32,14 +32,24 @@ else
   ORGS=("$TARGET")
 fi
 
+# A digest-pinned service (mark12 today) has no tag to show, and `${ref##*:}` on it
+# prints 64 characters of hex that shove every other column off the line.
+short_ref() {
+  case "$1" in
+    *@sha256:*) printf '@%.12s' "${1##*@sha256:}" ;;
+    *)          printf '%s' "${1##*:}" ;;
+  esac
+}
+
 printf '%-12s %-24s %-14s %-8s %s\n' ORG IMAGE APPLIED PENDING NOTES
 attention=()
 for org in "${ORGS[@]}"; do
-  image="" era="" applied="" pending="" downtime="" ahead=""
+  image="" era="" applied="" pending="" downtime="" ahead="" error=""
   while IFS='=' read -r key value; do
     case "$key" in
       image) image="$value" ;; era) era="$value" ;; applied) applied="$value" ;;
       pending) pending="$value" ;; downtime) downtime="$value" ;; ahead) ahead="$value" ;;
+      error) error="$value" ;;
     esac
   done < <("$HERE/bin/db-inspect.sh" "$org" "" "$PROBE_IMAGE" 2>/dev/null \
            || echo "era=unreadable")
@@ -49,11 +59,13 @@ for org in "${ORGS[@]}"; do
       printf '%-12s %-24s %-14s %-8s %s\n' "$org" "-" "-" "-" "not provisioned"
       continue ;;
     unreadable)
-      printf '%-12s %-24s %-14s %-8s %s\n' "$org" "${image##*:}" "?" "?" "could not read"
-      attention+=("$org: could not be inspected — config or database unreachable")
+      printf '%-12s %-24s %-14s %-8s %s\n' "$org" "$(short_ref "$image")" "?" "?" "could not read"
+      # Say WHY. "config or database unreachable" sent an operator looking at Postgres
+      # for what was a missing `docker login`.
+      attention+=("$org: could not be inspected — ${error:-no reason reported}")
       continue ;;
     boot-ddl)
-      printf '%-12s %-24s %-14s %-8s %s\n' "$org" "${image##*:}" "${applied:-none}" \
+      printf '%-12s %-24s %-14s %-8s %s\n' "$org" "$(short_ref "$image")" "${applied:-none}" \
         "${pending:-?}" "⚠️ BOOT-DDL IMAGE${ahead:+ · 🛑 AHEAD OF BASELINE}"
       attention+=("$org: pre-cutover image ${image##*:} — its boot still writes schema, so one restart after a rename resurrects the renamed table. Upgrade it first.")
       if [[ -n "$ahead" ]]; then
@@ -64,12 +76,15 @@ for org in "${ORGS[@]}"; do
 
   notes=""
   if [[ "${downtime:-0}" == "1" ]]; then notes="⚠️ DOWNTIME"; fi
+  # Not a problem, just an unanswered question: the running image is not on this node, so
+  # nothing ran it to find out whether its boot still writes schema.
+  if [[ "$era" == "unpulled" ]]; then notes="${notes:+$notes · }era unknown (image not local)"; fi
   if [[ -n "$ahead" ]]; then
     notes="${notes:+$notes · }🛑 AHEAD OF BASELINE"
     attention+=("$org: ahead of baseline — carries $ahead. Stamp it or converge it; do not deploy over it.")
   fi
   printf '%-12s %-24s %-14s %-8s %s\n' \
-    "$org" "${image##*:}" "${applied:-none}" "${pending:-?}" "$notes"
+    "$org" "$(short_ref "$image")" "${applied:-none}" "${pending:-?}" "$notes"
 done
 
 if ((${#attention[@]})); then

@@ -190,7 +190,11 @@ async def deprovision(cfg: Config, org: str,
 
 
 async def backup(cfg: Config, org: str, on_stage: Callable[[str], None]) -> str:
-    """Dump one org's database on demand. No ghcr_login — nothing is pulled."""
+    """Dump one org's database on demand.
+
+    Logs in first: the dump itself runs a Postgres image, but working out WHERE to dump
+    means rendering the org's spec, and that runs the org's own (private) image."""
+    await ghcr_login(cfg)
     return await _run_script(
         cfg, ["bash", str(cfg.repo_dir / "bin" / "db-backup.sh"), org],
         on_stage, start_stage="backup", markers=_BACKUP_MARKERS,
@@ -204,6 +208,7 @@ async def restore(cfg: Config, org: str, dump: str,
 
     `--yes` because the typed confirmation already happened in the ops chat; the script's
     own prompt has no terminal to read from here."""
+    await ghcr_login(cfg)
     return await _run_script(
         cfg, ["bash", str(cfg.repo_dir / "bin" / "db-restore.sh"), org, dump, "--yes"],
         on_stage, start_stage="quiesce", markers=_RESTORE_MARKERS,
@@ -230,6 +235,7 @@ async def survey(cfg: Config, target: str, probe_image: str = "") -> str:
     `probe_image` is the image the questions are asked BY — without it, orgs on tags that
     predate `db-check` cannot answer, which is every org until the release this exists to
     gate has already shipped."""
+    await ghcr_login(cfg)
     argv = ["bash", str(cfg.repo_dir / "bin" / "db-survey.sh"), target]
     if probe_image:
         argv.append(probe_image)
@@ -258,6 +264,7 @@ async def inspect_org(cfg: Config, org: str, image: str = "") -> dict[str, str]:
     # Passing the candidate as the running image would report every org as up-to-date.
     argv = ["bash", str(cfg.repo_dir / "bin" / "db-inspect.sh"), org, "", image]
     try:
+        await ghcr_login(cfg)
         out = await _run_script(cfg, argv, lambda _stage: None,
                                 start_stage="inspect", markers=[])
     except ProvisionError as exc:
