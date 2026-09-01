@@ -86,13 +86,14 @@ echo "planning $ORG"
 # before this change) and on a store holding a revision this image does not ship. The
 # first must keep deploying the old way; the second must stop. They are told apart by
 # whether the output parses, not by the exit code.
+legacy=0
 plan_out="$(hl_oneshot db-plan 2>&1 || true)"
 if [[ "$plan_out" =~ pending=([0-9]+)\ downtime=([01]) ]]; then
   pending="${BASH_REMATCH[1]}"; downtime="${BASH_REMATCH[2]}"
   echo "plan: $plan_out"
 elif grep -qi "no such command\|Usage:" <<<"$plan_out"; then
   # Pre-db-plan image. Take the historical path: migrate unconditionally, roll start-first.
-  pending=1; downtime=0
+  pending=1; downtime=0; legacy=1
   echo "plan: image predates db-plan — using the unconditional path"
 else
   echo "FAILED: could not plan the migration for $ORG:" >&2
@@ -117,9 +118,18 @@ if (( pending > 0 )); then
   # (built by the retired boot-DDL path) migrates GREEN to the right head over a shape
   # nobody designed — see db.tables_ahead_of_baseline. Stopping here costs a stopped
   # deploy with the service untouched; not stopping costs a silently wrong database.
-  if ! hl_oneshot db-check; then
-    echo "FAILED: $ORG's schema is ahead of the baseline — see above. Nothing was touched." >&2
-    exit 1
+  #
+  # Only when the image HAS the command. An image that predates db-check cannot answer,
+  # and treating "cannot answer" as "answered badly" would make this script refuse to
+  # deploy every tag built before it — including the rollback an operator reaches for
+  # when something has already gone wrong.
+  if (( legacy == 0 )); then
+    if ! hl_oneshot db-check; then
+      echo "FAILED: $ORG's schema is ahead of the baseline — see above. Nothing was touched." >&2
+      exit 1
+    fi
+  else
+    echo "preflight skipped: this image predates db-check"
   fi
 
   if (( downtime == 1 )); then

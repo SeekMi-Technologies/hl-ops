@@ -74,9 +74,17 @@ case "$1 ${2:-}" in
       if [[ "$*" == *"bin/render.py"* ]]; then
         printf '%s' '{"services":{"core":{"environment":{"HL_PG_HOST":"pg","HL_PG_PORT":"5432","HL_PG_DBNAME":"hl_probe","HL_PG_USER":"probe"}}}}'
       elif [[ "$*" == *" db-plan"* ]]; then
+        # A tag built before this change has NEITHER command. Typer answers an unknown
+        # one with a usage block on stderr and exit 2 — the same for db-check below.
+        [[ "${FAKE_LEGACY_IMAGE:-0}" == "1" ]] && {
+          echo "Usage: hl [OPTIONS] COMMAND [ARGS]..."
+          echo "Error: No such command 'db-plan'." >&2; exit 2; }
         [[ -n "${FAKE_PLAN_RAW:-}" ]] && { echo "$FAKE_PLAN_RAW"; exit "${FAKE_PLAN_RC:-0}"; }
         echo "pending=${FAKE_PENDING:-0} downtime=${FAKE_DOWNTIME:-0} head=c8c0"
       elif [[ "$*" == *" db-check"* ]]; then
+        [[ "${FAKE_LEGACY_IMAGE:-0}" == "1" ]] && {
+          echo "Usage: hl [OPTIONS] COMMAND [ARGS]..."
+          echo "Error: No such command 'db-check'." >&2; exit 2; }
         echo "db-check says"; exit "${FAKE_CHECK_RC:-0}"
       elif [[ "$*" == *" db-upgrade"* ]]; then
         echo "upgraded"; exit "${FAKE_UPGRADE_RC:-0}"
@@ -194,13 +202,22 @@ def test_a_failed_smoke_after_a_downtime_migration_offers_the_dump(rig):
     assert "bin/db-restore.sh probe" in done.stderr
 
 
-def test_an_image_without_db_plan_still_deploys_the_old_way(rig):
-    """deploy.sh deploys arbitrary tags, including ones built before db-plan existed.
-    Those must fall back to the historical unconditional path, not fail closed."""
-    done, log = rig(FAKE_PLAN_RAW="Usage: hl [OPTIONS] COMMAND", FAKE_PLAN_RC=2)
-    assert done.returncode == 0, done.stderr
+def test_an_image_without_the_new_commands_still_deploys_the_old_way(rig):
+    """deploy.sh deploys arbitrary tags, including every tag built before this change —
+    and including the rollback an operator reaches for when something has already gone
+    wrong. Such an image has NEITHER db-plan NOR db-check, and "cannot answer" must not
+    be read as "answered badly": treating the missing preflight as a failure would make
+    this script refuse to deploy the entire back catalogue.
+
+    It still takes a dump. An unconditional migration with a backup is strictly better
+    than the unconditional migration this path used to be."""
+    done, log = rig(FAKE_LEGACY_IMAGE=1)
+    assert done.returncode == 0, done.stderr + done.stdout
+    assert "preflight skipped" in done.stdout
+    assert "backup probe" in log
     assert "db-upgrade" in log
     assert "service scale" not in log
+    assert "stack deploy" in log
 
 
 def test_an_unparseable_plan_stops_the_deploy(rig):
