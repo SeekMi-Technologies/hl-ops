@@ -57,6 +57,13 @@ echo "image=$IMAGE_TAG"
 # but a Python 3.12 to run bin/render.py with — the script itself comes from the mounted
 # /ops — so using the org's own tag here would pull a 700MB image per org to read four
 # environment variables. One image for the whole fleet instead of one per org.
+# A caller that has already rendered (db-survey.sh renders the whole fleet in one
+# container) passes the values in and skips this entirely — the render was the other
+# container-per-org in this script.
+if [[ -n "${HL_PG_DBNAME:-}" ]]; then
+  env_lines="$(printf 'HL_PG_HOST=%s\nHL_PG_PORT=%s\nHL_PG_DBNAME=%s\nHL_PG_USER=%s' \
+               "$HL_PG_HOST" "$HL_PG_PORT" "$HL_PG_DBNAME" "$HL_PG_USER")"
+else
 env_lines="$(hl_pg_env "$ORG" "${PROBE_IMAGE:-$IMAGE_TAG}" 2>&1)" || {
   echo "era=unreadable"
   # The reason matters and used to be swallowed: "unauthorized" is a missing registry
@@ -64,6 +71,7 @@ env_lines="$(hl_pg_env "$ORG" "${PROBE_IMAGE:-$IMAGE_TAG}" 2>&1)" || {
   # places. Kept on one line so a KEY=VALUE consumer can still parse the rest.
   echo "error=$(printf '%s' "$env_lines" | tail -1 | tr -d '\n' | cut -c1-200)"
   exit 0; }
+fi
 pw="$(hl_pg_password "$ORG")"
 
 run() {  # the RUNNING image: what is this org actually on
@@ -101,19 +109,29 @@ else
   fi
 fi
 : "${heads_out:=}"
-applied_out="$(probe db-heads || true)"
-grep -q '^applied:' <<<"$applied_out" || applied_out="$heads_out"
-echo "applied=$(sed -n 's/^applied:  //p' <<<"$applied_out" | tr -d ' ' | sed 's/^(none.*/none/')"
-
-plan_out="$(probe db-plan || true)"
-if [[ "$plan_out" =~ pending=([0-9]+)\ downtime=([01])\ head=([^[:space:]]+) ]]; then
-  echo "pending=${BASH_REMATCH[1]}"
-  echo "downtime=${BASH_REMATCH[2]}"
-  echo "head=${BASH_REMATCH[3]}"
+# ONE container for applied + pending + downtime + head + ahead. These used to be three
+# (`db-heads`, `db-plan`, `db-check`), and the queries were never the cost — starting the
+# image is, and all three paid it. See `hl db-state`.
+state_out="$(probe db-state || true)"
+if grep -q '^pending=' <<<"$state_out"; then
+  grep -E '^(applied|pending|downtime|head|ahead)=' <<<"$state_out"
 else
-  # An image with db-heads but no db-plan: between the cutover and this change.
-  echo "pending=?"; echo "downtime=0"; echo "head=?"
-fi
+  # An image from before db-state. Fall back to the three it replaced, so this script
+  # keeps answering for tags that are still deployed — including, and especially, the
+  # ones an operator is looking at BECAUSE they are old.
+  applied_out="$(probe db-heads || true)"
+  grep -q '^applied:' <<<"$applied_out" || applied_out="$heads_out"
+  echo "applied=$(sed -n 's/^applied:  //p' <<<"$applied_out" | tr -d ' ' | sed 's/^(none.*/none/')"
 
-check_out="$(probe db-check || true)"
-echo "ahead=$(sed -n 's/.*account for: \([^.]*\)\..*/\1/p' <<<"$check_out" | head -1 | tr -d ' ')"
+  plan_out="$(probe db-plan || true)"
+  if [[ "$plan_out" =~ pending=([0-9]+)\ downtime=([01])\ head=([^[:space:]]+) ]]; then
+    echo "pending=${BASH_REMATCH[1]}"
+    echo "downtime=${BASH_REMATCH[2]}"
+    echo "head=${BASH_REMATCH[3]}"
+  else
+    echo "pending=?"; echo "downtime=0"; echo "head=?"
+  fi
+
+  check_out="$(probe db-check || true)"
+  echo "ahead=$(sed -n 's/.*account for: \([^.]*\)\..*/\1/p' <<<"$check_out" | head -1 | tr -d ' ')"
+fi
