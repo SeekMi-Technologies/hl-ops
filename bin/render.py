@@ -36,6 +36,13 @@ ENTRY_NAME = f"hl_entry_{hashlib.sha256((ROOT / 'bin' / 'hl-entry.sh').read_byte
 _present_env = os.environ.get("HL_PRESENT_SECRETS")
 PRESENT: set[str] | None = set(filter(None, _present_env.split(","))) if _present_env else None
 
+# deploy.sh sets this for a release carrying a migration the OLD code cannot survive (a
+# revision declaring requires_downtime; see `hl db-plan`). It turns off swarm's automatic
+# rollback and forces stop-first — see _service() for why reverting is the wrong move
+# there. Per-DEPLOY, not per-org: nothing to remember to set, and nothing to remember to
+# revert once the release is out.
+NO_ROLLBACK = bool(os.environ.get("HL_DEPLOY_NO_ROLLBACK"))
+
 
 def _has(name: str) -> bool:
     return PRESENT is None or name in PRESENT
@@ -289,9 +296,18 @@ def _service(
             # Too short here and swarm would kill a task that was merely still booting.
             "start_period": "120s",
         }
+        # ROLLBACK IS NOT A SAFETY NET FOR A SCHEMA-BREAKING RELEASE. Reverting means
+        # putting the PREVIOUS image in front of a schema that has already migrated past
+        # it — an org stuck in a combination that cannot run at all, which is strictly
+        # worse than a roll that stopped. So a downtime release pauses instead and waits
+        # for a human, who can roll forward or restore the dump deploy.sh just took.
+        # It also forces stop-first: a release on this path has already quiesced the org,
+        # and start-first would ask the node for a second task's worth of memory to bring
+        # back something that is deliberately down.
+        order = "stop-first" if NO_ROLLBACK else UPDATE_ORDER
         svc["deploy"]["update_config"] = {
-            "order": UPDATE_ORDER,
-            "failure_action": "rollback",
+            "order": order,
+            "failure_action": "pause" if NO_ROLLBACK else "rollback",
             "delay": "5s",
             # Longer than start_period, or the monitor window closes while the new task is
             # still legitimately booting and every deploy "succeeds" without being checked.
@@ -300,7 +316,7 @@ def _service(
         }
         svc["deploy"]["rollback_config"] = {
             # pause, not rollback: rolling back a rollback is a loop.
-            "order": UPDATE_ORDER,
+            "order": order,
             "failure_action": "pause",
             "delay": "5s",
             "monitor": "180s",
