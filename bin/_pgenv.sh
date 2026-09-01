@@ -16,10 +16,24 @@
 #   hl_pg_password <org>              -> the org role's password from sops
 #   hl_pg_client_image                -> an image whose pg_dump/pg_restore can talk
 #                                        to the shared server
+#   hl_image_ref <service image>      -> that reference, runnable by `docker run`
 
 # .enc has no sops-recognized extension, so sops would default to JSON and choke on the
 # leading `#` comment. Pin the dotenv store for every decrypt (same as provision.sh).
 HL_SOPS_DEC="sops --decrypt --input-type dotenv --output-type dotenv"
+
+hl_image_ref() {
+  # A swarm service image can be `repo:tag`, `repo:tag@sha256:...`, or `repo@sha256:...`
+  # with NO tag — the last is what a deploy that resolved a digest leaves behind
+  # (mark12_core is pinned that way today).
+  #
+  # Dropping everything from `@` is right for the middle form and WRONG for the last: it
+  # leaves a bare repository, which docker then resolves to `:latest` — an image this
+  # fleet never publishes. The symptom is an "unauthorized"/"not found" pull for an image
+  # that is sitting right there under its digest.
+  local ref="${1:?hl_image_ref: <image>}" stripped="${1%%@*}"
+  if [[ "${stripped##*/}" == *:* ]]; then printf '%s' "$stripped"; else printf '%s' "$ref"; fi
+}
 
 hl_pg_env_from_spec() {
   # The box's python3 is 3.6 — too old for tomllib (which is why render.py runs inside
@@ -40,8 +54,9 @@ hl_pg_env() {
     # bump, and a backup taken with a NEWER image would render a spec for a shape the
     # org has not been migrated to yet.
     image="$(docker service inspect --format '{{ (index .Spec.TaskTemplate.ContainerSpec.Image) }}' \
-             "${org}_core" 2>/dev/null | sed 's/@.*//')"
+             "${org}_core" 2>/dev/null)"
     [[ -n "$image" ]] || { echo "no ${org}_core service — pass an image tag explicitly" >&2; return 1; }
+    image="$(hl_image_ref "$image")"
   fi
   local here spec
   here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -66,7 +81,8 @@ hl_pg_client_image() {
   # gets bumped by a different hand than this repo). No hardcoded tag to drift.
   local image
   image="$(docker service inspect --format '{{ (index .Spec.TaskTemplate.ContainerSpec.Image) }}' \
-           shared-postgres-pgvector 2>/dev/null | sed 's/@.*//')"
+           shared-postgres-pgvector 2>/dev/null)"
+  [[ -z "$image" ]] || image="$(hl_image_ref "$image")"
   if [[ -z "$image" ]]; then
     # Not a swarm service on some boxes (it predates the stack files). Fall back to the
     # image the fleet actually runs; override with HL_PG_CLIENT_IMAGE if that changes.

@@ -45,15 +45,25 @@ PROBE_IMAGE="${3:-}"
 
 if [[ -z "$IMAGE_TAG" ]]; then
   IMAGE_TAG="$(docker service inspect --format '{{ (index .Spec.TaskTemplate.ContainerSpec.Image) }}' \
-               "${ORG}_core" 2>/dev/null | sed 's/@.*//')" || true
+               "${ORG}_core" 2>/dev/null)" || true
   if [[ -z "$IMAGE_TAG" ]]; then
     echo "image="; echo "era=unprovisioned"; exit 0
   fi
+  IMAGE_TAG="$(hl_image_ref "$IMAGE_TAG")"
 fi
 echo "image=$IMAGE_TAG"
 
-env_lines="$(hl_pg_env "$ORG" "$IMAGE_TAG" 2>/dev/null)" || {
-  echo "era=unreadable"; exit 0; }
+# Render the spec with the CANDIDATE image when there is one. The image supplies nothing
+# but a Python 3.12 to run bin/render.py with — the script itself comes from the mounted
+# /ops — so using the org's own tag here would pull a 700MB image per org to read four
+# environment variables. One image for the whole fleet instead of one per org.
+env_lines="$(hl_pg_env "$ORG" "${PROBE_IMAGE:-$IMAGE_TAG}" 2>&1)" || {
+  echo "era=unreadable"
+  # The reason matters and used to be swallowed: "unauthorized" is a missing registry
+  # login, not an unreachable database, and the two are fixed in completely different
+  # places. Kept on one line so a KEY=VALUE consumer can still parse the rest.
+  echo "error=$(printf '%s' "$env_lines" | tail -1 | tr -d '\n' | cut -c1-200)"
+  exit 0; }
 pw="$(hl_pg_password "$ORG")"
 
 run() {  # the RUNNING image: what is this org actually on
@@ -69,16 +79,28 @@ probe() {  # the CANDIDATE image: what would deploying it do to this store
     "${PROBE_IMAGE:-$IMAGE_TAG}" "$@" 2>&1
 }
 
-heads_out="$(run db-heads || true)"
-if ! grep -q '^applied:' <<<"$heads_out"; then
-  echo "era=boot-ddl"
-  # A boot-DDL org can still be probed with a newer image — and it is the one most worth
-  # probing, since its boot is what writes the schema this asks about. Only bail early
-  # when there is no candidate to ask.
+# ERA COSTS A PULL, so it is answered only when the running image is already on this
+# node. Deciding it requires RUNNING that image (an image without `db-heads` predates the
+# one-track cutover, which is the property we care about) — and a survey that quietly
+# pulls every org's tag would drag ~700MB per distinct image onto a box, which on the
+# 40GB nodes is most of the free space. The answers that gate a rollout (pending,
+# downtime, ahead) come from the candidate image and are unaffected.
+if ! docker image inspect "$IMAGE_TAG" >/dev/null 2>&1; then
+  echo "era=unpulled"
   [[ -n "$PROBE_IMAGE" ]] || exit 0
 else
-  echo "era=current"
+  heads_out="$(run db-heads || true)"
+  if ! grep -q '^applied:' <<<"$heads_out"; then
+    echo "era=boot-ddl"
+    # A boot-DDL org can still be probed with a newer image — and it is the one most
+    # worth probing, since its boot is what writes the schema this asks about. Only bail
+    # early when there is no candidate to ask.
+    [[ -n "$PROBE_IMAGE" ]] || exit 0
+  else
+    echo "era=current"
+  fi
 fi
+: "${heads_out:=}"
 applied_out="$(probe db-heads || true)"
 grep -q '^applied:' <<<"$applied_out" || applied_out="$heads_out"
 echo "applied=$(sed -n 's/^applied:  //p' <<<"$applied_out" | tr -d ' ' | sed 's/^(none.*/none/')"

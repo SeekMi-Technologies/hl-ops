@@ -364,6 +364,7 @@ def test_the_card_asks_the_candidate_image_not_the_running_one(monkeypatch, tmp_
         seen["argv"] = argv
         return "era=current\npending=8\ndowntime=1\nahead="
 
+    monkeypatch.setattr(provisioner, "ghcr_login", lambda _cfg: asyncio.sleep(0))
     monkeypatch.setattr(provisioner, "_run_script", _run)
     cfg = SimpleNamespace(repo_dir=tmp_path, dry_run=False)
     fields = asyncio.run(provisioner.inspect_org(cfg, "alpha", "ghcr.io/x/hl:main-new"))
@@ -378,6 +379,7 @@ def test_the_survey_passes_the_candidate_image_through(monkeypatch, tmp_path):
         seen["argv"] = argv
         return "ORG IMAGE"
 
+    monkeypatch.setattr(provisioner, "ghcr_login", lambda _cfg: asyncio.sleep(0))
     monkeypatch.setattr(provisioner, "_run_script", _run)
     cfg = SimpleNamespace(repo_dir=tmp_path, dry_run=False)
     asyncio.run(provisioner.survey(cfg, "all", "ghcr.io/x/hl:main-new"))
@@ -428,3 +430,38 @@ def test_a_survey_still_runs_when_there_is_no_candidate_image(monkeypatch, tmp_p
                                   FakeChannel(), RunState(), FakeMetrics())
     asyncio.run(flow.survey(chat_id="c", target="all"))
     assert seen["probe"] == ""
+
+
+# ------------------------------------------------ the registry login these paths need
+
+
+@pytest.mark.parametrize("call", ["survey", "inspect_org", "backup", "restore"])
+def test_every_path_that_may_pull_an_org_image_logs_in_first(monkeypatch, tmp_path, call):
+    """`schema all` came back "could not read" for 13 of 15 orgs, and the reason was not
+    the database: the bot container had no GHCR credentials, so every `docker run` of a
+    private org image failed `unauthorized`. Only the two orgs whose image happened to be
+    on the host already answered.
+
+    Any path that renders an org's spec runs that org's image, and the render is how
+    HL_PG_* is derived — so read-only commands need the login just as much as a deploy
+    does. Cheap and idempotent, so the fix is to always do it."""
+    order = []
+
+    async def _login(_cfg):
+        order.append("login")
+
+    async def _run(_cfg, _argv, _on_stage, **_kw):
+        order.append("run")
+        return "era=current"
+
+    monkeypatch.setattr(provisioner, "ghcr_login", _login)
+    monkeypatch.setattr(provisioner, "_run_script", _run)
+    cfg = SimpleNamespace(repo_dir=tmp_path, dry_run=False)
+    args = {
+        "survey": (cfg, "all"),
+        "inspect_org": (cfg, "alpha"),
+        "backup": (cfg, "alpha", lambda _s: None),
+        "restore": (cfg, "alpha", "/dump", lambda _s: None),
+    }[call]
+    asyncio.run(getattr(provisioner, call)(*args))
+    assert order[:2] == ["login", "run"], f"{call}: {order}"

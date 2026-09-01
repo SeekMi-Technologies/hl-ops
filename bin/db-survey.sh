@@ -35,11 +35,12 @@ fi
 printf '%-12s %-24s %-14s %-8s %s\n' ORG IMAGE APPLIED PENDING NOTES
 attention=()
 for org in "${ORGS[@]}"; do
-  image="" era="" applied="" pending="" downtime="" ahead=""
+  image="" era="" applied="" pending="" downtime="" ahead="" error=""
   while IFS='=' read -r key value; do
     case "$key" in
       image) image="$value" ;; era) era="$value" ;; applied) applied="$value" ;;
       pending) pending="$value" ;; downtime) downtime="$value" ;; ahead) ahead="$value" ;;
+      error) error="$value" ;;
     esac
   done < <("$HERE/bin/db-inspect.sh" "$org" "" "$PROBE_IMAGE" 2>/dev/null \
            || echo "era=unreadable")
@@ -50,7 +51,9 @@ for org in "${ORGS[@]}"; do
       continue ;;
     unreadable)
       printf '%-12s %-24s %-14s %-8s %s\n' "$org" "${image##*:}" "?" "?" "could not read"
-      attention+=("$org: could not be inspected — config or database unreachable")
+      # Say WHY. "config or database unreachable" sent an operator looking at Postgres
+      # for what was a missing `docker login`.
+      attention+=("$org: could not be inspected — ${error:-no reason reported}")
       continue ;;
     boot-ddl)
       printf '%-12s %-24s %-14s %-8s %s\n' "$org" "${image##*:}" "${applied:-none}" \
@@ -64,6 +67,9 @@ for org in "${ORGS[@]}"; do
 
   notes=""
   if [[ "${downtime:-0}" == "1" ]]; then notes="⚠️ DOWNTIME"; fi
+  # Not a problem, just an unanswered question: the running image is not on this node, so
+  # nothing ran it to find out whether its boot still writes schema.
+  if [[ "$era" == "unpulled" ]]; then notes="${notes:+$notes · }era unknown (image not local)"; fi
   if [[ -n "$ahead" ]]; then
     notes="${notes:+$notes · }🛑 AHEAD OF BASELINE"
     attention+=("$org: ahead of baseline — carries $ahead. Stamp it or converge it; do not deploy over it.")
