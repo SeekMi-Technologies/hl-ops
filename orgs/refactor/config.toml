@@ -20,6 +20,10 @@ HL_WA_BRIDGE_URL = "http://acme-wa:8091"
 [deploy]
 # image_channel: "main" (default — follows the shared fleet image via `upgrade all`)
 # or "org" (this org runs a custom org/<org> code branch; upgrades are manual).
-image_channel = "main"
+# "org" here: this org runs the org/refactor branch, so a fleet `upgrade all` must skip it
+# rather than roll it BACKWARDS onto the shared main image. The config said "main" while
+# the org had been running refactor-<sha> builds for weeks (2026-09-01); nothing noticed
+# because nobody had run `upgrade all` in that window.
+image_channel = "org"
 # No node pin: swarm places by memory reservation (render.py). Add node_hostname
 # here only if this org must live on a specific box.
