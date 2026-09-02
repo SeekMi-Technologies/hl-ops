@@ -45,7 +45,24 @@ case "$1 ${2:-}" in
       [[ "${FAKE_PG_SERVICE:-1}" == "1" ]] || exit 1
       echo "pgvector/pgvector:pg16@sha256:deadbeef" ;;
   "run --rm")
-      if [[ "$*" == *" psql "* ]]; then
+      if [[ "$*" == *"mkdir -p"* ]]; then
+        # `-v <host dir>:/backups` again, and the daemon runs as ROOT: it creates the
+        # host directory regardless of what the CALLER may write. That asymmetry is the
+        # whole point of routing the mkdir through here.
+        host_dir=""; prev=""
+        for arg in "$@"; do
+          [[ "$prev" == "-v" ]] && host_dir="${arg%%:*}"
+          prev="$arg"
+        done
+        org="${@: -3:1}"
+        # The daemon is ROOT and is not bound by the caller's permissions on the parent.
+        # A fake that just ran `mkdir` as the test user would model the bug, not the fix,
+        # so widen / create / restore to stand in for that privilege.
+        mode="$(stat -c %a "$host_dir" 2>/dev/null || echo 755)"
+        chmod u+w "$host_dir" 2>/dev/null || true
+        mkdir -p "$host_dir/$org"
+        chmod "$mode" "$host_dir" 2>/dev/null || true
+      elif [[ "$*" == *" psql "* ]]; then
         if [[ "$*" == *alembic_version* ]]; then echo "${FAKE_HEAD:-c8c0}"
         else echo "${FAKE_DB_BYTES:-1048576}"; fi
       elif [[ "$*" == *" pg_dump "* ]]; then
@@ -143,3 +160,38 @@ def test_the_latest_pointer_is_written_for_the_failure_message(rig):
     done, _, org_dir = rig()
     assert done.returncode == 0, done.stderr
     assert (org_dir / ".latest").read_text().strip().endswith(".dump")
+
+
+def test_the_org_directory_is_created_through_the_daemon_not_a_host_mkdir(rig, tmp_path):
+    """The regression that took an org down.
+
+    bin/db-backup.sh runs as root inside the fleet-bot container and as the unprivileged
+    CD user over SSH, and /opt/hl-fleet is root-owned. A host `mkdir -p` is therefore
+    green on one route and EACCES on the other — and since deploy.sh calls this AFTER
+    quiescing, the org stays down over a directory. Routing it through the daemon, which
+    is root either way, is what makes the two routes agree.
+
+    Modelled here by making the backups root unwritable by the caller: a host mkdir cannot
+    create anything underneath it, so a passing run proves the daemon did it."""
+    if os.geteuid() == 0:
+        pytest.skip("root can write anywhere, so this proves nothing as root")
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    backups.chmod(0o555)
+    try:
+        done, log, org_dir = rig()
+        assert done.returncode == 0, f"stderr:\n{done.stderr}"
+        assert any("mkdir -p" in ln for ln in log.splitlines()), (
+            "the directory was not created through the daemon:\n" + log)
+    finally:
+        backups.chmod(0o755)
+
+
+def test_the_created_directory_is_handed_back_to_the_caller(rig):
+    """Everything after the dump — df, the retention rm, the .latest pointer — runs on the
+    HOST as whoever invoked this. A root-owned directory would fail all three for CD."""
+    done, log, _ = rig()
+    assert done.returncode == 0, done.stderr
+    mkdir_call = next(ln for ln in log.splitlines() if "mkdir -p" in ln)
+    assert f"chown" in mkdir_call
+    assert f"{os.getuid()}" in mkdir_call and f"{os.getgid()}" in mkdir_call
