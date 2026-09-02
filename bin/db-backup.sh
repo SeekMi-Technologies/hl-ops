@@ -36,7 +36,22 @@ PGPASSWORD_VALUE="${HL_PG_PASSWORD:-$(hl_pg_password "$ORG")}"
 CLIENT_IMAGE="$(hl_pg_client_image)"
 
 dest_dir="$BACKUP_DIR/$ORG"
-mkdir -p "$dest_dir"
+# CREATE IT THROUGH THE DAEMON, for the same reason the dump below is WRITTEN through a
+# bind mount rather than a redirect: this script runs both as root (inside the fleet-bot
+# container) and as the unprivileged CD user over SSH, while /opt/hl-fleet is root-owned.
+# A host `mkdir -p` therefore succeeds for the bot and fails EACCES for CD — and because
+# deploy.sh calls this AFTER quiescing, a directory that could not be created is not a
+# missed backup, it is an org that stays down. That is exactly what happened to sandbox on
+# 2026-09-02, on a path the bot route had been exercising green for weeks.
+#
+# The daemon runs as root and creates a missing `-v` source itself. The chown hands the
+# result back to whoever invoked us, because everything after this — df, the retention
+# `rm`, the `.latest` pointer — runs on the HOST as that caller.
+if [[ ! -d "$dest_dir" ]]; then
+  docker run --rm --entrypoint sh -v "$BACKUP_DIR":/backups "$CLIENT_IMAGE" \
+    -c 'mkdir -p "/backups/$1" && chown "$2:$3" "/backups/$1"' \
+    _ "$ORG" "$(id -u)" "$(id -g)"
+fi
 
 psql_q() {
   docker run --rm --network hl-data -e PGPASSWORD="$PGPASSWORD_VALUE" "$CLIENT_IMAGE" \

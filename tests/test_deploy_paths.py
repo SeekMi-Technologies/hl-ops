@@ -67,9 +67,12 @@ case "$1 ${2:-}" in
   "secret ls") echo "probe_pg_password" ;;
   "service inspect")
       [[ "${FAKE_SERVICE_EXISTS:-1}" == "1" ]] || exit 1
-      echo "ghcr.io/x/hidden-layer:probe-old" ;;
+      # deploy.sh asks this twice with different formats: once for the image, once for
+      # the replica count it has to put back.
+      if [[ "$*" == *Replicas* ]]; then echo "${FAKE_REPLICAS:-1}"
+      else echo "ghcr.io/x/hidden-layer:probe-old"; fi ;;
   "service scale") ;;
-  "stack deploy") cat > /dev/null ;;
+  "stack deploy") cat > /dev/null; exit "${FAKE_STACK_RC:-0}" ;;
   "run --rm")
       if [[ "$*" == *"bin/render.py"* ]]; then
         printf '%s' '{"services":{"core":{"environment":{"HL_PG_HOST":"pg","HL_PG_PORT":"5432","HL_PG_DBNAME":"hl_probe","HL_PG_USER":"probe"}}}}'
@@ -184,13 +187,40 @@ def test_a_failed_migration_says_the_store_is_unchanged(rig):
     assert "store is unchanged" in done.stderr
 
 
-def test_a_quiesced_org_that_fails_out_says_how_to_bring_it_back(rig):
-    """An org scaled to zero and then failed out of is DOWN. Whatever else the operator
-    reads, they need the line that puts it back."""
-    done, _ = rig(FAKE_PENDING=8, FAKE_DOWNTIME=1, FAKE_UPGRADE_RC=1)
+def test_a_quiesced_org_is_PUT_BACK_when_nothing_was_migrated(rig):
+    """An org scaled to zero and then failed out of before the schema moved must come back
+    BY ITSELF, not by an operator reading stderr.
+
+    A failed migration is one transaction, so the store is byte-identical to the one the
+    running image was already serving — the same reasoning the message above states. A dump
+    that could not be written is the same case, and on 2026-09-02 it was the real one: a
+    backup DIRECTORY the CD user had no permission to create left sandbox down. A hint is
+    not a recovery."""
+    done, log = rig(FAKE_PENDING=8, FAKE_DOWNTIME=1, FAKE_UPGRADE_RC=1)
     assert done.returncode != 0
+    down, back = _order(log, "service scale probe_core=0", "service scale probe_core=1")
+    assert down != -1, "it never quiesced, so this test proves nothing"
+    assert back > down, f"quiesced and left there:\n{log}"
+    assert "restoring probe" in done.stderr
+
+
+def test_the_restore_puts_back_the_replica_count_it_found(rig):
+    """Every org runs one core today, so a hardcoded 1 would be right by accident."""
+    done, log = rig(FAKE_PENDING=8, FAKE_DOWNTIME=1, FAKE_UPGRADE_RC=1, FAKE_REPLICAS=3)
+    assert done.returncode != 0
+    assert "service scale probe_core=3" in log, log
+
+
+def test_a_quiesced_org_is_NOT_put_back_once_the_schema_has_moved(rig):
+    """The other half, and it is not symmetric. Once the migration has succeeded the
+    previous image cannot read what just landed — which is precisely why the downtime path
+    renders with swarm's auto-rollback disabled. Putting it back would park an old task in
+    front of a new schema, so here the hint really is all there is."""
+    done, log = rig(FAKE_PENDING=8, FAKE_DOWNTIME=1, FAKE_STACK_RC=1)
+    assert done.returncode != 0
+    assert "service scale probe_core=1" not in log, "it restored an image that cannot serve the schema"
     assert "scaled to 0" in done.stderr
-    assert "bin/deploy.sh probe <previous-image>" in done.stderr
+    assert "Roll FORWARD" in done.stderr
 
 
 def test_a_failed_smoke_after_a_downtime_migration_offers_the_dump(rig):

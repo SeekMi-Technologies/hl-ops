@@ -104,13 +104,38 @@ fi
 dump=""
 quiesced=0
 rolled=0
-# One hint, however we leave. An org scaled to zero by the quiesce below and then failed
-# out of (a dump that ran out of disk, a migration that raised) is DOWN with nothing on
-# screen saying how to bring it back — the operator should not have to know that a plain
-# redeploy is the answer.
+migrated=0
+replicas=1
+# However we leave, an org quiesced below must not be ABANDONED at zero replicas.
+#
+# The two halves are not symmetric, and which one applies is decided by `migrated`:
+#
+#   Nothing migrated yet — a preflight that raised, a dump that ran out of disk or could
+#   not create its directory. The schema is byte-identical to the one the running image
+#   was already serving, so bringing that same image back is not a guess and needs no
+#   operator. This used to print a hint and stop; on 2026-09-02 that left sandbox down
+#   over a backup DIRECTORY, which is not a reason for an org to be offline.
+#
+#   Migration succeeded, roll did not — now the hint is genuinely all there is. The
+#   previous image cannot read the schema that just landed, which is the same reason the
+#   downtime path renders with swarm's auto-rollback disabled. Restoring it would put an
+#   old task in front of a new schema; the way out is forward.
+#
+# The restore is BOUNDED. `docker service scale` waits for convergence, and this runs in an
+# EXIT trap on a script CI is already failing — a scale that hangs would turn a failed
+# deploy into a hung job. On timeout the operator gets the command, which is where we were
+# before this trap did anything at all.
 trap 'rc=$?; if (( rc != 0 && quiesced == 1 && rolled == 0 )); then
-  echo "NOTE: $ORG is scaled to 0 and was NOT rolled. Bring it back with the image it was" >&2
-  echo "      running before this deploy: bin/deploy.sh $ORG <previous-image>" >&2
+  if (( migrated == 0 )); then
+    echo "restoring $ORG to $replicas replica(s): nothing was migrated, so the image it was" >&2
+    echo "  already running still fits the schema" >&2
+    timeout 180 docker service scale "${ORG}_core=$replicas" >/dev/null 2>&1 \
+      || echo "FAILED to restore $ORG — run: docker service scale ${ORG}_core=$replicas" >&2
+  else
+    echo "NOTE: $ORG is scaled to 0 and was NOT rolled, and the schema HAS been migrated," >&2
+    echo "      so the previous image cannot serve it. Roll FORWARD: fix the image and" >&2
+    echo "      redeploy. bin/deploy.sh $ORG <fixed-image>" >&2
+  fi
 fi' EXIT
 
 if (( pending > 0 )); then
@@ -136,6 +161,11 @@ if (( pending > 0 )); then
     # QUIESCE FIRST, THEN DUMP. Both halves matter: the old code cannot serve against the
     # new schema, and a dump taken while it is still writing is not a restore point.
     if docker service inspect "${ORG}_core" >/dev/null 2>&1; then
+      # Read the count before zeroing it. Every org runs one core today, so a hardcoded 1
+      # would be right by accident — and silently wrong the first time one does not.
+      replicas="$(docker service inspect "${ORG}_core" \
+        --format '{{.Spec.Mode.Replicated.Replicas}}' 2>/dev/null || echo 1)"
+      [[ "$replicas" =~ ^[0-9]+$ ]] && (( replicas > 0 )) || replicas=1
       echo "quiescing $ORG (this release cannot run mixed-version)"
       docker service scale "${ORG}_core=0" >/dev/null
       quiesced=1
@@ -161,6 +191,9 @@ if (( pending > 0 )); then
     echo "FAILED: migration failed; the store is unchanged (the upgrade is one transaction)." >&2
     exit 1
   fi
+  # From here the previous image no longer fits the store, which is what flips the trap
+  # above from "restore it" to "roll forward".
+  migrated=1
 fi
 
 printf '%s' "$SPEC" \
