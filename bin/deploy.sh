@@ -38,6 +38,34 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ORG="${1:?usage: deploy.sh <org> <image_tag>}"
 IMAGE_TAG="${2:?usage: deploy.sh <org> <image_tag>}"
 ORGDIR="$HERE/orgs/$ORG"
+BASELINE_ALLOW_AHEAD="${HL_BASELINE_ALLOW_AHEAD:-0}"
+BASELINE_ALLOW_AHEAD_ORG="${HL_BASELINE_ALLOW_AHEAD_ORG:-}"
+EXPECTED_AHEAD_TABLES="${HL_EXPECTED_AHEAD_TABLES:-}"
+
+# Accept both direct-shell 1/0 and GitHub workflow true/false, then operate on one
+# canonical value. Reject typos instead of silently treating them as a disabled gate.
+case "$BASELINE_ALLOW_AHEAD" in
+  1|true) BASELINE_ALLOW_AHEAD=1 ;;
+  0|false|'') BASELINE_ALLOW_AHEAD=0 ;;
+  *)
+    echo "REFUSING baseline override: HL_BASELINE_ALLOW_AHEAD must be 0/1 or false/true." >&2
+    exit 2
+    ;;
+esac
+
+# The baseline escape hatch is intentionally awkward. It is accepted only for the exact
+# org named a second time and the exact sorted table list observed by db-check. A bare
+# boolean would turn a one-store recovery decision into a fleet-wide footgun.
+if [[ "$BASELINE_ALLOW_AHEAD" == "1" ]]; then
+  [[ "$BASELINE_ALLOW_AHEAD_ORG" == "$ORG" ]] || {
+    echo "REFUSING baseline override: HL_BASELINE_ALLOW_AHEAD_ORG must equal '$ORG'." >&2
+    exit 2
+  }
+  [[ "$EXPECTED_AHEAD_TABLES" =~ ^[a-z0-9_]+(,[a-z0-9_]+)*$ ]] || {
+    echo "REFUSING baseline override: set an exact comma-separated HL_EXPECTED_AHEAD_TABLES." >&2
+    exit 2
+  }
+fi
 # Same pinned dotenv store provision.sh uses: .enc has no sops-recognized extension, so sops
 # would default to JSON and choke on the leading `#` comment.
 SOPS_DEC="sops --decrypt --input-type dotenv --output-type dotenv"
@@ -81,6 +109,21 @@ hl_oneshot() {
     $(printf ' -e %s' $pg_env) -e HL_PG_PASSWORD="$pw" "$IMAGE_TAG" "$@"
 }
 
+hl_baseline_override() {
+  # Bare Alembic is deliberate: hl db-upgrade has no persistent setting for this escape
+  # hatch. The exception is scoped to this one container invocation and this org's DB.
+  # shellcheck disable=SC2086 # pg_env is deliberately word-split into -e KEY=VALUE pairs
+  docker run --rm --network hl-data --entrypoint alembic \
+    $(printf ' -e %s' $pg_env) -e HL_PG_PASSWORD="$pw" "$IMAGE_TAG" \
+    -x baseline_allow_ahead=1 -x "dims=${HL_EMBEDDING_DIMS:-384}" upgrade head
+}
+
+ahead_tables() {
+  # db-check wording has shipped both with and without a trailing full stop. The exact
+  # table catalog is the security boundary; punctuation is not part of that catalog.
+  sed -n 's/.*account for: \(.*\)$/\1/p' | head -1 | sed 's/[.]$//' | tr -d ' '
+}
+
 echo "planning $ORG"
 # `|| true`: db-plan exits non-zero on an image that does not have the command (anything
 # before this change) and on a store holding a revision this image does not ship. The
@@ -106,6 +149,7 @@ quiesced=0
 rolled=0
 migrated=0
 replicas=1
+baseline_override=0
 # However we leave, an org quiesced below must not be ABANDONED at zero replicas.
 #
 # The two halves are not symmetric, and which one applies is decided by `migrated`:
@@ -149,9 +193,21 @@ if (( pending > 0 )); then
   # deploy every tag built before it — including the rollback an operator reaches for
   # when something has already gone wrong.
   if (( legacy == 0 )); then
-    if ! hl_oneshot db-check; then
-      echo "FAILED: $ORG's schema is ahead of the baseline — see above. Nothing was touched." >&2
-      exit 1
+    check_rc=0
+    check_out="$(hl_oneshot db-check 2>&1)" || check_rc=$?
+    printf '%s\n' "$check_out"
+    if (( check_rc != 0 )); then
+      actual_ahead="$(printf '%s\n' "$check_out" | ahead_tables)"
+      if [[ "$BASELINE_ALLOW_AHEAD" != "1" ]]; then
+        echo "FAILED: $ORG's schema is ahead of the baseline — see above. Nothing was touched." >&2
+        exit 1
+      fi
+      if [[ -z "$actual_ahead" || "$actual_ahead" != "$EXPECTED_AHEAD_TABLES" ]]; then
+        echo "REFUSING baseline override: expected '$EXPECTED_AHEAD_TABLES', observed '${actual_ahead:-unparseable}'. Nothing was touched." >&2
+        exit 2
+      fi
+      baseline_override=1
+      echo "baseline override authorized for $ORG: $actual_ahead"
     fi
   else
     echo "preflight skipped: this image predates db-check"
@@ -184,7 +240,13 @@ if (( pending > 0 )); then
           | sed -n 's/^backed up [^:]*: \([^ ]*\) .*/\1/p')"
 
   echo "migrating $ORG"
-  if ! hl_oneshot db-upgrade; then
+  migration_rc=0
+  if (( baseline_override == 1 )); then
+    hl_baseline_override || migration_rc=$?
+  else
+    hl_oneshot db-upgrade || migration_rc=$?
+  fi
+  if (( migration_rc != 0 )); then
     # The whole series runs in ONE transaction, so the store is unchanged and the dump is
     # untouched insurance rather than something to restore. Say so, or the next operator
     # reaches for db-restore.sh on a database that never moved.
@@ -194,6 +256,12 @@ if (( pending > 0 )); then
   # From here the previous image no longer fits the store, which is what flips the trap
   # above from "restore it" to "roll forward".
   migrated=1
+  # A successful Alembic process is necessary but not sufficient. The store must now be
+  # exactly at the image head and the baseline-ahead condition must be gone before roll.
+  if (( legacy == 0 )); then
+    hl_oneshot db-heads
+    hl_oneshot db-check
+  fi
 fi
 
 printf '%s' "$SPEC" \

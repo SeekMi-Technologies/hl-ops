@@ -59,6 +59,9 @@ echo "backed up $1: {dump} (1MiB, head abc123)"
     _exe(bindir / "sops", '#!/usr/bin/env bash\nprintf "pg_password=hunter2\\n"\n')
     # The smoke loop is 30 tries five seconds apart. Real time is not what is under test.
     _exe(bindir / "sleep", "#!/usr/bin/env bash\nexit 0\n")
+    # macOS has no GNU timeout; the production manager does. Keep the EXIT-trap recovery
+    # path under test by executing the wrapped command immediately.
+    _exe(bindir / "timeout", "#!/usr/bin/env bash\nshift\nexec \"$@\"\n")
     _exe(bindir / "curl", '#!/usr/bin/env bash\nexit "${FAKE_SMOKE_RC:-0}"\n')
     _exe(bindir / "docker", '''#!/usr/bin/env bash
 set -u
@@ -88,7 +91,10 @@ case "$1 ${2:-}" in
         [[ "${FAKE_LEGACY_IMAGE:-0}" == "1" ]] && {
           echo "Usage: hl [OPTIONS] COMMAND [ARGS]..."
           echo "Error: No such command 'db-check'." >&2; exit 2; }
-        echo "db-check says"; exit "${FAKE_CHECK_RC:-0}"
+        if grep -q -- "--entrypoint alembic" "$CALLS"; then
+          echo "clean"; exit 0
+        fi
+        echo "${FAKE_CHECK_OUT:-db-check says}"; exit "${FAKE_CHECK_RC:-0}"
       elif [[ "$*" == *" db-upgrade"* ]]; then
         echo "upgraded"; exit "${FAKE_UPGRADE_RC:-0}"
       fi ;;
@@ -176,6 +182,78 @@ def test_a_store_ahead_of_the_baseline_stops_before_anything_is_touched(rig):
     assert "backup " not in log
     assert "db-upgrade" not in log
     assert "stack deploy" not in log
+
+
+def test_an_exact_store_bound_baseline_override_takes_the_protected_downtime_path(rig):
+    """The escape hatch is not a weaker deploy path. It still checks the catalog finding,
+    quiesces before the backup, runs one bare-Alembic invocation, verifies the resulting
+    head, and only then rolls the candidate with rollback disabled."""
+    tables = "realtime_hangup_outbox,realtime_tool_calls,realtime_turn_outbox,realtime_voice_sessions"
+    check = (
+        "probe: AHEAD OF BASELINE — 4 table(s) the baseline cannot account for: "
+        + tables.replace(",", ", ")
+    )
+    done, log = rig(
+        FAKE_PENDING=10, FAKE_DOWNTIME=1, FAKE_CHECK_RC=1,
+        FAKE_CHECK_OUT=check, HL_BASELINE_ALLOW_AHEAD=1,
+        HL_BASELINE_ALLOW_AHEAD_ORG="probe", HL_EXPECTED_AHEAD_TABLES=tables,
+    )
+    assert done.returncode == 0, done.stderr + done.stdout
+    check_i, down_i, backup_i, migrate_i, deploy_i = _order(
+        log, "db-check", "service scale probe_core=0", "backup probe",
+        "--entrypoint alembic", "stack deploy")
+    assert -1 not in (check_i, down_i, backup_i, migrate_i, deploy_i), log
+    assert check_i < down_i < backup_i < migrate_i < deploy_i, log
+    assert "baseline_allow_ahead=1" in log
+    renders = [ln for ln in log.splitlines() if "bin/render.py" in ln]
+    assert "HL_DEPLOY_NO_ROLLBACK=1" in renders[-1]
+
+
+def test_baseline_override_refuses_a_different_catalog_finding(rig):
+    expected = "realtime_voice_sessions"
+    observed = "realtime_hangup_outbox,realtime_voice_sessions"
+    check = (
+        "probe: AHEAD OF BASELINE — 2 table(s) the baseline cannot account for: "
+        + observed.replace(",", ", ") + "."
+    )
+    done, log = rig(
+        FAKE_PENDING=10, FAKE_DOWNTIME=1, FAKE_CHECK_RC=1,
+        FAKE_CHECK_OUT=check, HL_BASELINE_ALLOW_AHEAD=1,
+        HL_BASELINE_ALLOW_AHEAD_ORG="probe", HL_EXPECTED_AHEAD_TABLES=expected,
+    )
+    assert done.returncode != 0
+    assert "expected 'realtime_voice_sessions'" in done.stderr
+    assert "service scale" not in log
+    assert "backup " not in log
+    assert "--entrypoint alembic" not in log
+    assert "stack deploy" not in log
+
+
+def test_baseline_override_refuses_when_not_bound_to_this_org(rig):
+    done, log = rig(
+        HL_BASELINE_ALLOW_AHEAD=1, HL_BASELINE_ALLOW_AHEAD_ORG="another-org",
+        HL_EXPECTED_AHEAD_TABLES="realtime_voice_sessions",
+    )
+    assert done.returncode != 0
+    assert "must equal 'probe'" in done.stderr
+    assert log == ""
+
+
+def test_baseline_override_accepts_the_workflow_boolean_spelling(rig):
+    done, log = rig(
+        HL_BASELINE_ALLOW_AHEAD="true", HL_BASELINE_ALLOW_AHEAD_ORG="another-org",
+        HL_EXPECTED_AHEAD_TABLES="realtime_voice_sessions",
+    )
+    assert done.returncode != 0
+    assert "must equal 'probe'" in done.stderr
+    assert log == ""
+
+
+def test_baseline_override_rejects_an_ambiguous_boolean_value(rig):
+    done, log = rig(HL_BASELINE_ALLOW_AHEAD="yes")
+    assert done.returncode != 0
+    assert "must be 0/1 or false/true" in done.stderr
+    assert log == ""
 
 
 def test_a_failed_migration_says_the_store_is_unchanged(rig):

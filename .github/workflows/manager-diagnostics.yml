@@ -8,12 +8,42 @@ on:
         required: true
         default: false
         type: boolean
+      rehearse_org:
+        description: "Optional org whose live DB should be rehearsed on a disposable copy"
+        required: false
+        default: ""
+      rehearse_image_tag:
+        description: "Candidate hidden-layer image used for the disposable-copy rehearsal"
+        required: false
+        default: ""
+      baseline_allow_ahead:
+        description: "Allow the copy-only legacy baseline exception"
+        required: true
+        default: false
+        type: boolean
+      expected_ahead_tables:
+        description: "Exact sorted comma-separated tables reported by db-check"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+# A rehearsal reads a frozen copy, but it takes its source backup from the live org.
+# Serialize it with that org's deploy so the snapshot and the subsequent decision cannot
+# race a different rollout. Diagnostics without an org get a run-unique group.
+concurrency:
+  group: deploy-${{ inputs.rehearse_org || github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   inspect:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment: production
     steps:
+      - uses: actions/checkout@v4
+
       - name: Inspect manager disk usage
         env:
           SSH_KEY: ${{ secrets.SSH_KEY }}
@@ -22,6 +52,64 @@ jobs:
           ssh -i key -o StrictHostKeyChecking=accept-new \
             "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
             'df -h / "$HOME"; docker system df; docker service ls; docker node ls'
+
+      - name: Validate rehearsal request
+        if: inputs.rehearse_org != ''
+        env:
+          ORG: ${{ inputs.rehearse_org }}
+          IMAGE_TAG: ${{ inputs.rehearse_image_tag }}
+          BASELINE_ALLOW_AHEAD: ${{ inputs.baseline_allow_ahead }}
+          EXPECTED_AHEAD_TABLES: ${{ inputs.expected_ahead_tables }}
+        run: |
+          [[ "$ORG" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "invalid org slug" >&2; exit 2; }
+          [[ -d "orgs/$ORG" ]] || { echo "unknown org '$ORG'" >&2; exit 2; }
+          [[ "$IMAGE_TAG" =~ ^ghcr\.io/seekmi-technologies/hidden-layer(:[A-Za-z0-9._-]+|@sha256:[a-f0-9]{64})$ ]] \
+            || { echo "image must be an exact hidden-layer tag or digest" >&2; exit 2; }
+          if [[ "$BASELINE_ALLOW_AHEAD" == "true" ]]; then
+            [[ "$EXPECTED_AHEAD_TABLES" =~ ^[a-z0-9_]+(,[a-z0-9_]+)*$ ]] \
+              || { echo "copy-only exception requires an exact table list" >&2; exit 2; }
+          elif [[ -n "$EXPECTED_AHEAD_TABLES" ]]; then
+            echo "expected_ahead_tables requires baseline_allow_ahead=true" >&2
+            exit 2
+          fi
+
+      - name: Rehearse org schema on disposable databases
+        if: inputs.rehearse_org != ''
+        env:
+          ORG: ${{ inputs.rehearse_org }}
+          IMAGE_TAG: ${{ inputs.rehearse_image_tag }}
+          BASELINE_ALLOW_AHEAD: ${{ inputs.baseline_allow_ahead }}
+          EXPECTED_AHEAD_TABLES: ${{ inputs.expected_ahead_tables }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
+        run: |
+          install -m600 /dev/stdin key <<< "$SSH_KEY"
+          case "$BASELINE_ALLOW_AHEAD" in
+            true) baseline_allow_ahead_flag=1 ;;
+            false) baseline_allow_ahead_flag=0 ;;
+            *) echo "invalid baseline_allow_ahead value" >&2; exit 2 ;;
+          esac
+          remote_dir="hl-ops-rehearsal-${GITHUB_RUN_ID}"
+          ssh -i key -o StrictHostKeyChecking=accept-new \
+            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" "mkdir -p '$remote_dir'"
+          rsync -az -e "ssh -i key -o StrictHostKeyChecking=accept-new" \
+            --exclude .git ./ \
+            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:$remote_dir/"
+          ssh -i key -o StrictHostKeyChecking=accept-new \
+            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
+            "export SOPS_AGE_KEY='$SOPS_AGE_KEY'; \
+             work=\"\$HOME/$remote_dir\"; \
+             trap 'rm -rf -- \"\$work\"' EXIT; \
+             cd \"\$work\"; \
+             docker login ghcr.io -u '${{ secrets.GHCR_USER }}' -p '${{ secrets.GHCR_TOKEN }}'; \
+             pg_admin_url=\$(sops --decrypt --input-type dotenv --output-type dotenv bot/secrets.enc \
+               | sed -n 's/^fleetbot_pg_admin_url=//p'); \
+             test -n \"\$pg_admin_url\"; \
+             PG_ADMIN_URL=\"\$pg_admin_url\" \
+             HL_BASELINE_ALLOW_AHEAD='$baseline_allow_ahead_flag' \
+             HL_BASELINE_ALLOW_AHEAD_ORG='$ORG' \
+             HL_EXPECTED_AHEAD_TABLES='$EXPECTED_AHEAD_TABLES' \
+             bin/db-rehearse.sh '$ORG' '$IMAGE_TAG'"
 
       - name: Prune unused images and verify free space
         if: ${{ inputs.prune_unused_images }}

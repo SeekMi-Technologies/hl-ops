@@ -153,6 +153,27 @@ and diffs the result against a clean database. That diff is the only thing that 
 migration which SUCCEEDS onto a wrong shape, which is how a store built by the retired
 boot-DDL path reaches the right head carrying tables a later revision had removed.
 
+### One-store legacy baseline convergence
+
+`AHEAD OF BASELINE` is a decision gate, not a retryable deploy error. If inspection shows
+that an unversioned boot-DDL store is the baseline shape plus a known, later table set:
+
+1. Run **manager diagnostics** with `rehearse_org`, the exact candidate image,
+   `baseline_allow_ahead=true`, and the exact sorted `expected_ahead_tables` printed by
+   `db-check`. The rehearsal backs up the live store, restores it into a disposable DB,
+   applies the one-run Alembic exception there, checks protected row counts, and compares
+   columns, constraints, and indexes with a virgin head database.
+2. Read the result. `IDENTICAL` plus unchanged protected row counts is required; a failed
+   or different rehearsal authorizes nothing.
+3. Run **deploy** for that same org/image with the same boolean and exact table list. The
+   script binds the exception to the org, re-checks the live catalog before mutation,
+   scales the org to zero, takes a fresh backup, runs the one-invocation exception, checks
+   `db-heads` and `db-check`, then rolls with auto-rollback disabled.
+
+The default remains fail-closed. Never set these inputs on a fleet/config push, never use
+an approximate table list, and never substitute database deletion for this path without a
+separate data-retention decision.
+
 ## D. Edit config
 
 - **Most edits (Tier A, live):** the web console at `<org>.hl.<domain>` — connections, tool

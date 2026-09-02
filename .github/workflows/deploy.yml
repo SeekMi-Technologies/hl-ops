@@ -14,6 +14,15 @@ on:
     inputs:
       org: { description: "org slug", required: true }
       image_tag: { description: "full image ref", required: true }
+      baseline_allow_ahead:
+        description: "One-run legacy baseline exception (requires exact table list)"
+        required: true
+        default: false
+        type: boolean
+      expected_ahead_tables:
+        description: "Exact sorted comma-separated tables reported by db-check"
+        required: false
+        default: ""
 
 # Two deploys against one org must not overlap: each now runs `hl db-upgrade` against that
 # org's database before rolling the service. The baseline takes a transaction-scoped advisory
@@ -42,16 +51,29 @@ jobs:
 
       # Resolve (org, image_tag) from whichever trigger fired.
       - id: target
+        env:
+          DISPATCH_ORG: ${{ github.event.client_payload.org }}
+          DISPATCH_IMAGE_TAG: ${{ github.event.client_payload.image_tag }}
+          MANUAL_ORG: ${{ inputs.org }}
+          MANUAL_IMAGE_TAG: ${{ inputs.image_tag }}
+          MANUAL_BASELINE_ALLOW_AHEAD: ${{ inputs.baseline_allow_ahead }}
+          MANUAL_EXPECTED_AHEAD_TABLES: ${{ inputs.expected_ahead_tables }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_SHA: ${{ github.sha }}
         run: |
+          baseline_allow_ahead=0
+          expected_ahead_tables=""
           if [ "${{ github.event_name }}" = "repository_dispatch" ]; then
-            org="${{ github.event.client_payload.org }}"
-            image_tag="${{ github.event.client_payload.image_tag }}"
+            org="$DISPATCH_ORG"
+            image_tag="$DISPATCH_IMAGE_TAG"
           elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            org="${{ inputs.org }}"
-            image_tag="${{ inputs.image_tag }}"
+            org="$MANUAL_ORG"
+            image_tag="$MANUAL_IMAGE_TAG"
+            [ "$MANUAL_BASELINE_ALLOW_AHEAD" = "true" ] && baseline_allow_ahead=1
+            expected_ahead_tables="$MANUAL_EXPECTED_AHEAD_TABLES"
           else
             # A config/secret push: deduce which org dir changed, redeploy at its CURRENT image.
-            org="$(git diff --name-only ${{ github.event.before }} ${{ github.sha }} \
+            org="$(git diff --name-only "$PUSH_BEFORE" "$PUSH_SHA" \
                     | sed -n 's#^orgs/\([^/]*\)/.*#\1#p' | sort -u | head -1)"
             [ -n "$org" ] || { echo "no org dir changed; nothing to deploy"; exit 0; }
             image_tag="CURRENT"   # deploy.sh resolves running image
@@ -62,14 +84,33 @@ jobs:
             echo "unknown org '$org' (no orgs/$org dir); nothing to deploy"
             org=""
           fi
-          echo "org=$org" >> "$GITHUB_OUTPUT"
-          echo "image_tag=$image_tag" >> "$GITHUB_OUTPUT"
+          if [ -n "$org" ] && ! [[ "$org" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+            echo "invalid org slug '$org'" >&2
+            exit 2
+          fi
+          if [ "$baseline_allow_ahead" = 1 ]; then
+            if ! [[ "$expected_ahead_tables" =~ ^[a-z0-9_]+(,[a-z0-9_]+)*$ ]]; then
+              echo "baseline exception requires an exact comma-separated table list" >&2
+              exit 2
+            fi
+          elif [ -n "$expected_ahead_tables" ]; then
+            echo "expected_ahead_tables is only valid with baseline_allow_ahead=true" >&2
+            exit 2
+          fi
+          {
+            echo "org=$org"
+            echo "image_tag=$image_tag"
+            echo "baseline_allow_ahead=$baseline_allow_ahead"
+            echo "expected_ahead_tables=$expected_ahead_tables"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Deploy over SSH
         if: steps.target.outputs.org != ''
         env:
           ORG: ${{ steps.target.outputs.org }}
           IMAGE_TAG: ${{ steps.target.outputs.image_tag }}
+          BASELINE_ALLOW_AHEAD: ${{ steps.target.outputs.baseline_allow_ahead }}
+          EXPECTED_AHEAD_TABLES: ${{ steps.target.outputs.expected_ahead_tables }}
           SSH_KEY: ${{ secrets.SSH_KEY }}
           SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
         run: |
@@ -88,4 +129,7 @@ jobs:
                fi; \
              else IMAGE_TAG='$IMAGE_TAG'; fi; \
              docker login ghcr.io -u '${{ secrets.GHCR_USER }}' -p '${{ secrets.GHCR_TOKEN }}'; \
+             HL_BASELINE_ALLOW_AHEAD='$BASELINE_ALLOW_AHEAD' \
+             HL_BASELINE_ALLOW_AHEAD_ORG='$ORG' \
+             HL_EXPECTED_AHEAD_TABLES='$EXPECTED_AHEAD_TABLES' \
              bin/deploy.sh '$ORG' \"\$IMAGE_TAG\""
