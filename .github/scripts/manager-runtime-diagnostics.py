@@ -20,6 +20,39 @@ STAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\S+)\s+")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 FRAME = re.compile(r'File "([^"\n]+\.py)", line (\d+), in ([\w<>]+)')
 EXCEPTION = re.compile(r"^([\w.]+(?:Error|Exception|Timeout|Exit|Interrupt))(?::|$)")
+PROVIDER_CODES = frozenset((
+    "unknown", "credit_balance_exhausted", "organization_spend_limit_exceeded",
+    "project_spend_limit_exceeded", "organization_usage_limit_exceeded",
+    "insufficient_quota", "rate_limit_exceeded", "slow_down",
+))
+
+
+def provider_metadata(body):
+    """Project the approved provider audit envelope; never echo free-form fields."""
+    match = re.search(r"Realtime session provider rejected request: ([3-5][0-9]{2}) diagnostics=(.*)$", body)
+    if not match:
+        return None
+    try:
+        data = json.loads(match[2])
+    except (ValueError, RecursionError):
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    result = {"status": int(match[1])}
+    for field, allowed in (
+        ("category", ("quota", "rate_limit", "limited")),
+        ("code", PROVIDER_CODES),
+        ("error_type", ("unknown", "insufficient_quota", "rate_limit_error")),
+    ):
+        value = data.get(field)
+        result[field] = value if isinstance(value, str) and value in allowed else "unknown"
+    request_id = data.get("request_id")
+    result["request_id"] = (request_id if isinstance(request_id, str)
+                            and re.fullmatch(r"req_[a-fA-F0-9]{32}", request_id) else "unavailable")
+    # Retry-After is optional; retain numeric delay only in the operator report.
+    delay = data.get("retry_after")
+    result["retry_after_seconds"] = (int(delay) if isinstance(delay, str)
+                                      and re.fullmatch(r"[0-9]{1,9}", delay) else None)
+    return result
 
 
 def scrub(text):
@@ -62,6 +95,9 @@ def diagnostic_line(line, service):
         return {"time": timestamp, "kind": "traceback"}
     # The voice route and sideband log only static text, exception class and status.
     # Reject any richer payload rather than relying on token/PII regexes alone.
+    provider = provider_metadata(body) if service == "mark12_core" else None
+    if provider:
+        return {"time": timestamp, "kind": "realtime_provider", **provider}
     realtime = re.search(
         r"\bRealtime (?:session transport failed|session provider rejected request|"
         r"sideband attachment failed|sideband stopped unexpectedly|"

@@ -14,6 +14,16 @@ on:
     inputs:
       org: { description: "org slug", required: true }
       image_tag: { description: "full image ref", required: true }
+      mark12_core_only:
+        description: "Image-only MARK12 candidate; no shared services or DB migrations"
+        type: boolean
+        default: false
+      expected_current_image:
+        description: "Required exact current digest for MARK12 image-only mode"
+        default: ""
+      expected_build_sha:
+        description: "Required full candidate code SHA for MARK12 image-only mode"
+        default: ""
 
 # Two deploys against one org must not overlap: each now runs `hl db-upgrade` against that
 # org's database before rolling the service. The baseline takes a transaction-scoped advisory
@@ -42,6 +52,7 @@ jobs:
 
       # Resolve (org, image_tag) from whichever trigger fired.
       - id: target
+        if: ${{ !inputs.mark12_core_only }}
         run: |
           if [ "${{ github.event_name }}" = "repository_dispatch" ]; then
             org="${{ github.event.client_payload.org }}"
@@ -65,8 +76,39 @@ jobs:
           echo "org=$org" >> "$GITHUB_OUTPUT"
           echo "image_tag=$image_tag" >> "$GITHUB_OUTPUT"
 
+      - name: Deploy guarded MARK12 image-only candidate
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mark12_core_only }}
+        # Bounded preflight and readiness/rollback polling, with SSH margin.
+        timeout-minutes: 40
+        env:
+          ORG: ${{ inputs.org }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          EXPECTED_IMAGE: ${{ inputs.expected_current_image }}
+          BUILD_SHA: ${{ inputs.expected_build_sha }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
+          GHCR_USER: ${{ secrets.GHCR_USER }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+        run: |
+          [[ "$ORG" == mark12 ]] || { echo 'Image-only mode is restricted to MARK12.' >&2; exit 2; }
+          for image in "$IMAGE_TAG" "$EXPECTED_IMAGE"; do
+            [[ "$image" =~ ^ghcr\.io/seekmi-technologies/hidden-layer@sha256:[a-f0-9]{64}$ ]] \
+              || { echo 'Both images must be immutable hidden-layer digests.' >&2; exit 2; }
+          done
+          [[ "$BUILD_SHA" =~ ^[a-f0-9]{40}$ ]] || { echo 'Full build SHA required.' >&2; exit 2; }
+          install -m600 /dev/stdin key <<< "$SSH_KEY"
+          printf '%s' "$GHCR_TOKEN" | timeout 45 ssh -i key -o StrictHostKeyChecking=accept-new \
+            -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
+            "docker login ghcr.io -u '$GHCR_USER' --password-stdin"
+          timeout 2280 ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+            -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
+            "export SOPS_AGE_KEY='$SOPS_AGE_KEY'; bash -s -- '$IMAGE_TAG' '$EXPECTED_IMAGE' '$BUILD_SHA'" \
+            < .github/scripts/deploy-mark12-candidate.sh
+
       - name: Deploy over SSH
-        if: steps.target.outputs.org != ''
+        if: ${{ !inputs.mark12_core_only && steps.target.outputs.org != '' }}
         env:
           ORG: ${{ steps.target.outputs.org }}
           IMAGE_TAG: ${{ steps.target.outputs.image_tag }}

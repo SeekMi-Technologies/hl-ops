@@ -77,6 +77,38 @@ def test_proxy_logs_expose_categories_not_other_org_requests():
     assert "other-org" not in json.dumps(result) and "secret" not in json.dumps(result)
 
 
+def test_provider_metadata_is_projected_from_allowlisted_fields_only():
+    envelope = {"category": "quota", "code": "credit_balance_exhausted",
+                "error_type": "insufficient_quota", "request_id": "req_" + "a" * 32,
+                "retry_after": None, "message": "private task sk-secret"}
+    line = ('2026-09-03T02:00:00Z | WARNING | voice:260 - '
+            'Realtime session provider rejected request: 429 diagnostics=' + json.dumps(envelope))
+    result = diag.diagnostic_line(line, "mark12_core")
+    assert result["kind"] == "realtime_provider"
+    assert result["code"] == "credit_balance_exhausted" and result["status"] == 429
+    assert result["request_id"] == "req_" + "a" * 32
+    assert "private" not in json.dumps(result) and "sk-secret" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("envelope", [
+    '"private task"', '["private task"]', 'not json private task',
+    '[' * 2000 + '0' + ']' * 2000,
+    json.dumps({"code": ["private task"], "category": "private task",
+                "error_type": "sk-secret", "request_id": "sk-secret", "retry_after": "private task"}),
+])
+def test_provider_metadata_invalid_fields_cannot_leak_or_crash(envelope):
+    result = diag.diagnostic_line(
+        'Realtime session provider rejected request: 429 diagnostics=' + envelope, "mark12_core")
+    assert result["status"] == 429 and result["code"] == "unknown"
+    assert "private task" not in json.dumps(result) and "sk-secret" not in json.dumps(result)
+
+
+def test_provider_metadata_rate_limit_delay_is_retained():
+    result = diag.provider_metadata('Realtime session provider rejected request: 429 diagnostics='
+                                   + json.dumps({"code": "slow_down", "retry_after": "60"}))
+    assert result["code"] == "slow_down" and result["retry_after_seconds"] == 60
+
+
 @pytest.mark.parametrize("failure,expected", [("exit", "docker_exit_1"), ("timeout", "timeout")])
 def test_command_failures_fail_closed_without_raw_buffers(monkeypatch, failure, expected):
     def fail(argv, **kwargs):
