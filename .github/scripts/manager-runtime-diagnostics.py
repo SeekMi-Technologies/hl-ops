@@ -7,6 +7,7 @@ Unrecognized log lines are counted, not published. No third-party dependencies.
 """
 
 import json
+import math
 import re
 import subprocess
 from datetime import datetime, timezone
@@ -71,6 +72,42 @@ def scrub(text):
     return text[:500]
 
 
+def health_metadata(body):
+    """Only fixed outcomes and finite, bounded numeric health timings may escape."""
+    match = re.search(r"Realtime (health probe|event loop) diagnostics=(.*)$", body)
+    if not match or len(match[2]) > 2048:
+        return None
+    try:
+        data = json.loads(match[2])
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+
+    def milliseconds(value):
+        # A day is a diagnostic bound, not a connection or session deadline.
+        return (type(value) in (int, float) and 0 <= value <= 86400000
+                and math.isfinite(value))
+
+    if match[1] == "event loop":
+        lag = data.get("lag_ms")
+        return {"kind": "realtime_loop_lag", "lag_ms": lag} if milliseconds(lag) else None
+    status = data.get("status")
+    outcome = data.get("outcome")
+    durations = data.get("timing_ms")
+    if (type(status) is not int or not 100 <= status <= 599
+            or outcome not in ("response", "error", "http_error", "validation_error", "cancelled")
+            or not isinstance(durations, dict)):
+        return None
+    timings = {
+        name: durations[name]
+        for name in ("pre_handler", "executor_queue", "lookup", "resume", "total")
+        if name in durations and milliseconds(durations[name])
+    }
+    return {"kind": "realtime_health", "status": status, "outcome": outcome,
+            "timing_ms": timings}
+
+
 def diagnostic_line(line, service):
     """Extract structural evidence; default-deny arbitrary application content."""
     line = ANSI.sub("", line)
@@ -98,6 +135,9 @@ def diagnostic_line(line, service):
     provider = provider_metadata(body) if service == "mark12_core" else None
     if provider:
         return {"time": timestamp, "kind": "realtime_provider", **provider}
+    health = health_metadata(body) if service == "mark12_core" else None
+    if health:
+        return {"time": timestamp, **health}
     realtime = re.search(
         r"\bRealtime (?:session transport failed|session provider rejected request|"
         r"sideband attachment failed|sideband stopped unexpectedly|"

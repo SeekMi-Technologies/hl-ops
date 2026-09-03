@@ -16,6 +16,39 @@ spec.loader.exec_module(diag)
 TASK = "a" * 25
 
 
+def test_health_timings_keep_only_numeric_allowlisted_fields():
+    body = 'Realtime health probe diagnostics=' + json.dumps({
+        "status": 200, "outcome": "response", "private": "private-value",
+        "timing_ms": {"pre_handler": 3000.2, "lookup": 42, "total": 3042.2,
+                      "executor_queue": "private-token", "resume": True,
+                      "private": 123},
+    })
+    result = diag.diagnostic_line(body, "mark12_core")
+    assert result == {"time": "", "kind": "realtime_health", "status": 200,
+                      "outcome": "response", "timing_ms": {
+                          "pre_handler": 3000.2, "lookup": 42, "total": 3042.2}}
+    assert diag.diagnostic_line(body, "traefik_traefik") is None
+
+
+@pytest.mark.parametrize("value", [True, "private", -1, float("nan"), float("inf"), 86400001, 10 ** 1000])
+def test_health_diagnostics_reject_non_numeric_or_unbounded_lag(value):
+    assert diag.health_metadata('Realtime event loop diagnostics=' + json.dumps({"lag_ms": value})) is None
+
+
+@pytest.mark.parametrize("payload", ["null", "[]", "{", "[" * 2500,
+                                    '{"status":true,"outcome":"response","timing_ms":{}}',
+                                    '{"status":200,"outcome":"private","timing_ms":{}}'])
+def test_health_diagnostics_reject_invalid_envelopes(payload):
+    assert diag.health_metadata('Realtime health probe diagnostics=' + payload) is None
+
+
+def test_event_loop_diagnostics_keep_only_lag():
+    assert diag.diagnostic_line('Realtime event loop diagnostics={"lag_ms":1234.5,"token":"private"}',
+                                "mark12_core") == {
+        "time": "", "kind": "realtime_loop_lag", "lag_ms": 1234.5,
+    }
+
+
 def test_successful_docker_logs_keeps_stderr(monkeypatch):
     commands = []
 
