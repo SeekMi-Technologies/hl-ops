@@ -94,7 +94,9 @@ def diagnostic_line(line, service):
 
 def run_docker(args):
     try:
-        result = subprocess.run(["docker", *args], capture_output=True, text=True,
+        # The manager's system Python is 3.6: capture_output/text arrived in 3.7.
+        result = subprocess.run(["docker", *args], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, universal_newlines=True,
                                 errors="replace", timeout=TIMEOUT, check=False)
     except subprocess.TimeoutExpired:
         # Never emit timeout partial buffers (they can contain raw log payloads).

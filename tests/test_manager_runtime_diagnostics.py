@@ -19,10 +19,12 @@ TASK = "a" * 25
 def test_successful_docker_logs_keeps_stderr(monkeypatch):
     commands = []
 
-    def run(argv, **kwargs):
+    def run(argv, *, stdout, stderr, universal_newlines, errors, timeout, check):
         commands.append(argv)
-        assert kwargs["capture_output"] and kwargs["timeout"] == 25
-        assert "shell" not in kwargs
+        # Only arguments supported by the manager's observed Python 3.6 runtime.
+        assert stdout == stderr == subprocess.PIPE
+        assert universal_newlines and timeout == 25 and errors == "replace"
+        assert check is False
         if argv[1:3] == ["service", "ps"]:
             return subprocess.CompletedProcess(argv, 0, json.dumps({
                 "ID": TASK, "DesiredState": "Running", "CurrentState": "Running 1 hour ago",
