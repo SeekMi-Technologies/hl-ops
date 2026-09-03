@@ -66,6 +66,9 @@ def test_schema_and_safe_realtime_metadata_survive():
     assert result["schema_error"] == 'relation "realtime_leases" does not exist'
     result = diag.diagnostic_line('2026-09-03T02:00:00Z | WARNING | voice:252 - Realtime session transport failed: ConnectTimeout', "mark12_core")
     assert result["message"].endswith("ConnectTimeout")
+    # Exact message at voice.py:create_realtime_session:260 in the deployed candidate.
+    result = diag.diagnostic_line('2026-09-03T02:00:00Z | WARNING | hidden_layer.console.routers.voice:create_realtime_session:260 - Realtime session provider rejected request: 400', "mark12_core")
+    assert result["message"] == "Realtime session provider rejected request: 400"
 
 
 def test_proxy_logs_expose_categories_not_other_org_requests():

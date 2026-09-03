@@ -63,7 +63,7 @@ def diagnostic_line(line, service):
     # The voice route and sideband log only static text, exception class and status.
     # Reject any richer payload rather than relying on token/PII regexes alone.
     realtime = re.search(
-        r"\bRealtime (?:session transport failed|provider rejected session|"
+        r"\bRealtime (?:session transport failed|session provider rejected request|"
         r"sideband attachment failed|sideband stopped unexpectedly|"
         r"sideband heartbeat failed|provider hangup failed|provider hangup rejected)"
         r": [A-Za-z0-9_. -]{1,80}$", body,
