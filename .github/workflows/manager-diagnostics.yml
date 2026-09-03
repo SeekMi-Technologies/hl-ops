@@ -8,12 +8,32 @@ on:
         required: true
         default: false
         type: boolean
+      mark12_runtime_logs:
+        description: "Read recent MARK12 and ingress error diagnostics (no changes)"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
 
 jobs:
   inspect:
     runs-on: ubuntu-latest
     environment: production
+    timeout-minutes: 10
     steps:
+      - name: Reject mixed read-only and cleanup modes
+        if: ${{ inputs.mark12_runtime_logs && inputs.prune_unused_images }}
+        run: |
+          echo 'Runtime diagnostics cannot be combined with image cleanup.' >&2
+          exit 1
+
+      - uses: actions/checkout@v4
+        if: ${{ inputs.mark12_runtime_logs }}
+        with:
+          persist-credentials: false
+
       - name: Inspect manager disk usage
         env:
           SSH_KEY: ${{ secrets.SSH_KEY }}
@@ -22,6 +42,20 @@ jobs:
           ssh -i key -o StrictHostKeyChecking=accept-new \
             "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
             'df -h / "$HOME"; docker system df; docker service ls; docker node ls'
+
+      # Stream a stdlib-only script to the manager. No files, config, containers,
+      # databases or services are changed there. Raw logs never leave the host.
+      - name: Read MARK12 and ingress runtime diagnostics
+        if: ${{ inputs.mark12_runtime_logs }}
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+        run: |
+          install -m600 /dev/stdin key <<< "$SSH_KEY"
+          ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+            -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" 'python3 -' \
+            < .github/scripts/manager-runtime-diagnostics.py
 
       - name: Prune unused images and verify free space
         if: ${{ inputs.prune_unused_images }}

@@ -1,0 +1,110 @@
+"""No network/Docker. Fixtures mirror Docker JSON rows and Python stderr traces."""
+
+import importlib.util
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location(
+    "runtime_diagnostics", ROOT / ".github/scripts/manager-runtime-diagnostics.py")
+diag = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(diag)
+TASK = "a" * 25
+
+
+def test_successful_docker_logs_keeps_stderr(monkeypatch):
+    commands = []
+
+    def run(argv, **kwargs):
+        commands.append(argv)
+        assert kwargs["capture_output"] and kwargs["timeout"] == 25
+        assert "shell" not in kwargs
+        if argv[1:3] == ["service", "ps"]:
+            return subprocess.CompletedProcess(argv, 0, json.dumps({
+                "ID": TASK, "DesiredState": "Running", "CurrentState": "Running 1 hour ago",
+                "Node": "worker", "Error": ""}), "")
+        return subprocess.CompletedProcess(argv, 0, "irrelevant stdout\n", '\n'.join([
+            '2026-09-03T02:00:00Z Traceback (most recent call last):',
+            '2026-09-03T02:00:00Z   File "/app/voice.py", line 42, in create_session',
+            '2026-09-03T02:00:00Z RuntimeError: private task contents',
+        ]))
+
+    monkeypatch.setattr(diag.subprocess, "run", run)
+    report = diag.collect_service("mark12_core")
+    task = report["tasks"][0]
+    assert task["stderr_lines"] == 3 and task["stdout_omitted"] == 1
+    assert [event["kind"] for event in task["events"]] == ["traceback", "frame", "exception"]
+    assert all(event["stream"] == "stderr" for event in task["events"])
+    assert "private task contents" not in json.dumps(report)
+    assert commands[1] == ["docker", "service", "logs", "--timestamps", "--raw",
+                           "--since", "2h", "--tail", "600", TASK]
+
+
+@pytest.mark.parametrize("payload", [
+    'user said email person@example.com; password=secret',
+    '[parameters: ("private task", "sk-secret")]',
+    '{"transcript":"private task","authorization":"Bearer token"}',
+    '2026-09-03T02:00:00Z | ERROR | hidden_layer.app:42 - private task sk-secret',
+    'ValueError: private task sk-secret',
+    'Realtime session transport failed: {"body":"private task"}',
+])
+def test_application_content_is_not_exported(payload):
+    result = json.dumps(diag.diagnostic_line(payload, "mark12_core"))
+    for value in ("private task", "person@example.com", "sk-secret", "password=secret"):
+        assert value not in result
+
+
+def test_schema_and_safe_realtime_metadata_survive():
+    result = diag.diagnostic_line('sqlalchemy.exc.ProgrammingError: relation "realtime_leases" does not exist', "mark12_core")
+    assert result["type"] == "sqlalchemy.exc.ProgrammingError"
+    assert result["schema_error"] == 'relation "realtime_leases" does not exist'
+    result = diag.diagnostic_line('2026-09-03T02:00:00Z | WARNING | voice:252 - Realtime session transport failed: ConnectTimeout', "mark12_core")
+    assert result["message"].endswith("ConnectTimeout")
+
+
+def test_proxy_logs_expose_categories_not_other_org_requests():
+    result = diag.diagnostic_line('2026-09-03T02:00:00Z ERR error="connection refused" url="https://other-org.test/?key=secret"', "traefik_traefik")
+    assert result["categories"] == ["connection_refused"]
+    assert "other-org" not in json.dumps(result) and "secret" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("failure,expected", [("exit", "docker_exit_1"), ("timeout", "timeout")])
+def test_command_failures_fail_closed_without_raw_buffers(monkeypatch, failure, expected):
+    def fail(argv, **kwargs):
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(argv, 25, output="sk-secret", stderr="private task")
+        return subprocess.CompletedProcess(argv, 1, "", "sk-secret")
+    monkeypatch.setattr(diag.subprocess, "run", fail)
+    result = diag.collect_service("mark12_core")
+    assert result["errors"] == ["task_list:" + expected]
+    assert "sk-secret" not in json.dumps(result)
+
+
+def test_scope_and_task_id_are_not_arbitrary_commands(monkeypatch):
+    with pytest.raises(ValueError):
+        diag.collect_service("other_core")
+    monkeypatch.setattr(diag.subprocess, "run", lambda argv, **kwargs:
+                        subprocess.CompletedProcess(argv, 0, '{"ID":"; rm -rf /"}', ""))
+    assert diag.collect_service("mark12_core")["errors"] == ["task_list:invalid_task_id"]
+
+
+def test_invalid_task_list_is_reported_without_payload(monkeypatch):
+    monkeypatch.setattr(diag.subprocess, "run", lambda argv, **kwargs:
+                        subprocess.CompletedProcess(argv, 0, '["private task"]', ""))
+    assert diag.collect_service("mark12_core")["errors"] == ["task_list:invalid_json"]
+
+
+def test_workflow_is_opt_in_readonly_and_avoids_deploy_push_paths():
+    workflow = (ROOT / ".github/workflows/manager-diagnostics.yml").read_text()
+    assert "inputs.mark12_runtime_logs && inputs.prune_unused_images" in workflow
+    assert "< .github/scripts/manager-runtime-diagnostics.py" in workflow
+    assert "'python3 -'" in workflow
+    assert "persist-credentials: false" in workflow
+    assert "timeout-minutes: 10" in workflow
+    script = (ROOT / ".github/scripts/manager-runtime-diagnostics.py").read_text()
+    for mutation in ("docker exec", "docker update", "docker restart", "docker stack", "docker system prune"):
+        assert mutation not in script
