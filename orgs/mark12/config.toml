@@ -3,11 +3,16 @@
 
 [env]
 
-# The Realtime model may delegate authenticated task execution to this HIDE org.
-HL_REALTIME_HIDE_ENABLED = "true"
+# GPT-Live A0 owns the conversation directly. Tools/delegation and append channels
+# remain disabled until their separate privacy and action-contract review lands.
+HL_REALTIME_PROTOCOL = "live"
+HL_REALTIME_LIVE_MODEL = "gpt-live-1"
+HL_REALTIME_HIDE_ENABLED = "false"
+HL_REALTIME_MAX_SESSION_SECONDS = "900"
+HL_REALTIME_LIVE_DAILY_SECONDS_LIMIT = "7200"
 
-# Keep final voice transcripts useful for debugging while masking common PII and
-# credentials server-side. Raw audio and streaming deltas are never stored.
+# Keep the legacy Realtime fallback redacted. GPT-Live A0 exports only content-free
+# final lifecycle/usage evidence; it never stores audio or transcript fragments.
 HL_REALTIME_TRACE_MODE = "redacted"
 HL_REALTIME_TRANSCRIPTION_MODEL = "gpt-4o-mini-transcribe"
 

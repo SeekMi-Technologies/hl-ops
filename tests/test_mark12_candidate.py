@@ -196,12 +196,34 @@ def test_swarm_automatic_rollback_is_verified_without_an_extra_write(rollout):
 def test_workflow_opt_in_cannot_enter_general_deploy():
     workflow = yaml.load((ROOT / ".github/workflows/deploy.yml").read_text(), Loader=yaml.BaseLoader)
     assert workflow["on"]["workflow_dispatch"]["inputs"]["mark12_core_only"]["default"] == "false"
+    assert workflow["on"]["workflow_dispatch"]["inputs"]["mark12_live_candidate"]["default"] == "false"
+    assert workflow["on"]["push"]["branches"] == ["main"]
     steps = workflow["jobs"]["deploy"]["steps"]
     general = next(step for step in steps if step.get("name") == "Deploy over SSH")
     target = next(step for step in steps if step.get("id") == "target")
     candidate = next(step for step in steps if step.get("name") == "Deploy guarded MARK12 image-only candidate")
-    assert "!inputs.mark12_core_only" in general["if"] and "!inputs.mark12_core_only" in target["if"]
+    live = next(step for step in steps if step.get("name") == "Deploy guarded MARK12 GPT-Live candidate")
+    for step in (general, target):
+        assert "!inputs.mark12_core_only" in step["if"]
+        assert "!inputs.mark12_live_candidate" in step["if"]
     assert "workflow_dispatch" in candidate["if"] and "inputs.mark12_core_only" in candidate["if"]
     assert '"$ORG" == mark12' in candidate["run"]
     assert "rsync" not in candidate["run"] and "bin/deploy.sh" not in candidate["run"]
     assert candidate["timeout-minutes"] == "40"
+    assert "workflow_dispatch" in live["if"] and "inputs.mark12_live_candidate" in live["if"]
+    assert '"$ORG" == mark12' in live["run"]
+    assert "deploy-mark12-live-candidate.sh" in live["run"]
+    assert "rsync" not in live["run"] and "bin/deploy.sh" not in live["run"]
+    assert live["timeout-minutes"] == "40"
+
+
+def test_live_candidate_is_migration_guarded_and_never_touches_shared_services():
+    script = (ROOT / ".github/scripts/deploy-mark12-live-candidate.sh").read_text()
+    assert "service=mark12_core" in script
+    assert "db-plan" in script and "db-check" in script
+    assert "db-backup.sh" in script and "db-upgrade" in script and "db-state" in script
+    assert "services/mark12_core/update?version=" in script
+    assert "other_versions" in script and "shared service state" in script.lower()
+    assert "before_settings" in script and "compatible candidate image" in script
+    assert "embedder.sh" not in script and "secrets.sh" not in script
+    assert "docker stack deploy" not in script and "docker service update" not in script

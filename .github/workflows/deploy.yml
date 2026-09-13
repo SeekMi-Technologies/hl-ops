@@ -9,6 +9,7 @@ on:
   repository_dispatch:
     types: [deploy-org]
   push:
+    branches: ["main"]
     paths: ["orgs/**", "base.toml", "bin/**"]
   workflow_dispatch:
     inputs:
@@ -16,6 +17,10 @@ on:
       image_tag: { description: "full image ref", required: true }
       mark12_core_only:
         description: "Image-only MARK12 candidate; no shared services or DB migrations"
+        type: boolean
+        default: false
+      mark12_live_candidate:
+        description: "MARK12-only GPT-Live candidate with guarded additive migration"
         type: boolean
         default: false
       expected_current_image:
@@ -50,9 +55,18 @@ jobs:
           # and every config push silently skipped its deploy (found 2026-07-15).
           fetch-depth: 0
 
+      - name: Validate candidate mode
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          if [[ "${{ inputs.mark12_core_only }}" == true \
+                && "${{ inputs.mark12_live_candidate }}" == true ]]; then
+            echo 'Select only one MARK12 candidate mode.' >&2
+            exit 2
+          fi
+
       # Resolve (org, image_tag) from whichever trigger fired.
       - id: target
-        if: ${{ !inputs.mark12_core_only }}
+        if: ${{ !inputs.mark12_core_only && !inputs.mark12_live_candidate }}
         run: |
           if [ "${{ github.event_name }}" = "repository_dispatch" ]; then
             org="${{ github.event.client_payload.org }}"
@@ -77,7 +91,7 @@ jobs:
           echo "image_tag=$image_tag" >> "$GITHUB_OUTPUT"
 
       - name: Deploy guarded MARK12 image-only candidate
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mark12_core_only }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mark12_core_only && !inputs.mark12_live_candidate }}
         # Bounded preflight and readiness/rollback polling, with SSH margin.
         timeout-minutes: 40
         env:
@@ -107,8 +121,52 @@ jobs:
             "export SOPS_AGE_KEY='$SOPS_AGE_KEY'; bash -s -- '$IMAGE_TAG' '$EXPECTED_IMAGE' '$BUILD_SHA'" \
             < .github/scripts/deploy-mark12-candidate.sh
 
+      - name: Deploy guarded MARK12 GPT-Live candidate
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mark12_live_candidate && !inputs.mark12_core_only }}
+        timeout-minutes: 40
+        env:
+          ORG: ${{ inputs.org }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          EXPECTED_IMAGE: ${{ inputs.expected_current_image }}
+          BUILD_SHA: ${{ inputs.expected_build_sha }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
+          GHCR_USER: ${{ secrets.GHCR_USER }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+        run: |
+          [[ "$ORG" == mark12 ]] || { echo 'GPT-Live mode is restricted to MARK12.' >&2; exit 2; }
+          for image in "$IMAGE_TAG" "$EXPECTED_IMAGE"; do
+            [[ "$image" =~ ^ghcr\.io/seekmi-technologies/hidden-layer@sha256:[a-f0-9]{64}$ ]] \
+              || { echo 'Both images must be immutable hidden-layer digests.' >&2; exit 2; }
+          done
+          [[ "$BUILD_SHA" =~ ^[a-f0-9]{40}$ ]] || { echo 'Full build SHA required.' >&2; exit 2; }
+          mapfile -t voice < <(python3 - <<'PY'
+          import tomllib
+          with open('orgs/mark12/config.toml', 'rb') as fh:
+              env = tomllib.load(fh)['env']
+          for key in (
+              'HL_REALTIME_PROTOCOL', 'HL_REALTIME_LIVE_MODEL',
+              'HL_REALTIME_HIDE_ENABLED', 'HL_REALTIME_MAX_SESSION_SECONDS',
+              'HL_REALTIME_LIVE_DAILY_SECONDS_LIMIT',
+          ):
+              print(env[key])
+          PY
+          )
+          [[ "${#voice[@]}" == 5 ]] || { echo 'MARK12 voice config is incomplete.' >&2; exit 2; }
+          install -m600 /dev/stdin key <<< "$SSH_KEY"
+          printf '%s' "$GHCR_TOKEN" | timeout 45 ssh -i key -o StrictHostKeyChecking=accept-new \
+            -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
+            "docker login ghcr.io -u '$GHCR_USER' --password-stdin"
+          timeout 2280 ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+            -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
+            "export SOPS_AGE_KEY='$SOPS_AGE_KEY'; bash -s -- '$IMAGE_TAG' '$EXPECTED_IMAGE' \
+             '$BUILD_SHA' '${voice[0]}' '${voice[1]}' '${voice[2]}' '${voice[3]}' '${voice[4]}'" \
+            < .github/scripts/deploy-mark12-live-candidate.sh
+
       - name: Deploy over SSH
-        if: ${{ !inputs.mark12_core_only && steps.target.outputs.org != '' }}
+        if: ${{ !inputs.mark12_core_only && !inputs.mark12_live_candidate && steps.target.outputs.org != '' }}
         env:
           ORG: ${{ steps.target.outputs.org }}
           IMAGE_TAG: ${{ steps.target.outputs.image_tag }}
