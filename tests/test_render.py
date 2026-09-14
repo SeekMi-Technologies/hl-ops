@@ -251,9 +251,9 @@ def test_an_org_can_raise_its_envelope_past_the_fleet_default():
 
 
 # Orgs that declare their own envelope, and what it renders to. Everything else must come out
-# at the fleet value. sandbox keeps 1024 reserved until run_python's OOM preference is live
-# there; then its override goes and so does this entry.
-DECLARED_ENVELOPES = {"sandbox": ("1280M", "1024M")}
+# at the fleet value. Empty since sandbox dropped its 1280/1024 once run_python's child became
+# the OOM killer's first choice; an org that needs an override adds itself here, visibly.
+DECLARED_ENVELOPES: dict[str, tuple[str, str]] = {}
 
 
 def test_every_live_org_renders_the_fleet_envelope_or_its_declared_one():

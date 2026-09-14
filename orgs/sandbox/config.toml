@@ -50,19 +50,9 @@ image_channel = "org"
 # Landlock ABI 4, 12 PASS / 3 RECORD in the real Swarm container.
 node_labels = ["landlock=true"]
 
-# The core's memory envelope, raised for exactly one reason: [code_exec] mem_mb = 512 is
-# an RLIMIT_AS ceiling, and RLIMIT_AS caps ADDRESS SPACE rather than resident memory.
-# matplotlib/numpy/OpenBLAS reserve far more than they touch (a chart peaks near 70 MiB
-# RSS but needs the 512 MiB limit to import at all), and a program may still touch its
-# whole limit — so the core's cap has to clear core + concurrency x mem_mb or the cgroup
-# OOM killer takes this org's bot down along with the runaway child:
-#
-#     340 (core, measured) + 1 x 512 = 852 MiB worst case  ->  768M cannot host it
-#
-# 1024 reserve books that worst case with margin; 1280 limit keeps the kernel's killer
-# off a hair trigger during an import spike. Raising the limit without the reservation is
-# refused by render.py, and rightly: swarm bin-packs on reservations and never on real
-# usage, so an org entitled to 1280 while advertising 640 gets neighbours scheduled onto
-# its node against a number that understates it — the shape of #24.
-core_limit_mb = 1280
-core_reserve_mb = 1024
+# No memory envelope of its own any more — the fleet default (base.toml [fleet], 1280/768)
+# carries CodeAct. This org used to reserve 1024 to book "core + one child touching its whole
+# RLIMIT_AS", which stopped being the right question once the child became the OOM killer's
+# first choice (org/sandbox #603, oom_score_adj=1000 — verified live 2026-09-14: core adj 0,
+# child adj 1000). A runaway now costs the program, not the bot, so the reservation can say
+# what this core actually uses (~650-750 MiB) like every other org.
