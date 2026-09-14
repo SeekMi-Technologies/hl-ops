@@ -95,10 +95,18 @@ push, then `repository_dispatch` → this repo).
 
    Changing the mode needs a remove + create, so a service still in the old `replicated` shape
    is reported and left running rather than rolled mid-deploy; do it deliberately with
-   `bin/embedder.sh <tag> --recreate`. Before that, pre-seed each labelled node's
-   `hl_embedder_cache` volume with the 81 MB model from the node that has it — otherwise each
-   new task downloads it from HuggingFace while the fleet has no embedder, and the outage is
-   that download plus a model load instead of just the load.
+   `bin/embedder.sh <tag> --recreate`. Let each new node's first task download the model itself
+   (235 MB from HuggingFace, well under a minute from the Alibaba boxes).
+
+   **Do not copy a cache volume between nodes without checking it.** fastembed 0.8 first looks
+   for a local snapshot and, when there is no `files_metadata.json`, trusts any snapshot
+   directory that exists — so a partial download (`blobs/*.incomplete`, no `model_optimized.onnx`
+   under `snapshots/`) makes every task exit 1 with `NO_SUCHFILE`, forever, instead of
+   re-downloading. The manager's old `hl_embedder_cache` was exactly that (a download cut off on
+   2026-07-08), and seeding the new nodes from it took the fleet's embedder down for ~12 minutes
+   on 2026-09-14; emptying the volumes let the tasks download and recover. A volume is only
+   seed-worthy if `find -L <mountpoint> -name model_optimized.onnx` prints a 235,052,644-byte
+   file. An empty volume is always safe.
 7. **Keys** — `age-keygen -o age.key`; put the PUBLIC recipient in `.sops.yaml`, the PRIVATE key
    in the `production` GitHub Environment secret `SOPS_AGE_KEY`.
 8. **Shared secrets** — fill `shared/secrets.example.env` → `sops --encrypt … > shared/secrets.enc`;

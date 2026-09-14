@@ -113,7 +113,8 @@ fi
 
 # `docker service update` cannot change a service's mode, so the replicated->global migration is
 # a remove + create: a real (short) outage, and the first task on each newly labelled node
-# re-downloads the 81MB model into that node's own local cache volume. That is an operator's
+# downloads the 235 MB model into that node's own cache volume — leave that volume EMPTY; a
+# copied partial cache crash-loops the task (see README, "Shared embedder"). That is an operator's
 # call to make in a quiet window, NOT something to do in the middle of somebody's org deploy —
 # so the default is to say so and leave the running service alone, keeping CD green.
 MODE="$(docker service inspect "$SERVICE" --format '{{if .Spec.Mode.Global}}global{{else}}replicated{{end}}')"
