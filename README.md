@@ -32,7 +32,9 @@ bin/render.py           authoritative stack generator (base+org → JSON compose
                         computes LANGFUSE_TRACING_ENVIRONMENT=<org> for native Langfuse slicing
 bin/hl-entry.sh         container entrypoint: secret files → HL_* env, then exec argv
 bin/secrets.sh          SOPS → docker secrets (shared | org)
-bin/embedder.sh         shared embedder sidecar ensure/update (idempotent)
+bin/embedder.sh         shared embedder sidecar ensure/update — one task per node
+                        labelled `embedder=true`, idempotent (a matching spec is a no-op,
+                        NOT a roll); `--recreate` for the one-time replicated->global move
 bin/deploy.sh           routine rolling (re)deploy of one org + /readyz smoke
 bin/provision.sh        onboard one org (DB + role + secrets + schema + deploy + admin)
 bin/_pgenv.sh           sourced: HL_PG_* out of the rendered spec + the pg client image
@@ -65,7 +67,38 @@ push, then `repository_dispatch` → this repo).
 4. **Traefik** — `docker stack deploy -c traefik/stack.yml traefik`; hit `https://x.hl.<domain>`
    → Traefik 404 proves routing + TLS.
 5. **Shared datastores** — stand up the shared Postgres + pgvector; note host/port.
-6. **Shared embedder** — `bin/deploy.sh` calls `bin/embedder.sh <image>` automatically. It creates/updates the fleet-wide `embedder` Swarm service on `hl-data`; org cores use `HL_EMBEDDING_BASE_URL=http://embedder:8100/v1`. Set `HL_EMBEDDER_NODE_HOSTNAME` if it should run somewhere other than the manager running the command.
+6. **Shared embedder** — label the shared-services nodes, then let `bin/deploy.sh` keep it
+   alive: it calls `bin/embedder.sh` with `[fleet].embedder_image` from `base.toml` (its own
+   pinned tag — *not* the deploying org's, see below). The service is `global` on `hl-data`,
+   one task per labelled node; org cores reach it by overlay DNS at
+   `HL_EMBEDDING_BASE_URL=http://embedder:8100/v1` — there is no published host port.
+
+   ```
+   docker node update --label-add embedder=true box3
+   docker node update --label-add embedder=true iZrj90f9nb3lghbl578i61Z
+   ```
+
+   Put the label on nodes that are NOT in `[fleet].core_node_labels`, so the embedder and the
+   org cores never compete for the same box. Two things this arrangement is buying, both of
+   which have actually bitten:
+
+   - **It does not roll on somebody else's deploy.** `deploy.sh` used to pass the deploying
+     org's image tag, so the one sidecar all 13 orgs embed through was re-imaged and
+     stop-first rolled several times a day — and ran whatever version the last org happened
+     to deploy. Bumping it is now explicit: edit `[fleet].embedder_image`, run
+     `bin/embedder.sh <tag>` (the value must be built from the same `constraints.txt`, since
+     the fastembed version is what keeps vectors byte-identical).
+   - **Losing one node is not a fleet outage.** It used to be a single replica pinned to the
+     1.87 GiB manager, alongside traefik, fleetbot, shared-postgres and the devboards — the
+     last two invisible to swarm's scheduler. The node global-OOM'd and the kernel killed the
+     embedder, which is always the largest RSS on that box.
+
+   Changing the mode needs a remove + create, so a service still in the old `replicated` shape
+   is reported and left running rather than rolled mid-deploy; do it deliberately with
+   `bin/embedder.sh <tag> --recreate`. Before that, pre-seed each labelled node's
+   `hl_embedder_cache` volume with the 81 MB model from the node that has it — otherwise each
+   new task downloads it from HuggingFace while the fleet has no embedder, and the outage is
+   that download plus a model load instead of just the load.
 7. **Keys** — `age-keygen -o age.key`; put the PUBLIC recipient in `.sops.yaml`, the PRIVATE key
    in the `production` GitHub Environment secret `SOPS_AGE_KEY`.
 8. **Shared secrets** — fill `shared/secrets.example.env` → `sops --encrypt … > shared/secrets.enc`;
@@ -171,23 +204,28 @@ and sizes the core. Each key has a fleet-wide default; the org only states what 
 | `node_role` | `[fleet].core_node_role` (`"worker"`) | `""` drops the constraint entirely (single-node swarm) |
 | `node_hostname` | unset | pin to one box: "this org lives *there*" |
 | `node_labels` | unset | require a node capability: `["landlock=true"]` → `node.labels.landlock==true` |
-| `core_limit_mb` | `[fleet].core_limit_mb` (768) | cgroup cap — exceed it and the kernel OOM-kills the container |
-| `core_reserve_mb` | `[fleet].core_reserve_mb` (640) | what swarm's scheduler bin-packs on |
+| `core_limit_mb` | `[fleet].core_limit_mb` (1280) | cgroup cap — exceed it and the kernel OOM-kills the container |
+| `core_reserve_mb` | `[fleet].core_reserve_mb` (768) | what swarm's scheduler bin-packs on |
 
 Prefer `node_labels` over `node_hostname` when the requirement is a *capability*: a hostname pin
 quietly becomes wrong the day the box is replaced, whereas a label follows the capability
 (`docker node update --label-add landlock=true <node>`).
 
-**The memory envelope.** A core measures 364–530 MiB resident and peaks around 535, so the
-default 768/640 is generous. An org needs more only when it runs something that *reserves*
-address space — today that means CodeAct with matplotlib, where `[code_exec] mem_mb` is an
-`RLIMIT_AS` ceiling rather than an RSS measurement (a chart peaks at ~70 MiB RSS but needs a
-512 MiB address-space limit). A program may still touch its whole limit, so the core's cap has
-to clear `core + mem_mb`: `340 + 512 = 852`, which a 768M org cannot host.
+**The memory envelope.** Measured across the fleet on 2026-09-12: a core's steady anon memory
+averages ~505 MiB, p90 ~645, busiest 658 — its heap grows with use and is not handed back. The
+old 768 limit OOM-killed acme twice without CodeAct (core 603 MiB + nine parallel lark-cli, then
+the core alone at 764). The default is sized to hold the worst core seen plus a lark-cli
+fan-out plus a typical run_python child (`764 + 40 + 150 + 70 ≈ 1024`) with ~256 MiB to grow:
+**1280 limit**. The **768 reservation** stays an honest number — just above p90 steady.
+
+A run_python child that touches its whole `RLIMIT_AS` (512) on top of a busy core does not fit
+any reasonable cap. The app handles that side: the child is the OOM killer's first choice
+(`oom_score_adj=1000`), so the kernel kills the program rather than the bot. Details and the
+revisit threshold live in `base.toml [fleet]`.
 
 Raising `core_limit_mb` **requires** raising `core_reserve_mb` — `render.py` exits non-zero
 otherwise. Swarm bin-packs on reservations and never looks at real usage, so an org with a
-1280M limit still advertising 640M would get neighbours packed onto its node against a number
+1536M limit still advertising 768M would get neighbours packed onto its node against a number
 that understates it, and the node OOMs. That is exactly how #24 happened.
 
 ## E. Rotate a secret

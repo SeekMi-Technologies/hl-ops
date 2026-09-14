@@ -135,17 +135,14 @@ def _secret_defs(
     return defs, mounts
 
 
-# The core's memory envelope. 768/640 is what every org in the fleet has run on; an org only
-# needs more when it runs something that RESERVES address space, which today means CodeAct
-# with matplotlib. RLIMIT_AS caps virtual address space, not resident memory, so
-# [code_exec] mem_mb = 512 does not mean the child uses 512 MiB (measured RSS for a chart:
-# 70 MiB) — but a program CAN touch its whole limit, so the core's cap has to clear
-# core + mem_mb or the cgroup OOM killer takes the org's bot down with the runaway.
-#     340 (core) + 512 (child) = 852  ->  a 768M org cannot host it
-# These are the fallbacks used when base.toml says nothing; see _envelope() for the real
-# resolution order.
-FLEET_LIMIT_MB = 768       # base.toml [fleet].core_limit_mb
-FLEET_RESERVE_MB = 640     # base.toml [fleet].core_reserve_mb
+# The core's memory envelope. The numbers and the measurements behind them live in base.toml
+# [fleet] (1280 limit / 768 reservation since CodeAct went fleet-wide: the core alone reached
+# 764 MiB on acme, and 768 had already OOM-killed it twice). An org needs its own override
+# only for something the fleet default does not cover.
+# These are the fallbacks used when base.toml says nothing; keep them equal to base.toml so a
+# missing key cannot quietly shrink every org. See _envelope() for the resolution order.
+FLEET_LIMIT_MB = 1280      # base.toml [fleet].core_limit_mb
+FLEET_RESERVE_MB = 768     # base.toml [fleet].core_reserve_mb
 CORE_LIMIT_MB = FLEET_LIMIT_MB      # set in main(): fleet default, org [deploy] narrows it
 CORE_RESERVE_MB = FLEET_RESERVE_MB  # ...same for [deploy].core_reserve_mb
 
@@ -154,7 +151,7 @@ def _envelope(fleet: dict, org_deploy: dict, org: str = "<org>") -> tuple[int, i
     """(limit_mb, reserve_mb) for the core: base.toml [fleet] default, org [deploy] override.
 
     Same shape as core_node_role — one fleet-wide number, narrowed per org — so retuning the
-    whole fleet stays a one-line edit (every org currently books ~300 MiB it never touches).
+    whole fleet stays a one-line edit.
 
     Two guards, both fail closed:
 
@@ -162,7 +159,7 @@ def _envelope(fleet: dict, org_deploy: dict, org: str = "<org>") -> tuple[int, i
         never hand out.
       * raising the limit WITHOUT raising the reservation is the dangerous one, because it is
         silent. Swarm bin-packs on reservations only and never looks at real usage, so the org
-        would advertise 640 MiB to the scheduler while being entitled to consume 1280.
+        would advertise 768 MiB to the scheduler while being entitled to consume 2048.
         Neighbours then get packed onto that node against a number that lies, and the node
         OOMs — the shape of #24. Whoever raises a limit has to say what the scheduler should
         believe.
@@ -189,15 +186,15 @@ def _envelope(fleet: dict, org_deploy: dict, org: str = "<org>") -> tuple[int, i
 
 
 PLACEMENT_HOSTNAME = None  # set in main() from orgs/<org>/config.toml [deploy].node_hostname
-PLACEMENT_LABELS = ()      # set in main() from orgs/<org>/config.toml [deploy].node_labels
+PLACEMENT_LABELS = ()      # set in main() from base.toml [fleet].core_node_labels + the org's
 CORE_NODE_ROLE = "worker"  # set in main() from base.toml [fleet].core_node_role (org may override)
 # How swarm replaces the core task. "start-first" keeps the old task serving until the new
 # one passes its healthcheck; "stop-first" (swarm's default, and what this fleet ran before)
 # kills it first and takes a short outage.
 #
 # THE COST OF start-first IS MEMORY, and it is not free on this fleet: during the roll BOTH
-# tasks exist, so the node must satisfy core_reserve_mb TWICE for one org — 1280 MiB at the
-# 640 default. The scheduler bin-packs on reservations and never looks at real usage (#24), so
+# tasks exist, so the node must satisfy core_reserve_mb TWICE for one org — 1536 MiB at the
+# 768 default. The scheduler bin-packs on reservations and never looks at real usage (#24), so
 # on a node already carrying the embedder's 700 MiB reservation this does not fit in 1.8 GiB.
 # The failure mode is benign and loud rather than an outage: the new task stays unschedulable,
 # the OLD one keeps serving, and the deploy fails on the smoke. An org on a tight node can set
@@ -241,6 +238,27 @@ def _placement(role: str | None, hostname: str | None, labels=()) -> dict:
         key, _, value = text.partition("=")
         constraints.append(f"node.labels.{key.rstrip('=')}=={value.lstrip('=')}")
     return {"placement": {"constraints": constraints}} if constraints else {}
+
+
+def _node_labels(fleet: dict, org_deploy: dict) -> tuple[str, ...]:
+    """Node labels a core requires: fleet policy first, then the org's own, de-duplicated.
+
+    Same resolution shape as core_node_role, with one deliberate difference: an org NARROWS
+    this, it cannot widen it. The fleet list is what keeps cores on nodes big enough to honour
+    their own reservation, so letting `orgs/<org>/config.toml` drop it would hand back exactly
+    the failure it exists to prevent (#24). An org that needs a further capability just adds it.
+
+    De-duplication matters because the fleet list and an org's list legitimately overlap —
+    sandbox already declares node_labels = ["landlock=true"] for CodeAct's kernel boundary, and
+    that is a different claim about the same label. Emitting the constraint twice is harmless to
+    swarm but makes the rendered spec a confusing thing to read during an incident.
+    """
+    seen: dict[str, None] = {}
+    for label in tuple(fleet.get("core_node_labels") or ()) + tuple(org_deploy.get("node_labels") or ()):
+        text = str(label).strip()
+        if text:
+            seen.setdefault(text, None)
+    return tuple(seen)
 
 
 def _service(
@@ -331,9 +349,9 @@ def main() -> None:
     global CORE_LIMIT_MB, CORE_RESERVE_MB, UPDATE_ORDER
     ORG, IMAGE_TAG = sys.argv[1], sys.argv[2]
     org_deploy = _load_toml(ROOT / "orgs" / ORG / "config.toml").get("deploy", {})
-    PLACEMENT_HOSTNAME = org_deploy.get("node_hostname")
-    PLACEMENT_LABELS = tuple(org_deploy.get("node_labels") or ())
     fleet = _load_toml(ROOT / "base.toml").get("fleet", {})
+    PLACEMENT_HOSTNAME = org_deploy.get("node_hostname")
+    PLACEMENT_LABELS = _node_labels(fleet, org_deploy)
     CORE_LIMIT_MB, CORE_RESERVE_MB = _envelope(fleet, org_deploy, ORG)
     # Fleet policy, overridable per org. `.get` with the fleet value as default so an org that sets
     # node_role = "" really disables the constraint (distinct from the key being absent).

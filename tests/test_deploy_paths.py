@@ -33,7 +33,10 @@ def rig(tmp_path):
     (repo / "bin").mkdir(parents=True)
     for name in ("deploy.sh", "_pgenv.sh"):
         shutil.copy(ROOT / "bin" / name, repo / "bin" / name)
-    (repo / "base.toml").write_text('[fleet]\ndomain = "example.test"\n', encoding="utf-8")
+    (repo / "base.toml").write_text(
+        '[fleet]\ndomain = "example.test"\nembedder_image = "ghcr.io/probe/hl:pinned"\n',
+        encoding="utf-8",
+    )
     org_dir = repo / "orgs" / "probe"
     org_dir.mkdir(parents=True)
     (org_dir / "config.toml").write_text("[deploy]\n", encoding="utf-8")
@@ -258,4 +261,32 @@ def test_an_unparseable_plan_stops_the_deploy(rig):
                     FAKE_PLAN_RC=1)
     assert done.returncode != 0
     assert "could not plan the migration" in done.stderr
+    assert "stack deploy" not in log
+
+
+def test_the_shared_embedder_gets_the_fleet_pin_not_this_org_s_tag(rig):
+    """The regression that made the fleet-wide sidecar flap.
+
+    deploy.sh used to hand bin/embedder.sh "$IMAGE_TAG" — the tag of whichever org happened to
+    be deploying. Every org carries a different tag, so the ONE embedder every org's memory
+    calls go through was re-imaged and stop-first rolled on every deploy, and its version was
+    whatever org went last (a sandbox deploy off a feature branch put that branch in front of
+    the whole fleet). An org deploy must not touch shared infrastructure.
+    """
+    done, log = rig(FAKE_PENDING=0)
+    assert done.returncode == 0, done.stderr
+    embedder_calls = [ln for ln in log.splitlines() if "embedder.sh" in ln]
+    assert embedder_calls, log
+    assert all("ghcr.io/probe/hl:pinned" in ln for ln in embedder_calls), embedder_calls
+    assert not any("probe-new" in ln for ln in embedder_calls), embedder_calls
+
+
+def test_a_missing_embedder_pin_stops_the_deploy_rather_than_guessing(rig, tmp_path):
+    """Fail closed. Falling back to the org's own tag is exactly the old bug, and it is silent:
+    the deploy goes green while the shared sidecar quietly moves to this org's image."""
+    repo = tmp_path / "hl-ops"
+    (repo / "base.toml").write_text('[fleet]\ndomain = "example.test"\n', encoding="utf-8")
+    done, log = rig(FAKE_PENDING=0)
+    assert done.returncode != 0
+    assert "embedder_image" in done.stderr
     assert "stack deploy" not in log
