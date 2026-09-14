@@ -34,6 +34,10 @@ def build_stack(org: str, image_tag: str, mode: str) -> dict:
     render.ORG = org
     render.IMAGE_TAG = image_tag
     render.PLACEMENT_HOSTNAME = org_deploy.get("node_hostname")
+    # The module global is not reset between calls and defaults to (), so this job used to
+    # render with NO label constraint at all while the docstring above promised the core's
+    # placement policy — including, for sandbox, the landlock label it declares for itself.
+    render.PLACEMENT_LABELS = render._node_labels(fleet, org_deploy)
     render.CORE_NODE_ROLE = org_deploy.get(
         "node_role", fleet.get("core_node_role", "worker")
     )

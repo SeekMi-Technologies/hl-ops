@@ -50,9 +50,13 @@ def test_dry_run_is_private_single_shot_and_reuses_core_identity_wiring():
         "acme",
     ]
     assert service["deploy"]["restart_policy"] == {"condition": "none"}
+    # The module global render.PLACEMENT_LABELS is not reset between calls, so this job used
+    # to render with no label constraint at all while claiming the core's placement policy.
+    # acme carries no hostname pin any more (reservations + the landlock policy place it), so
+    # the job's constraints are exactly the fleet's: worker role AND the landlock label.
     assert service["deploy"]["placement"]["constraints"] == [
         "node.role==worker",
-        "node.hostname==vmi3484979",
+        "node.labels.landlock==true",
     ]
     assert "labels" not in service["deploy"]
     assert service["networks"] == ["data"]

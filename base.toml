@@ -15,17 +15,69 @@ registry = "ghcr.io/seekmi-technologies/hidden-layer"
 # optional [deploy].node_hostname on top of this. Set "" (here, or per-org [deploy].node_role) to
 # drop the constraint — needed on a single-node swarm, where the only node IS the manager.
 core_node_role = "worker"
+# Node LABELS an org core additionally requires — same shape as core_node_role: one fleet-wide
+# policy, narrowed (never widened) by an org's [deploy].node_labels. render.py ANDs the two.
+#
+# "landlock=true" makes the Contabo boxes (vmi*, 8-12 GiB, kernel 6.8) the only place a core may
+# land. That was a capacity decision before it was a CodeAct one: the three Alibaba nodes are
+# ~1.9 GiB and carry work swarm cannot see — the manager has shared-postgres and the devboards,
+# iZrj90f9 has the ola-gateway stack — so a core reservation there is a number that lies and the
+# node global-OOMs (#24, and again on 2026-09-01 when the kernel killed the embedder at 636 MiB
+# RSS while its own cgroup limit was nowhere near). Once CodeAct is on for every org it is ALSO
+# the capability line: those 5.10 kernels have no Landlock, and run_python declines to mount
+# there. If a big node without Landlock is ever added, split capacity into its own label rather
+# than labelling that box "landlock".
+#
+# Freeing the small boxes is the other half: they become the shared-services tier that runs the
+# embedder (see embedder_image below and bin/embedder.sh's embedder=true constraint).
+core_node_labels = ["landlock=true"]
+
+# The image the SHARED embedder runs. Pinned here, deliberately NOT inherited from whichever org
+# happens to deploy: bin/deploy.sh used to hand bin/embedder.sh the deploying org's tag, and
+# because every org carries a different tag that re-imaged the fleet-wide sidecar on every single
+# deploy — a stop-first roll (the model loads at module import, so it serves nothing until it is
+# back) and a shared service whose version was "whatever org deployed last". A sandbox deploy off
+# a feature branch put that branch's image in front of all 13 orgs.
+#
+# BEFORE CHANGING THIS VALUE: what makes the sidecar's vectors byte-identical to the in-process
+# path is the fastembed version + HL_EMBEDDING_MODEL, not the app code — so move it to a tag built
+# from the same constraints.txt, or previously-stored embeddings stop matching new queries.
+# Bumping is an explicit act: edit this line, then run `bin/embedder.sh <tag>` on the manager.
+#
+# main-c3decf6 is the tag the sidecar was already serving when the pin was introduced (an org
+# deploy had rolled it there on 2026-09-12), so pinning it changed placement, not vectors: it
+# carries fastembed 0.8.0 / onnxruntime 1.27.0, the same as every tag since at least 5b718c1,
+# and neither constraints.txt nor memory/embedder_server.py moved in between.
+embedder_image = "ghcr.io/seekmi-technologies/hidden-layer:main-c3decf6"
 
 # The memory envelope every org core gets unless its config.toml [deploy] overrides it.
 # `core_limit_mb` is the cgroup cap (exceed it and the kernel OOM-kills the container);
 # `core_reserve_mb` is what swarm's scheduler bin-packs on — it NEVER looks at real usage, so
 # the reservation is the only thing that stops two cores landing on a node that cannot hold
-# both (#24). A core measures 364-530 MiB resident and peaks around 535, so 768/640 carries a
-# comfortable margin; it also means every org books ~300 MiB it never touches, which is the
-# number to revisit here when the fleet gets tight.
+# both (#24).
+#
+# MEASURED 2026-09-12 (cgroup anon, whole fleet): steady mean ~505 MiB, p90 ~645, busiest 658.
+# The old "364-530, peaks ~535" was true before orgs got busy — a core's heap grows with use
+# and does not hand memory back. acme was cgroup-OOM-killed AT 768 twice without CodeAct:
+# 2026-08-28 (core 603 MiB + nine parallel lark-cli at ~17 MiB each) and 2026-09-07 (the core
+# alone at 764). So the limit has to hold the worst core seen, plus a lark-cli fan-out, plus a
+# typical run_python child:
+#
+#     764 (core) + ~40 (kernel/file) + ~150 (9x lark-cli) + ~70 (child)  ≈  1024
+#
+# 1024 would be zero margin against a heap that was still climbing when it was killed; 1280
+# leaves ~256. It does NOT cover a child touching its whole RLIMIT_AS (512) on top of that —
+# nothing reasonable does. Instead the child is the OOM killer's first choice: the app's
+# code_exec apply_rlimits() sets oom_score_adj=1000 before the sandbox closes, so that case
+# costs the program, not the bot (with adj=0 the kernel picks the biggest process — the core).
+#
+# The reservation stays an honest number rather than the entitlement: 768 sits just above the
+# fleet's p90 steady state. Four Landlock boxes hold ~42 orgs at 768 with one start-first slot
+# each; shared-postgres's max_connections=100 (~4 per org) binds first, at ~22.
+# Revisit when any core's anon passes ~1000 MiB.
 # Raising an org's limit REQUIRES raising its reservation too — render.py refuses otherwise.
-core_limit_mb = 768
-core_reserve_mb = 640
+core_limit_mb = 1280
+core_reserve_mb = 768
 
 [env]
 # Model pins + platform defaults — same for all orgs (shared-config quadrant).

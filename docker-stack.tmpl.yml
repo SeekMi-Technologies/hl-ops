@@ -34,10 +34,11 @@ services:
         # [deploy].node_labels the org requires (a capability claim, e.g. landlock=true).
         constraints: ["node.role==worker"]        # + node.hostname==${NODE_HOSTNAME} when pinned
                                                   # + node.labels.${K}==${V} per node_labels
-      # Reservation is what swarm's scheduler bin-packs on; the limit stays above measured peaks
-      # (a core runs 364–530 MiB, peaks ~535). 768/640 is the FLEET DEFAULT from base.toml
-      # [fleet].core_limit_mb / core_reserve_mb — an org overrides both in its config.toml
-      # [deploy]. Raising the limit without the reservation is refused by render.py.
+      # Reservation is what swarm's scheduler bin-packs on; the limit holds the worst core seen
+      # plus a lark-cli fan-out and a run_python child. 1280/768 is the FLEET DEFAULT from
+      # base.toml [fleet].core_limit_mb / core_reserve_mb (measurements live there) — an org
+      # overrides both in its config.toml [deploy]. Raising the limit without the reservation
+      # is refused by render.py.
       resources: { limits: { memory: ${CORE_LIMIT_MB}M }, reservations: { memory: ${CORE_RESERVE_MB}M } }
       labels:                             # Traefik discovers these → <org>.hl.<domain>
         traefik.enable: "true"

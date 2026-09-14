@@ -20,6 +20,8 @@ _spec = importlib.util.spec_from_file_location("hl_render", ROOT / "bin" / "rend
 render = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(render)
 
+from bot import orggen  # noqa: E402  (stdlib-only module; the template onboarding writes)
+
 
 def test_role_only_when_org_has_no_pin():
     assert render._placement("worker", None) == {
@@ -53,10 +55,18 @@ def test_rendered_core_is_worker_pinned_and_reserves_memory():
         cwd=ROOT, capture_output=True, check=True,
     ).stdout
     deploy = json.loads(out)["services"]["core"]["deploy"]
-    assert deploy["placement"]["constraints"] == ["node.role==worker"]
-    # Reservation is what the scheduler accounts; the limit stays above measured peaks (~535 MiB).
-    assert deploy["resources"]["reservations"]["memory"] == "640M"
-    assert deploy["resources"]["limits"]["memory"] == "768M"
+    # The landlock label is a capacity constraint as much as a CodeAct one: it is carried by
+    # the Contabo boxes (8-12 GiB), and a core reservation on one of the ~1.9 GiB Alibaba nodes
+    # is a number that lies to the scheduler (the manager, box3 and iZrj90f9 all run work swarm
+    # cannot see). base.toml [fleet].core_node_labels.
+    assert deploy["placement"]["constraints"] == [
+        "node.role==worker",
+        "node.labels.landlock==true",
+    ]
+    # Reservation is what the scheduler accounts (above the fleet's p90 steady state); the
+    # limit holds the worst core seen (764 MiB) plus a lark-cli fan-out and a child.
+    assert deploy["resources"]["reservations"]["memory"] == "768M"
+    assert deploy["resources"]["limits"]["memory"] == "1280M"
 
 
 def test_mark12_stays_on_worker_with_proven_shared_postgres_path():
@@ -68,7 +78,32 @@ def test_mark12_stays_on_worker_with_proven_shared_postgres_path():
     assert deploy["placement"]["constraints"] == [
         "node.role==worker",
         "node.hostname==vmi3484979",
+        "node.labels.landlock==true",
     ]
+
+
+def test_the_fleet_label_policy_narrows_and_an_org_cannot_widen_it():
+    """An org's node_labels ADD to the fleet's; they never replace them.
+
+    The fleet list is what keeps a core on a node big enough to honour its own reservation,
+    so an org dropping it would hand back the failure it exists to prevent (#24). sandbox
+    declares landlock=true itself for CodeAct's kernel boundary — a different claim about the
+    same label — and the constraint must still be emitted exactly once.
+    """
+    fleet = {"core_node_labels": ["landlock=true"]}
+    assert render._node_labels(fleet, {}) == ("landlock=true",)
+    assert render._node_labels(fleet, {"node_labels": ["landlock=true"]}) == ("landlock=true",)
+    assert render._node_labels(fleet, {"node_labels": ["gpu=true"]}) == (
+        "landlock=true", "gpu=true",
+    )
+    assert render._node_labels({}, {"node_labels": ["gpu=true"]}) == ("gpu=true",)
+
+    out = subprocess.run(
+        [sys.executable, "bin/render.py", "sandbox", "test:tag"],
+        cwd=ROOT, capture_output=True, check=True,
+    ).stdout
+    constraints = json.loads(out)["services"]["core"]["deploy"]["placement"]["constraints"]
+    assert constraints.count("node.labels.landlock==true") == 1, constraints
 
 
 def test_whatsapp_bearer_is_a_per_org_secret():
@@ -136,15 +171,21 @@ def test_no_labels_renders_exactly_what_it_did_before():
 
 
 def test_the_core_memory_envelope_defaults_to_the_fleet_value():
-    """Every org that says nothing keeps 768/640 — the value the whole fleet runs on."""
-    assert render._envelope({}, {}) == (768, 640)
-    assert (render.CORE_LIMIT_MB, render.CORE_RESERVE_MB) == (768, 640)
+    """Every org that says nothing gets 1280/768 — the fleet value since CodeAct went
+    fleet-wide (base.toml [fleet] has the measurements). The script's own fallback must equal
+    base.toml, or a missing key would quietly shrink every org back to the size that OOM-killed
+    acme."""
+    assert render._envelope({}, {}) == (1280, 768)
+    assert (render.CORE_LIMIT_MB, render.CORE_RESERVE_MB) == (1280, 768)
+    import tomllib
+    fleet = tomllib.loads((ROOT / "base.toml").read_text())["fleet"]
+    assert (fleet["core_limit_mb"], fleet["core_reserve_mb"]) == (
+        render.FLEET_LIMIT_MB, render.FLEET_RESERVE_MB)
 
 
 def test_the_fleet_can_retune_the_default_for_everyone():
-    """Same shape as core_node_role: one number in base.toml [fleet], narrowed per org. Every
-    org books ~300 MiB it never touches, so this is the knob to reach for when the fleet is
-    tight — not fifteen org files."""
+    """Same shape as core_node_role: one number in base.toml [fleet], narrowed per org — the
+    knob to reach for when the fleet is tight, not fifteen org files."""
     assert render._envelope({"core_limit_mb": 640, "core_reserve_mb": 512}, {}) == (640, 512)
 
 
@@ -166,14 +207,20 @@ def test_a_reservation_above_the_limit_is_refused():
 
 def test_raising_the_limit_without_the_reservation_is_refused():
     """The dangerous case, and the silent one. Swarm bin-packs on reservations and NEVER on
-    real usage, so an org entitled to 1280 MiB while still advertising 640 gets neighbours
-    packed onto its node against a number that understates it by 640 MiB — the node then OOMs
+    real usage, so an org entitled to 1536 MiB while still advertising 768 gets neighbours
+    packed onto its node against a number that understates it by 768 MiB — the node then OOMs
     and takes unrelated orgs with it. That is the mechanism behind #24, and the reason this
     fails closed instead of warning."""
     with pytest.raises(SystemExit) as exc:
-        render._envelope({}, {"core_limit_mb": 1280}, "sandbox")
+        render._envelope({}, {"core_limit_mb": 1536}, "sandbox")
     message = str(exc.value)
-    assert "core_reserve_mb" in message and "1280" in message
+    assert "core_reserve_mb" in message and "1536" in message
+
+
+def test_the_fleet_limit_itself_needs_no_org_reservation():
+    """An org that restates the fleet limit is not raising anything, so the guard must not
+    fire — sandbox's 1280 override is exactly this shape once the fleet default reached 1280."""
+    assert render._envelope({}, {"core_limit_mb": 1280}) == (1280, 768)
 
 
 def test_lowering_the_limit_alone_is_allowed():
@@ -182,45 +229,36 @@ def test_lowering_the_limit_alone_is_allowed():
     assert render._envelope({}, {"core_limit_mb": 700, "core_reserve_mb": 600}) == (700, 600)
 
 
-def test_an_org_can_raise_its_envelope_for_code_execution():
-    """A CodeAct org needs more than 768, and the reason is address space rather than
-    memory: [code_exec] mem_mb is RLIMIT_AS, which caps what a child may RESERVE. A chart
-    peaks at 70 MiB RSS but needs a 512 MiB AS limit (matplotlib and numpy reserve far
-    more than they touch). A program can still touch its whole limit, so the core's cap
-    has to clear core + mem_mb or the cgroup OOM killer takes the org's bot down with it:
-
-        340 (core) + 512 (child) = 852  ->  a 768M org cannot host it
+def test_an_org_can_raise_its_envelope_past_the_fleet_default():
+    """The fleet default carries a CodeAct org since 1280 (run_python's child is the OOM
+    killer's first choice, so a runaway costs the program, not the bot). An org that still
+    needs more says BOTH numbers, and both reach the rendered spec.
 
     Rendered end to end through the real script, like the fleet-default test above."""
     import shutil
-    org_dir = ROOT / "orgs" / "envelope-test"
-    shutil.copytree(ROOT / "orgs" / "iris", org_dir, dirs_exist_ok=True)
+    org_dir = _probe_org("envelope-test", "core_limit_mb = 1536\ncore_reserve_mb = 1024")
     try:
-        cfg = org_dir / "config.toml"
-        # iris already has a [deploy] section; append INTO it, or tomllib refuses the
-        # duplicate table.
-        cfg.write_text(cfg.read_text().replace(
-            "[deploy]",
-            "[deploy]\ncore_limit_mb = 1280\ncore_reserve_mb = 1024", 1))
         out = subprocess.run(
             [sys.executable, "bin/render.py", "envelope-test", "test:tag"],
             cwd=ROOT, capture_output=True, check=True,
         ).stdout
         deploy = json.loads(out)["services"]["core"]["deploy"]
-        assert deploy["resources"]["limits"]["memory"] == "1280M"
+        assert deploy["resources"]["limits"]["memory"] == "1536M"
         # The reservation is what the scheduler packs on, so it has to move with the limit.
         assert deploy["resources"]["reservations"]["memory"] == "1024M"
     finally:
         shutil.rmtree(org_dir, ignore_errors=True)
 
 
-def test_every_live_org_still_renders_its_current_envelope():
-    """The blast-radius guard for this whole change: no org in the fleet may have its memory
-    envelope moved by making the envelope configurable. None of them set the keys today, so
-    every one must still come out at the values it is running on right now.
+# Orgs that declare their own envelope, and what it renders to. Everything else must come out
+# at the fleet value. sandbox keeps 1024 reserved until run_python's OOM preference is live
+# there; then its override goes and so does this entry.
+DECLARED_ENVELOPES = {"sandbox": ("1280M", "1024M")}
 
-    Rendered through the real script, once per org dir, so a stray key committed to any
-    orgs/*/config.toml fails here rather than at deploy time."""
+
+def test_every_live_org_renders_the_fleet_envelope_or_its_declared_one():
+    """The blast-radius guard: rendered through the real script, once per org dir, so a stray
+    key committed to any orgs/*/config.toml fails here rather than at deploy time."""
     for org_dir in sorted((ROOT / "orgs").iterdir()):
         if not (org_dir / "config.toml").exists():
             continue
@@ -229,8 +267,9 @@ def test_every_live_org_still_renders_its_current_envelope():
             cwd=ROOT, capture_output=True, check=True,
         ).stdout
         resources = json.loads(out)["services"]["core"]["deploy"]["resources"]
-        assert resources["limits"]["memory"] == "768M", org_dir.name
-        assert resources["reservations"]["memory"] == "640M", org_dir.name
+        limit, reserve = DECLARED_ENVELOPES.get(org_dir.name, ("1280M", "768M"))
+        assert resources["limits"]["memory"] == limit, org_dir.name
+        assert resources["reservations"]["memory"] == reserve, org_dir.name
 
 
 # ── rolling contract: healthcheck + update_config + rollback_config ────────────────────
@@ -274,16 +313,22 @@ def test_core_rolls_start_first_and_rolls_back():
     assert deploy["rollback_config"]["failure_action"] == "pause"
 
 
-def _probe_org(name: str, deploy_lines: str):
-    """A real org config with extra [deploy] keys — copied from a live one, because render.py
-    needs the whole config, not a bare [deploy] table. Same shape as the envelope test above."""
-    import shutil
+def _probe_org(name: str, deploy_lines: str = ""):
+    """A whole org config with extra [deploy] keys, because render.py needs the whole config,
+    not a bare [deploy] table.
 
+    Built from the fleet bot's own CONFIG_TEMPLATE — exactly what onboarding writes for a new
+    org — rather than copied from a live org dir. These tests used to copy orgs/iris; the fleet
+    bot offboarded iris, the copy raised FileNotFoundError, and four tests went red with nothing
+    wrong in render.py. Any live org can be offboarded the same way; the template cannot."""
     org_dir = ROOT / "orgs" / name
-    shutil.copytree(ROOT / "orgs" / "iris", org_dir, dirs_exist_ok=True)
+    org_dir.mkdir(parents=True, exist_ok=True)
     cfg = org_dir / "config.toml"
-    # iris already has a [deploy] section; append INTO it, or tomllib refuses the duplicate.
-    cfg.write_text(cfg.read_text().replace("[deploy]", "[deploy]\n" + deploy_lines, 1))
+    text = orggen.CONFIG_TEMPLATE.format(
+        org=name, domain="example.com", github_repo="https://github.com/example/repo")
+    # The template already has a [deploy] section; append INTO it, or tomllib refuses the
+    # duplicate table.
+    cfg.write_text(text.replace("[deploy]", "[deploy]\n" + deploy_lines, 1))
     return org_dir
 
 
@@ -291,7 +336,7 @@ def test_an_org_can_trade_start_first_back_for_stop_first():
     """The escape hatch, and why it exists.
 
     start-first keeps both tasks alive across a roll, so the node must satisfy
-    core_reserve_mb TWICE for one org. At the 640 default that is 1280 MiB; `sandbox` reserves
+    core_reserve_mb TWICE for one org. At the 768 default that is 1536 MiB; `sandbox` reserves
     1024, so a start-first roll of sandbox needs 2048 MiB free on one node. The scheduler packs
     on reservations and never looks at real usage (#24), so on a box already carrying the
     embedder's 700 MiB reservation that does not fit.

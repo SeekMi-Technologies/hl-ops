@@ -41,12 +41,13 @@ HL_WA_BRIDGE_URL = "http://acme-wa:8091"
 # HL_PUBLIC_URL = "https://acme.hl.<DOMAIN>"
 
 [deploy]
-# RAM-tight fleet: pin this org to its own node so two cores never co-schedule
-# and OOM (see render.py). worker node.
-node_hostname = "vmi3484979"
-# ...and say WHY that node, not just which one. CodeAct's kernel boundary needs Landlock,
-# which vmi3484979 has (6.8, ABI 4) and the two Alibaba Cloud Linux workers do not (5.10,
-# ENOSYS). The hostname above already places this org correctly today; the label is what
-# keeps the placement true after the fleet changes shape. Requires the node to carry it:
-#     docker node update --label-add landlock=true vmi3484979
+# No hostname pin. It dated from the RAM-tight 1.8 GiB fleet ("pin this org to its own node so
+# two cores never co-schedule"); reservations and the fleet's landlock policy do that job now,
+# and a pin would keep this org down whenever vmi3484979 is drained for maintenance.
+# acme-wa stays pinned there (its session volume is node-local) — the core reaches it over the
+# swarm-scoped acme_backend overlay from whichever Landlock box it lands on.
+#
+# CodeAct's kernel boundary needs Landlock, which the Contabo boxes have (6.8, ABI 4) and the
+# Alibaba Cloud Linux nodes do not (5.10, ENOSYS). base.toml [fleet].core_node_labels already
+# requires it fleet-wide; this org says so too because it is a claim about CodeAct, not capacity.
 node_labels = ["landlock=true"]

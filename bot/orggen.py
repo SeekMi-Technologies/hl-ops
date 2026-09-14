@@ -47,11 +47,11 @@ image_channel = "main"
 # No node pin: swarm places by memory reservation (render.py). Add node_hostname
 # here only if this org must live on a specific box, or node_labels to require a
 # node CAPABILITY instead (e.g. node_labels = ["landlock=true"]).
-# The core's memory envelope defaults to base.toml [fleet] (768M limit / 640M
+# The core's memory envelope defaults to base.toml [fleet] (1280M limit / 768M
 # reservation). Override BOTH together if this org needs more — render.py refuses a
 # raised limit without a matching reservation, because swarm places on reservations
 # and would otherwise pack neighbours against a number that understates this org:
-#   core_limit_mb = 1280
+#   core_limit_mb = 1536
 #   core_reserve_mb = 1024
 """
 

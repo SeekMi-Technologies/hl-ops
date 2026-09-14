@@ -50,8 +50,21 @@ DOMAIN="$(sed -n 's/^[[:space:]]*domain[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1
 : "${DOMAIN:=<DOMAIN>}"
 
 # Ensure the shared embedder exists before any org stack points HL_EMBEDDING_BASE_URL at it.
-# The helper is idempotent: it creates the sidecar once, then image-bumps it with deploys.
-"$HERE/bin/embedder.sh" "$IMAGE_TAG"
+#
+# NOT "$IMAGE_TAG". This line used to hand the helper the tag of whichever org was deploying, and
+# since every org carries its own tag that re-imaged the FLEET-WIDE sidecar on every deploy — a
+# stop-first roll of a process that loads its model at import and so serves nothing until it is
+# back, several times a day, plus a shared service whose version was "whatever org deployed
+# last" (a sandbox deploy off a feature branch put that branch in front of all 13 orgs). The
+# embedder is a fleet decision and gets a fleet-pinned tag; bumping it is an explicit act
+# (edit base.toml, run bin/embedder.sh). With the helper now idempotent this call is a no-op on
+# the routine deploy, which is the point: an org deploy must not touch shared infrastructure.
+EMBEDDER_IMAGE="$(sed -n 's/^[[:space:]]*embedder_image[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$HERE/base.toml" | head -1)"
+if [ -z "$EMBEDDER_IMAGE" ]; then
+  echo "base.toml [fleet].embedder_image is unset; refusing to fall back to this org's tag" >&2
+  exit 1
+fi
+"$HERE/bin/embedder.sh" "$EMBEDDER_IMAGE"
 
 # Refresh secrets (a config/secret edit may have changed them; no-op if unchanged in effect).
 "$HERE/bin/secrets.sh" org "$ORG"
