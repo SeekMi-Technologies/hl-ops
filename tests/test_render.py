@@ -272,6 +272,31 @@ def test_every_live_org_renders_the_fleet_envelope_or_its_declared_one():
         assert resources["reservations"]["memory"] == reserve, org_dir.name
 
 
+# CodeAct is a fleet default (base.toml [env]). Orgs that opt out of a switch, and the value
+# they render instead. Empty today; an org that must not have it adds itself here, visibly.
+CODEACT_OPT_OUTS: dict[str, dict[str, str]] = {}
+CODEACT_FLAGS = ("HL_CODE_EXEC_ENABLED", "HL_CODE_EXEC_DEFAULT_ON",
+                 "HL_CODE_EXEC_BRIDGE_ENABLED", "HL_CLI_SANDBOX_ENABLED")
+
+
+def test_every_live_org_renders_codeact_on_or_its_declared_opt_out():
+    """`upgrade all` turns CodeAct on BY ITSELF only if every org's rendered env carries all
+    four switches: the deployment half alone mounts nothing (the console toggle is an absent
+    row, i.e. off), and HL_CODE_EXEC_DEFAULT_ON is what makes the app seed that row. Rendered
+    through the real script per org dir, so an org-level override cannot slip in unseen."""
+    for org_dir in sorted((ROOT / "orgs").iterdir()):
+        if not (org_dir / "config.toml").exists():
+            continue
+        out = subprocess.run(
+            [sys.executable, "bin/render.py", org_dir.name, "test:tag"],
+            cwd=ROOT, capture_output=True, check=True,
+        ).stdout
+        env = json.loads(out)["services"]["core"]["environment"]
+        for flag in CODEACT_FLAGS:
+            want = CODEACT_OPT_OUTS.get(org_dir.name, {}).get(flag, "true")
+            assert env.get(flag) == want, (org_dir.name, flag, env.get(flag))
+
+
 # ── rolling contract: healthcheck + update_config + rollback_config ────────────────────
 #
 # None of this existed before the one-track cutover. The org core carried no healthcheck and

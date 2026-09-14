@@ -14,26 +14,9 @@ HL_INGEST_BRANCH = "main"
 # Browser origin allowed to call the API (the org's own console).
 HL_CORS_ORIGINS = "https://sandbox.hl.olatech.ai"
 
-# --- CodeAct. This org exists to exercise it; every other org leaves both off. ---
-# The DEPLOYMENT half of the switch. The org half is the "Code actions" toggle in the
-# console, and BOTH have to be on: the same predicate gates the capability block and the
-# mount, so a toggle without this would report success and change nothing. This alone
-# still does not mount the tool — the host must also pass the functional sandbox probe,
-# and a node without Landlock gets no tool rather than a weaker one.
-HL_CODE_EXEC_ENABLED = "true"
-# Confine lark-cli with the same helper (the `cli` profile: Landlock + uid drop + rlimits,
-# then execv — no seccomp, network intact). Note it fails OPEN, the opposite of
-# run_python: an incapable node keeps today's behaviour plus a warning.
-HL_CLI_SANDBOX_ENABLED = "true"
-# Phase 2, the bridge: read-only tool access from INSIDE a run_python program. A third
-# switch rather than a widening of the first, because compute-only is a sandbox that
-# cannot touch the org's data at all and reaching that data from generated code is a
-# further decision — it should not arrive free with a deploy that only meant arithmetic.
-# Every in-code call re-runs the four predicates the JSON tool path runs; anything that is
-# not an AUTO-tier data:read is refused with a catchable NeedsApproval (R3.2, ruling A').
-# On here because this is the org that exists to exercise CodeAct; every other org leaves
-# it unset, which reads as false.
-HL_CODE_EXEC_BRIDGE_ENABLED = "true"
+# CodeAct's switches (HL_CODE_EXEC_ENABLED, _DEFAULT_ON, _BRIDGE_ENABLED, HL_CLI_SANDBOX_ENABLED)
+# are fleet-wide in base.toml [env] since 2026-09-14 — this org no longer needs its own copy.
+# An org that must NOT have CodeAct overrides here, e.g. HL_CODE_EXEC_ENABLED = "false".
 
 [deploy]
 # image_channel: "main" (default — follows the shared fleet image via `upgrade all`)

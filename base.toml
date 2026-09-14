@@ -115,3 +115,27 @@ HL_COOKIE_SECURE = "true"
 HL_LANGFUSE_HOST = "https://us.cloud.langfuse.com"
 OTEL_ATTRIBUTE_COUNT_LIMIT = "100000"
 HL_LOG_LEVEL = "INFO"
+
+# --- CodeAct, fleet-wide (2026-09-14). Four switches, one decision. ---
+# Every org core runs on a landlock=true box (core_node_labels above), so the kernel boundary
+# run_python needs exists everywhere a core can land; a node without it still gets no tool
+# rather than a weaker one. Images that predate CodeAct ignore these (Settings extra=ignore),
+# so this line can ship before the fleet is upgraded — each org picks them up on its next
+# deploy, i.e. `upgrade all`.
+#
+# The DEPLOYMENT half — the fleet kill switch. Any confirmed read of /run/secrets/* or any
+# outbound socket from a child: set "false" here and every org loses the tool on redeploy.
+HL_CODE_EXEC_ENABLED = "true"
+# The ORG half's DEFAULT. The console "Code actions" toggle is a row in each org's database,
+# and an absent row reads as off; with this on, an org that has never touched the toggle boots
+# with it ON. An org that switched it off keeps it off — the app only ever inserts a missing
+# row, never overwrites one. This is what makes `upgrade all` turn CodeAct on by itself.
+HL_CODE_EXEC_DEFAULT_ON = "true"
+# Phase 2, the bridge: read-only tool access from INSIDE a run_python program. Every in-code
+# call re-runs the four predicates the JSON tool path runs; anything that is not an AUTO-tier
+# data:read is refused with a catchable NeedsApproval (R3.2, ruling A').
+HL_CODE_EXEC_BRIDGE_ENABLED = "true"
+# Confine lark-cli with the same helper (the `cli` profile: Landlock + uid drop + rlimits,
+# then execv — no seccomp, network intact). Fails OPEN, the opposite of run_python: an
+# incapable node keeps today's behaviour plus a warning.
+HL_CLI_SANDBOX_ENABLED = "true"
