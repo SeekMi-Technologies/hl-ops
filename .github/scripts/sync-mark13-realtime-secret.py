@@ -5,8 +5,6 @@ only file this program writes is SOPS ciphertext.  This is deliberately hard-cod
 the MARK12 -> MARK13 pre-production transition; it is not a general cross-tenant secret
 copy primitive.
 """
-from __future__ import annotations
-
 import json
 import os
 import subprocess
@@ -18,16 +16,17 @@ class SyncError(RuntimeError):
     """A fail-closed validation or SOPS error."""
 
 
-def _sops(*args: str, stdin: bytes | None = None, age_key: str) -> bytes:
+def _sops(*args, stdin=None, age_key):
     env = {
         "HOME": os.environ.get("HOME", "/tmp"),
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
         "SOPS_AGE_KEY": age_key,
     }
-    result = subprocess.run(
+    result = subprocess.run(  # noqa: UP022 - manager ships Python 3.6
         ["sops", *args],
         input=stdin,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         check=False,
         env=env,
     )
@@ -37,9 +36,9 @@ def _sops(*args: str, stdin: bytes | None = None, age_key: str) -> bytes:
     return result.stdout
 
 
-def _parse_dotenv(raw: bytes) -> tuple[list[str], dict[str, str]]:
-    order: list[str] = []
-    values: dict[str, str] = {}
+def _parse_dotenv(raw):
+    order = []
+    values = {}
     for line in raw.decode().splitlines():
         if not line or line.startswith("#"):
             continue
@@ -53,13 +52,13 @@ def _parse_dotenv(raw: bytes) -> tuple[list[str], dict[str, str]]:
     return order, values
 
 
-def _required(values: dict[str, str], keys: tuple[str, ...], label: str) -> None:
+def _required(values, keys, label):
     missing = [key for key in keys if not values.get(key)]
     if missing:
         raise SyncError(f"{label} is missing required fields: {', '.join(missing)}")
 
 
-def main() -> int:
+def main():
     if len(sys.argv) != 5:
         raise SyncError(
             "usage: sync-mark13-realtime-secret.py PAYLOAD MARK12_ENC MARK13_ENC OUT_ENC"

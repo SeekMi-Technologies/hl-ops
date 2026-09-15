@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import subprocess
@@ -14,6 +15,10 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / ".github/scripts/sync-mark13-realtime-secret.py"
 WORKFLOW = ROOT / ".github/workflows/mark13-realtime-secret.yml"
+
+
+def test_remote_sync_script_parses_as_manager_python_36():
+    ast.parse(SCRIPT.read_text(), filename=str(SCRIPT), feature_version=(3, 6))
 
 
 def _write_fake_sops(path: Path) -> None:
