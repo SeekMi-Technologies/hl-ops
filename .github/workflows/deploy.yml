@@ -9,11 +9,22 @@ on:
   repository_dispatch:
     types: [deploy-org]
   push:
+    branches: ["main"]
     paths: ["orgs/**", "base.toml", "bin/**"]
   workflow_dispatch:
     inputs:
       org: { description: "org slug", required: true }
       image_tag: { description: "full image ref", required: true }
+      mark13_live_candidate:
+        description: "MARK13-only GPT-Live A1 candidate; no shared-service rollout"
+        type: boolean
+        default: false
+      expected_current_image:
+        description: "Required exact current MARK13 image digest"
+        default: ""
+      expected_build_sha:
+        description: "Required full candidate code SHA"
+        default: ""
 
 # Two deploys against one org must not overlap: each now runs `hl db-upgrade` against that
 # org's database before rolling the service. The baseline takes a transaction-scoped advisory
@@ -42,6 +53,7 @@ jobs:
 
       # Resolve (org, image_tag) from whichever trigger fired.
       - id: target
+        if: ${{ !inputs.mark13_live_candidate }}
         run: |
           if [ "${{ github.event_name }}" = "repository_dispatch" ]; then
             org="${{ github.event.client_payload.org }}"
@@ -65,8 +77,89 @@ jobs:
           echo "org=$org" >> "$GITHUB_OUTPUT"
           echo "image_tag=$image_tag" >> "$GITHUB_OUTPUT"
 
+      - name: Deploy guarded MARK13 GPT-Live A1 candidate
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mark13_live_candidate }}
+        timeout-minutes: 40
+        env:
+          ORG: ${{ inputs.org }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          EXPECTED_IMAGE: ${{ inputs.expected_current_image }}
+          BUILD_SHA: ${{ inputs.expected_build_sha }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
+          GHCR_USER: ${{ secrets.GHCR_USER }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+        run: |
+          [[ "$ORG" == mark13 ]] || { echo 'GPT-Live A1 mode is restricted to MARK13.' >&2; exit 2; }
+          for image in "$IMAGE_TAG" "$EXPECTED_IMAGE"; do
+            [[ "$image" =~ ^ghcr\.io/seekmi-technologies/hidden-layer@sha256:[a-f0-9]{64}$ ]] \
+              || { echo 'Both images must be immutable hidden-layer digests.' >&2; exit 2; }
+          done
+          [[ "$BUILD_SHA" =~ ^[a-f0-9]{40}$ ]] || { echo 'Full build SHA required.' >&2; exit 2; }
+          mapfile -t voice < <(python3 - <<'PY'
+          import tomllib
+          with open('orgs/mark13/config.toml', 'rb') as fh:
+              env = tomllib.load(fh)['env']
+          for key in (
+              'HL_REALTIME_PROTOCOL', 'HL_REALTIME_LIVE_MODEL',
+              'HL_REALTIME_HIDE_ENABLED', 'HL_REALTIME_MAX_SESSION_SECONDS',
+              'HL_REALTIME_LIVE_DAILY_SECONDS_LIMIT', 'HL_GITHUB_AUTHORS',
+          ):
+              print(env[key])
+          PY
+          )
+          [[ "${#voice[@]}" == 6 ]] || { echo 'MARK13 GPT-Live A1 config is incomplete.' >&2; exit 2; }
+          [[ "$GHCR_USER" =~ ^[A-Za-z0-9_.-]+$ ]] \
+            || { echo 'GHCR user contains unsafe characters.' >&2; exit 2; }
+          install -m600 /dev/stdin key <<< "$SSH_KEY"
+          printf '%s' "$GHCR_TOKEN" | timeout 45 ssh -i key -o StrictHostKeyChecking=accept-new \
+            -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
+            "docker login ghcr.io -u '$GHCR_USER' --password-stdin"
+          bundle="$(mktemp -d "$RUNNER_TEMP/mark13-live.XXXXXX")"
+          install -m700 .github/scripts/deploy-mark13-live-candidate.sh \
+            "$bundle/deploy-mark13-live-candidate.sh"
+          export VOICE_PROTOCOL="${voice[0]}" VOICE_MODEL="${voice[1]}" \
+            VOICE_HIDE_ENABLED="${voice[2]}" VOICE_MAX_SECONDS="${voice[3]}" \
+            VOICE_DAILY_SECONDS="${voice[4]}" VOICE_GITHUB_AUTHORS="${voice[5]}"
+          export PGENV_SHA="$(sha256sum bin/_pgenv.sh | cut -d' ' -f1)"
+          python3 - "$bundle/payload.json" <<'PY'
+          import json
+          import os
+          import sys
+
+          with open(sys.argv[1], "w", encoding="utf-8") as handle:
+              json.dump(
+                  {
+                      "candidate": os.environ["IMAGE_TAG"],
+                      "expected": os.environ["EXPECTED_IMAGE"],
+                      "build_sha": os.environ["BUILD_SHA"],
+                      "protocol": os.environ["VOICE_PROTOCOL"],
+                      "live_model": os.environ["VOICE_MODEL"],
+                      "hide_enabled": os.environ["VOICE_HIDE_ENABLED"],
+                      "max_seconds": os.environ["VOICE_MAX_SECONDS"],
+                      "daily_seconds": os.environ["VOICE_DAILY_SECONDS"],
+                      "github_authors": json.loads(os.environ["VOICE_GITHUB_AUTHORS"]),
+                      "pgenv_sha": os.environ["PGENV_SHA"],
+                      "sops_age_key": os.environ["SOPS_AGE_KEY"],
+                  },
+                  handle,
+                  separators=(",", ":"),
+                  sort_keys=True,
+              )
+          PY
+          chmod 600 "$bundle/payload.json"
+          tar -C "$bundle" -cf - deploy-mark13-live-candidate.sh payload.json \
+            | timeout 2280 ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+              -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
+              "work=\$(mktemp -d /tmp/mark13-live.XXXXXX); \
+               trap 'rm -rf \"\$work\"' EXIT; \
+               tar -xf - -C \"\$work\"; \
+               bash \"\$work/deploy-mark13-live-candidate.sh\" \"\$work/payload.json\""
+
       - name: Deploy over SSH
-        if: steps.target.outputs.org != ''
+        if: ${{ !inputs.mark13_live_candidate && steps.target.outputs.org != '' }}
         env:
           ORG: ${{ steps.target.outputs.org }}
           IMAGE_TAG: ${{ steps.target.outputs.image_tag }}
