@@ -19,6 +19,10 @@ on:
         description: "MARK13-only GPT-Live A1 candidate; no shared-service rollout"
         type: boolean
         default: false
+      mark13_allow_live_migration:
+        description: "Authorize the single reviewed MARK13 GPT-Live additive migration"
+        type: boolean
+        default: false
       expected_current_image:
         description: "Required exact current MARK13 image digest"
         default: ""
@@ -85,6 +89,7 @@ jobs:
           IMAGE_TAG: ${{ inputs.image_tag }}
           EXPECTED_IMAGE: ${{ inputs.expected_current_image }}
           BUILD_SHA: ${{ inputs.expected_build_sha }}
+          ALLOW_MIGRATION: ${{ inputs.mark13_allow_live_migration }}
           SSH_KEY: ${{ secrets.SSH_KEY }}
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_HOST: ${{ secrets.SSH_HOST }}
@@ -124,6 +129,7 @@ jobs:
             VOICE_HIDE_ENABLED="${voice[2]}" VOICE_MAX_SECONDS="${voice[3]}" \
             VOICE_DAILY_SECONDS="${voice[4]}" VOICE_GITHUB_AUTHORS="${voice[5]}"
           export PGENV_SHA="$(sha256sum bin/_pgenv.sh | cut -d' ' -f1)"
+          export DBBACKUP_SHA="$(sha256sum bin/db-backup.sh | cut -d' ' -f1)"
           python3 - "$bundle/payload.json" <<'PY'
           import json
           import os
@@ -135,6 +141,7 @@ jobs:
                       "candidate": os.environ["IMAGE_TAG"],
                       "expected": os.environ["EXPECTED_IMAGE"],
                       "build_sha": os.environ["BUILD_SHA"],
+                      "allow_migration": os.environ["ALLOW_MIGRATION"],
                       "protocol": os.environ["VOICE_PROTOCOL"],
                       "live_model": os.environ["VOICE_MODEL"],
                       "hide_enabled": os.environ["VOICE_HIDE_ENABLED"],
@@ -142,6 +149,7 @@ jobs:
                       "daily_seconds": os.environ["VOICE_DAILY_SECONDS"],
                       "github_authors": json.loads(os.environ["VOICE_GITHUB_AUTHORS"]),
                       "pgenv_sha": os.environ["PGENV_SHA"],
+                      "dbbackup_sha": os.environ["DBBACKUP_SHA"],
                       "sops_age_key": os.environ["SOPS_AGE_KEY"],
                   },
                   handle,
