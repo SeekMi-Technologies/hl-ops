@@ -90,6 +90,7 @@ def test_candidate_script_is_migration_guarded_and_preserves_shared_services():
     assert "db-state" in source
     assert "db-backup.sh" in source and "db-upgrade" in source
     assert "allow_migration" in source and "separately authorized migration" in source
+    assert "c8c039912f27" in source
     assert "d10448a4e08f" in source and "a1f6c03d82be" in source
     assert "services/mark13_core/update?version=" in source
     assert "other_versions" in source and "shared service state" in source.lower()
@@ -207,9 +208,11 @@ hl_pg_password() { printf '%s' 'fixture-password'; }
                 "old_sha": old_build_sha,
                 "fail_candidate": fail_candidate,
                 "pending": pending,
-                "db_applied": db_applied or (
-                    "d10448a4e08f" if pending else "a1f6c03d82be"
-                ),
+                "db_applied": db_applied or {
+                    0: "a1f6c03d82be",
+                    1: "d10448a4e08f",
+                    2: "c8c039912f27",
+                }.get(pending, "unexpected-revision"),
                 "db_head": "a1f6c03d82be",
                 "backups": [],
                 "migrations": [],
@@ -354,13 +357,19 @@ hl_pg_password() { printf '%s' 'fixture-password'; }
                     f"downtime=0\nahead=\napplied={state['db_applied']}"
                 )
             elif command == "db-upgrade":
-                if (state["db_applied"] != "d10448a4e08f"
-                        or state["db_head"] != "a1f6c03d82be"
-                        or state["pending"] != 1):
+                if state["db_head"] != "a1f6c03d82be":
+                    raise SystemExit("unexpected migration state")
+                if state["db_applied"] == "c8c039912f27" and state["pending"] == 2:
+                    state["migrations"].extend([
+                        "c8c039912f27->d10448a4e08f",
+                        "d10448a4e08f->a1f6c03d82be",
+                    ])
+                elif state["db_applied"] == "d10448a4e08f" and state["pending"] == 1:
+                    state["migrations"].append("d10448a4e08f->a1f6c03d82be")
+                else:
                     raise SystemExit("unexpected migration state")
                 state["db_applied"] = state["db_head"]
                 state["pending"] = 0
-                state["migrations"].append("d10448a4e08f->a1f6c03d82be")
                 json.dump(state, open(path, "w"))
             else: raise SystemExit(f"unexpected container command: {command}")
         else:
@@ -566,12 +575,15 @@ def test_candidate_script_backs_up_migrates_and_then_updates_mark13(tmp_path):
     result, state = _run_candidate_with_fake_swarm(
         tmp_path,
         fail_candidate=False,
-        pending=1,
+        pending=2,
         allow_migration=True,
     )
     assert result.returncode == 0, result.stderr
     assert state["backups"] and Path(state["backups"][0]).is_file()
-    assert state["migrations"] == ["d10448a4e08f->a1f6c03d82be"]
+    assert state["migrations"] == [
+        "c8c039912f27->d10448a4e08f",
+        "d10448a4e08f->a1f6c03d82be",
+    ]
     assert state["db_applied"] == "a1f6c03d82be"
     assert state["pending"] == 0
     assert state["image"] == NEW
