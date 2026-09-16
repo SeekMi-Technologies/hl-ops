@@ -16,7 +16,7 @@ from typing import Any
 from lark_channel import FEISHU_DOMAIN, LARK_DOMAIN
 from lark_channel import FeishuChannel as SdkChannel
 
-from . import auth, commands, gitops
+from . import auth, commands, gitops, slash
 from .config import Config, load
 from .delete_flow import DeleteFlow
 from .deploy_flow import DeployFlow
@@ -153,6 +153,10 @@ class FleetBot:
         sdk.on("cardAction", lambda ev: self._dispatch(self._handle_card_action(ev)))
         self._sdk = sdk
         await sdk.start_background(timeout=30.0)
+        # Discoverability only — needs the app_slash_command scopes + a republished
+        # app version; until then this logs a warning and typed commands are
+        # unaffected.
+        await slash.sync_panel(sdk)
         log.info("fleet bot online (ops chat %s, %d operators%s)",
                  self.cfg.ops_chat_id, len(self.cfg.allowed_open_ids),
                  ", DRY RUN" if self.cfg.dry_run else "")

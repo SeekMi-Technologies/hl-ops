@@ -330,12 +330,21 @@ audit — the bot log still records who ran what):
 - `logs <org> [lines]` — tail the org core's logs (≤200 lines, truncated to card
   size). Note logs can contain org data; treat DMs accordingly.
 
+**Slash panel:** at boot the bot reconciles the app's native `/` picker
+(`bot/slash.py` → `app_slash_commands` API) with the command registry — picking a
+command fills `/name` into the composer, args still typed. Needs the
+`application:app_slash_command:read` + `:write` scopes on the app and a republished
+version (Feishu ≥7.70); without them the sync logs a warning and typed commands
+are unaffected — `/name` and `name` both work either way. In group chats a command
+still has to @ the bot, same as any message.
+
 **Fleet image policy:** all orgs run the same `main-<sha>` image. A per-org `org/<org>`
 code branch (and its `<org>-<sha>` image) is the escape hatch only; mark such orgs
 `image_channel = "org"` in their config.toml.
 
 **Setup (one-time):** create the internal fleet-admin Feishu app (bot capability,
-`im:message` send/receive, long-connection events); create an hl-ops write deploy key;
+`im:message` send/receive, `application:app_slash_command:read`/`:write` for the `/`
+picker, long-connection events); create an hl-ops write deploy key;
 fill `bot/secrets.example.env` → `bot/secrets.enc` (sops); on the manager:
 `bin/secrets.sh bot`, build `bot/Dockerfile`, edit the `EDIT` fields in `bot/stack.yml`,
 `docker stack deploy -c bot/stack.yml fleetbot`. Set `FLEETBOT_DRY_RUN=1` for a full
