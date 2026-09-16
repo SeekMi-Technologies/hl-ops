@@ -20,7 +20,7 @@ on:
         type: boolean
         default: false
       mark13_allow_live_migration:
-        description: "Authorize the single reviewed MARK13 GPT-Live additive migration"
+        description: "Authorize the reviewed MARK13 GPT-Live additive migration chain"
         type: boolean
         default: false
       expected_current_image:

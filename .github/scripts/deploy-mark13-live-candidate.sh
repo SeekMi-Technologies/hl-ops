@@ -422,8 +422,8 @@ print("yes" if ok else "no")
 else
   [[ "$allow_migration" == true ]] \
     || { echo 'REFUSING: MARK13 Live candidate requires a separately authorized migration.' >&2; exit 1; }
-  (( pending == 1 )) \
-    || { echo 'REFUSING: authorization covers exactly one reviewed MARK13 migration.' >&2; exit 1; }
+  (( pending == 1 || pending == 2 )) \
+    || { echo 'REFUSING: authorization covers only the reviewed MARK13 migration chain.' >&2; exit 1; }
   schema_ok="$(printf '%s' "$state" | python3 -c '
 import sys
 rows={}
@@ -432,12 +432,14 @@ for line in sys.stdin:
         key,value=line.rstrip("\n").split("=",1)
         if key in rows: sys.exit(1)
         rows[key]=value
-ok=(rows.get("applied")=="d10448a4e08f"
+pending=sys.argv[1]
+allowed_start={"1":"d10448a4e08f", "2":"c8c039912f27"}.get(pending)
+ok=(allowed_start is not None and rows.get("applied")==allowed_start
     and rows.get("head")=="a1f6c03d82be"
-    and rows.get("pending")=="1" and rows.get("downtime")=="0"
+    and rows.get("pending")==pending and rows.get("downtime")=="0"
     and rows.get("ahead")=="")
 print("yes" if ok else "no")
-')"
+' "$pending")"
   [[ "$schema_ok" == yes ]] \
     || { echo 'REFUSING: MARK13 schema is not at the reviewed pre-migration revision.' >&2; exit 1; }
 
@@ -447,8 +449,9 @@ print("yes" if ok else "no")
     || { echo 'REFUSING: fleet state changed before the MARK13 database backup.' >&2; exit 1; }
 
   # This one-time path is deliberately narrower than the ordinary fleet deploy. The
-  # authorization covers only d10448a4e08f -> a1f6c03d82be, only on MARK13, and only
-  # after a restorable dump. The migration itself is one Postgres transaction.
+  # authorization covers only c8c039912f27 -> d10448a4e08f -> a1f6c03d82be (or the
+  # exact suffix when d10448a4e08f is already applied), only on MARK13, and only after
+  # a restorable dump. The full migration series is one Postgres transaction.
   # shellcheck disable=SC2086 # newline-separated KEY=VALUE pairs, deliberately split
   export $pg_env HL_PG_PASSWORD="$pw"
   backup_out="$("$ops_root/bin/db-backup.sh" mark13 "$candidate")"
@@ -457,7 +460,7 @@ print("yes" if ok else "no")
   [[ -n "$backup_path" && -f "$backup_path" ]] \
     || { echo 'REFUSING: MARK13 pre-migration backup was not verified.' >&2; exit 1; }
   echo "MARK13 pre-migration backup verified: $backup_path"
-  echo 'Migrating only MARK13 from d10448a4e08f to a1f6c03d82be.'
+  echo "Migrating only MARK13 from $(printf '%s' "$state" | sed -n 's/^applied=//p') to a1f6c03d82be."
   hl_candidate db-upgrade
   hl_candidate db-check
   state="$(hl_candidate db-state)"
