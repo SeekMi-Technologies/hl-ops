@@ -57,6 +57,7 @@ def test_candidate_workflow_is_explicit_and_cannot_enter_general_deploy():
     )
     inputs = workflow["on"]["workflow_dispatch"]["inputs"]
     assert inputs["mark13_live_candidate"]["default"] == "false"
+    assert inputs["mark13_allow_live_migration"]["default"] == "false"
     assert workflow["on"]["push"]["branches"] == ["main"]
     steps = workflow["jobs"]["deploy"]["steps"]
     target = next(step for step in steps if step.get("id") == "target")
@@ -77,6 +78,8 @@ def test_candidate_workflow_is_explicit_and_cannot_enter_general_deploy():
     assert "SOPS_AGE_KEY='$SOPS_AGE_KEY'" not in candidate["run"]
     assert "'${voice[5]}'" not in candidate["run"]
     assert "sha256sum bin/_pgenv.sh" in candidate["run"]
+    assert "sha256sum bin/db-backup.sh" in candidate["run"]
+    assert '"allow_migration": os.environ["ALLOW_MIGRATION"]' in candidate["run"]
     assert candidate["timeout-minutes"] == "40"
 
 
@@ -85,8 +88,9 @@ def test_candidate_script_is_migration_guarded_and_preserves_shared_services():
     assert "service=mark13_core" in source
     assert "db-plan" in source and "db-check" in source
     assert "db-state" in source
-    assert "db-backup.sh" not in source and "db-upgrade" not in source
-    assert "pending == 0" in source and "separately authorized migration" in source
+    assert "db-backup.sh" in source and "db-upgrade" in source
+    assert "allow_migration" in source and "separately authorized migration" in source
+    assert "d10448a4e08f" in source and "a1f6c03d82be" in source
     assert "services/mark13_core/update?version=" in source
     assert "other_versions" in source and "shared service state" in source.lower()
     assert "before_settings" in source and "previous immutable image" in source
@@ -109,6 +113,7 @@ def _payload(path: Path, args: list[str]) -> Path:
                 "candidate": NEW,
                 "expected": OLD,
                 "build_sha": SHA,
+                "allow_migration": "false",
                 "protocol": protocol,
                 "live_model": model,
                 "hide_enabled": enabled,
@@ -116,6 +121,7 @@ def _payload(path: Path, args: list[str]) -> Path:
                 "daily_seconds": daily,
                 "github_authors": json.loads(authors),
                 "pgenv_sha": "d" * 64,
+                "dbbackup_sha": "e" * 64,
                 "sops_age_key": "AGE-SECRET-KEY-fixture",
             }
         )
@@ -152,6 +158,8 @@ def _run_candidate_with_fake_swarm(
     *,
     fail_candidate: bool,
     pending: int = 0,
+    allow_migration: bool = False,
+    db_applied: str | None = None,
     failure_action: str = "continue",
     auto_rollback: bool = False,
     post_ready_drift: str | None = None,
@@ -199,6 +207,12 @@ hl_pg_password() { printf '%s' 'fixture-password'; }
                 "old_sha": old_build_sha,
                 "fail_candidate": fail_candidate,
                 "pending": pending,
+                "db_applied": db_applied or (
+                    "d10448a4e08f" if pending else "a1f6c03d82be"
+                ),
+                "db_head": "a1f6c03d82be",
+                "backups": [],
+                "migrations": [],
                 "auto_rollback": auto_rollback,
                 "post_ready_drift": post_ready_drift,
                 "drift_injected": False,
@@ -218,6 +232,24 @@ hl_pg_password() { printf '%s' 'fixture-password'; }
             }
         )
     )
+    _write_executable(
+        ops_root / "bin/db-backup.sh",
+        r'''
+        #!/usr/bin/env python3
+        import json, os, pathlib, sys
+        if sys.argv[1] != "mark13": raise SystemExit(2)
+        path = os.environ["FAKE_STATE"]
+        state = json.load(open(path))
+        dest = pathlib.Path(path).parent / f"mark13-{state['db_applied']}.dump"
+        dest.write_text("verified fixture backup")
+        state["backups"].append(str(dest))
+        json.dump(state, open(path, "w"))
+        print(f"backed up mark13: {dest} (1K, head {state['db_applied']})")
+        ''',
+    )
+    dbbackup_sha = hashlib.sha256(
+        (ops_root / "bin/db-backup.sh").read_bytes()
+    ).hexdigest()
     _write_executable(
         fake_bin / "docker",
         r'''
@@ -317,7 +349,19 @@ hl_pg_password() { printf '%s' 'fixture-password'; }
             if command == "db-plan": print(f"pending={state['pending']} downtime=0")
             elif command == "db-check": pass
             elif command == "db-state":
-                print("head=head-1\npending=0\ndowntime=0\nahead=\napplied=head-1")
+                print(
+                    f"head={state['db_head']}\npending={state['pending']}\n"
+                    f"downtime=0\nahead=\napplied={state['db_applied']}"
+                )
+            elif command == "db-upgrade":
+                if (state["db_applied"] != "d10448a4e08f"
+                        or state["db_head"] != "a1f6c03d82be"
+                        or state["pending"] != 1):
+                    raise SystemExit("unexpected migration state")
+                state["db_applied"] = state["db_head"]
+                state["pending"] = 0
+                state["migrations"].append("d10448a4e08f->a1f6c03d82be")
+                json.dump(state, open(path, "w"))
             else: raise SystemExit(f"unexpected container command: {command}")
         else:
             raise SystemExit(f"unexpected docker args: {args}")
@@ -450,6 +494,7 @@ hl_pg_password() { printf '%s' 'fixture-password'; }
                 "candidate": NEW,
                 "expected": OLD,
                 "build_sha": SHA,
+                "allow_migration": str(allow_migration).lower(),
                 "protocol": "live",
                 "live_model": "gpt-live-1",
                 "hide_enabled": "true",
@@ -457,6 +502,7 @@ hl_pg_password() { printf '%s' 'fixture-password'; }
                 "daily_seconds": "7200",
                 "github_authors": {"ou_fixture": "larry-ziyue-yin"},
                 "pgenv_sha": pgenv_sha,
+                "dbbackup_sha": dbbackup_sha,
                 "sops_age_key": "AGE-SECRET-KEY-fixture",
             }
         )
@@ -475,7 +521,7 @@ hl_pg_password() { printf '%s' 'fixture-password'; }
         env=env,
         text=True,
         capture_output=True,
-        timeout=10,
+        timeout=20,
     )
     return result, json.loads(state_path.read_text())
 
@@ -514,6 +560,38 @@ def test_candidate_script_refuses_schema_change_before_any_service_update(tmp_pa
     assert state["image"] == OLD
     assert state["updates"] == []
     assert "separately authorized migration" in result.stderr
+
+
+def test_candidate_script_backs_up_migrates_and_then_updates_mark13(tmp_path):
+    result, state = _run_candidate_with_fake_swarm(
+        tmp_path,
+        fail_candidate=False,
+        pending=1,
+        allow_migration=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert state["backups"] and Path(state["backups"][0]).is_file()
+    assert state["migrations"] == ["d10448a4e08f->a1f6c03d82be"]
+    assert state["db_applied"] == "a1f6c03d82be"
+    assert state["pending"] == 0
+    assert state["image"] == NEW
+    assert state["updates"] == [{"from": OLD, "to": NEW}]
+    assert "pre-migration backup verified" in result.stdout
+
+
+def test_candidate_script_rejects_unreviewed_schema_even_when_authorized(tmp_path):
+    result, state = _run_candidate_with_fake_swarm(
+        tmp_path,
+        fail_candidate=False,
+        pending=1,
+        allow_migration=True,
+        db_applied="unexpected-revision",
+    )
+    assert result.returncode == 1
+    assert state["backups"] == []
+    assert state["migrations"] == []
+    assert state["updates"] == []
+    assert "not at the reviewed pre-migration revision" in result.stderr
 
 
 def test_candidate_script_waits_for_swarm_automatic_rollback(tmp_path):

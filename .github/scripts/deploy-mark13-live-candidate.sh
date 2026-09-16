@@ -14,9 +14,9 @@ import json
 import sys
 
 keys = (
-    "candidate", "expected", "build_sha", "protocol", "live_model",
+    "candidate", "expected", "build_sha", "allow_migration", "protocol", "live_model",
     "hide_enabled", "max_seconds", "daily_seconds", "github_authors",
-    "pgenv_sha", "sops_age_key",
+    "pgenv_sha", "dbbackup_sha", "sops_age_key",
 )
 try:
     with open(sys.argv[1], encoding="utf-8") as handle:
@@ -51,6 +51,7 @@ PY
 candidate="$(payload_value candidate)"
 expected="$(payload_value expected)"
 build_sha="$(payload_value build_sha)"
+allow_migration="$(payload_value allow_migration)"
 protocol="$(payload_value protocol)"
 live_model="$(payload_value live_model)"
 hide_enabled="$(payload_value hide_enabled)"
@@ -58,6 +59,7 @@ max_seconds="$(payload_value max_seconds)"
 daily_seconds="$(payload_value daily_seconds)"
 github_authors="$(payload_value github_authors)"
 pgenv_sha="$(payload_value pgenv_sha)"
+dbbackup_sha="$(payload_value dbbackup_sha)"
 export SOPS_AGE_KEY="$(payload_value sops_age_key)"
 
 for image in "$candidate" "$expected"; do
@@ -66,8 +68,12 @@ for image in "$candidate" "$expected"; do
 done
 [[ "$build_sha" =~ ^[a-f0-9]{40}$ ]] \
   || { echo 'REFUSING: invalid build SHA.' >&2; exit 2; }
+[[ "$allow_migration" == true || "$allow_migration" == false ]] \
+  || { echo 'REFUSING: migration authorization must be true or false.' >&2; exit 2; }
 [[ "$pgenv_sha" =~ ^[a-f0-9]{64}$ ]] \
   || { echo 'REFUSING: invalid hl-ops helper fingerprint.' >&2; exit 2; }
+[[ "$dbbackup_sha" =~ ^[a-f0-9]{64}$ ]] \
+  || { echo 'REFUSING: invalid backup helper fingerprint.' >&2; exit 2; }
 [[ "$protocol" == live && "$live_model" == gpt-live-1 && "$hide_enabled" == true ]] \
   || { echo 'REFUSING: this path is only for GPT-Live A1 with HIDE enabled.' >&2; exit 2; }
 [[ "$max_seconds" =~ ^[0-9]+$ && "$daily_seconds" =~ ^[0-9]+$ ]] \
@@ -93,6 +99,9 @@ ops_root="${HL_OPS_ROOT:-$HOME/hl-ops}"
 actual_pgenv_sha="$(sha256sum "$ops_root/bin/_pgenv.sh" | cut -d' ' -f1)"
 [[ "$actual_pgenv_sha" == "$pgenv_sha" ]] \
   || { echo 'REFUSING: manager hl-ops helper differs from the reviewed main.' >&2; exit 1; }
+actual_dbbackup_sha="$(sha256sum "$ops_root/bin/db-backup.sh" | cut -d' ' -f1)"
+[[ "$actual_dbbackup_sha" == "$dbbackup_sha" ]] \
+  || { echo 'REFUSING: manager backup helper differs from the reviewed main.' >&2; exit 1; }
 service=mark13_core
 api_version="$(timeout 15 docker version --format '{{.Server.APIVersion}}')"
 [[ "$api_version" =~ ^1\.[0-9]{2,3}$ ]] \
@@ -390,12 +399,11 @@ plan_out="$(hl_candidate db-plan)"
 pending="${BASH_REMATCH[1]}"; downtime="${BASH_REMATCH[2]}"
 (( downtime == 0 )) \
   || { echo 'REFUSING: MARK13 Live candidate unexpectedly requires downtime.' >&2; exit 1; }
-(( pending == 0 )) \
-  || { echo 'REFUSING: MARK13 Live candidate requires a separately authorized migration.' >&2; exit 1; }
 hl_candidate db-check
 
 state="$(hl_candidate db-state)"
-schema_ok="$(printf '%s' "$state" | python3 -c '
+if (( pending == 0 )); then
+  schema_ok="$(printf '%s' "$state" | python3 -c '
 import sys
 rows={}
 for line in sys.stdin:
@@ -409,9 +417,68 @@ ok=(rows.get("pending")=="0" and rows.get("downtime")=="0"
     and rows.get("applied")==head)
 print("yes" if ok else "no")
 ')"
+  [[ "$schema_ok" == yes ]] \
+    || { echo 'REFUSING: schema did not verify at candidate head.' >&2; exit 1; }
+else
+  [[ "$allow_migration" == true ]] \
+    || { echo 'REFUSING: MARK13 Live candidate requires a separately authorized migration.' >&2; exit 1; }
+  (( pending == 1 )) \
+    || { echo 'REFUSING: authorization covers exactly one reviewed MARK13 migration.' >&2; exit 1; }
+  schema_ok="$(printf '%s' "$state" | python3 -c '
+import sys
+rows={}
+for line in sys.stdin:
+    if "=" in line:
+        key,value=line.rstrip("\n").split("=",1)
+        if key in rows: sys.exit(1)
+        rows[key]=value
+ok=(rows.get("applied")=="d10448a4e08f"
+    and rows.get("head")=="a1f6c03d82be"
+    and rows.get("pending")=="1" and rows.get("downtime")=="0"
+    and rows.get("ahead")=="")
+print("yes" if ok else "no")
+')"
+  [[ "$schema_ok" == yes ]] \
+    || { echo 'REFUSING: MARK13 schema is not at the reviewed pre-migration revision.' >&2; exit 1; }
+
+  [[ "$(current_image)" == "$expected" && "$(current_version)" == "$before_version" ]] \
+    || { echo 'REFUSING: MARK13 changed before its database backup.' >&2; exit 1; }
+  [[ "$(other_versions)" == "$before_other" && "$(mark12_fingerprint)" == "$before_mark12" ]] \
+    || { echo 'REFUSING: fleet state changed before the MARK13 database backup.' >&2; exit 1; }
+
+  # This one-time path is deliberately narrower than the ordinary fleet deploy. The
+  # authorization covers only d10448a4e08f -> a1f6c03d82be, only on MARK13, and only
+  # after a restorable dump. The migration itself is one Postgres transaction.
+  # shellcheck disable=SC2086 # newline-separated KEY=VALUE pairs, deliberately split
+  export $pg_env HL_PG_PASSWORD="$pw"
+  backup_out="$("$ops_root/bin/db-backup.sh" mark13 "$candidate")"
+  backup_path="$(printf '%s\n' "$backup_out" \
+    | sed -n 's/^backed up mark13: \([^ ]*\) .*/\1/p' | tail -1)"
+  [[ -n "$backup_path" && -f "$backup_path" ]] \
+    || { echo 'REFUSING: MARK13 pre-migration backup was not verified.' >&2; exit 1; }
+  echo "MARK13 pre-migration backup verified: $backup_path"
+  echo 'Migrating only MARK13 from d10448a4e08f to a1f6c03d82be.'
+  hl_candidate db-upgrade
+  hl_candidate db-check
+  state="$(hl_candidate db-state)"
+  schema_ok="$(printf '%s' "$state" | python3 -c '
+import sys
+rows={}
+for line in sys.stdin:
+    if "=" in line:
+        key,value=line.rstrip("\n").split("=",1)
+        if key in rows: sys.exit(1)
+        rows[key]=value
+ok=(rows.get("applied")=="a1f6c03d82be"
+    and rows.get("head")=="a1f6c03d82be"
+    and rows.get("pending")=="0" and rows.get("downtime")=="0"
+    and rows.get("ahead")=="")
+print("yes" if ok else "no")
+')"
+  [[ "$schema_ok" == yes ]] \
+    || { echo 'REFUSING: MARK13 migration did not reach the reviewed candidate head.' >&2; exit 1; }
+fi
 unset state pw HL_PG_PASSWORD
-[[ "$schema_ok" == yes ]] \
-  || { echo 'REFUSING: migrated schema did not verify at candidate head.' >&2; exit 1; }
 
 [[ "$(current_image)" == "$expected" && "$(current_version)" == "$before_version" ]] \
   || { echo 'REFUSING: MARK13 changed during migration preflight.' >&2; exit 1; }
