@@ -72,10 +72,13 @@ def diff(existing: list[dict[str, Any]],
             plan.create.append(name)
             continue
         item = next(i for i in existing if i.get("command") == name)
-        desc = (item.get("description") or {}).get("default_value", "")
+        description = item.get("description") or {}
+        desc = description.get("default_value", "")
+        i18n = description.get("i18n") or {}
+        en = i18n.get("en_us", "")
+        zh = i18n.get("zh_cn", "")
         icon = (item.get("icon") or {}).get("icon_key", "")
-        zh = ((item.get("description") or {}).get("i18n") or {}).get("zh_cn", "")
-        if (desc != spec.desc or icon != spec.icon
+        if (desc != spec.desc or en != spec.desc or icon != spec.icon
                 or zh != (spec.desc_zh or spec.desc)):
             plan.update.append((name, command_id))
     for item in existing:

@@ -13,9 +13,10 @@ from bot import commands, slash
 from bot.commands import PanelSpec
 
 
-def _item(name, command_id, desc="", zh="", icon=""):
+def _item(name, command_id, desc="", en="", zh="", icon=""):
     return {"command": name, "command_id": command_id,
-            "description": {"default_value": desc, "i18n": {"zh_cn": zh}},
+            "description": {"default_value": desc,
+                            "i18n": {"en_us": en, "zh_cn": zh}},
             "icon": {"icon_key": icon}}
 
 
@@ -39,15 +40,17 @@ def test_diff_creates_missing_and_deletes_stale():
 def test_diff_patches_only_on_real_drift():
     spec = PanelSpec("overview", "home_outlined", "机队总览")
     wanted = {"ls": spec}
-    in_sync = _item("ls", "1", desc="overview", zh="机队总览",
-                    icon="home_outlined")
+    in_sync = _item("ls", "1", desc="overview", en="overview",
+                    zh="机队总览", icon="home_outlined")
     assert slash.diff([in_sync], wanted) == slash._Plan()
-    for field, drifted in (("desc", "old copy"), ("icon", "robot_outlined"),
-                           ("zh", "旧文案")):
-        item = _item("ls", "1", desc="overview", zh="机队总览",
-                     icon="home_outlined")
+    for field, drifted in (("desc", "old copy"), ("en", "old copy"),
+                           ("icon", "robot_outlined"), ("zh", "旧文案")):
+        item = _item("ls", "1", desc="overview", en="overview",
+                     zh="机队总览", icon="home_outlined")
         if field == "desc":
             item["description"]["default_value"] = drifted
+        elif field == "en":
+            item["description"]["i18n"]["en_us"] = drifted
         elif field == "zh":
             item["description"]["i18n"]["zh_cn"] = drifted
         else:
