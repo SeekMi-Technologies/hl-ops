@@ -328,7 +328,7 @@ async def dispatch(bot: "FleetBot", *, chat_id: str, sender: str, text: str,
     parts = text.strip().split()
     if not parts:
         return
-    command = COMMANDS.get(parts[0].lower().lstrip("/"))
+    command = COMMANDS.get(parts[0].lower().removeprefix("/"))
     if command is None:
         await bot.send(chat_id, f"unknown command `{parts[0]}` — try `help`")
         return

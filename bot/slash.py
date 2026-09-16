@@ -137,28 +137,36 @@ async def sync_panel(sdk: "FeishuChannel") -> None:
     wanted = desired()
     try:
         plan = diff(await _list(sdk), wanted)
+        created = updated = removed = failed = 0
         for name in plan.create:
             try:
                 await _call(sdk, HttpMethod.POST, _PATH,
                             _payload(name, wanted[name], with_name=True))
+                created += 1
                 log.info("slash panel: registered /%s", name)
             except RuntimeError as exc:
+                failed += 1
                 # 40000000 "command already exists" — a racing replica won; harmless.
                 log.warning("slash panel: register /%s failed: %s", name, exc)
         for name, command_id in plan.update:
             try:
                 await _call(sdk, HttpMethod.PATCH, f"{_PATH}/{command_id}",
                             _payload(name, wanted[name], with_name=False))
+                updated += 1
                 log.info("slash panel: updated /%s", name)
             except RuntimeError as exc:
+                failed += 1
                 log.warning("slash panel: update /%s failed: %s", name, exc)
         for name, command_id in plan.delete:
             try:
                 await _call(sdk, HttpMethod.DELETE, f"{_PATH}/{command_id}")
+                removed += 1
                 log.info("slash panel: removed stale /%s", name)
             except RuntimeError as exc:
+                failed += 1
                 log.warning("slash panel: delete /%s failed: %s", name, exc)
-        log.info("slash panel synced: %d wanted, %d created, %d updated, %d removed",
-                 len(wanted), len(plan.create), len(plan.update), len(plan.delete))
+        log.info("slash panel synced: %d wanted, %d created, %d updated, "
+                 "%d removed%s", len(wanted), created, updated, removed,
+                 f", {failed} failed" if failed else "")
     except Exception as exc:
         log.warning("slash panel sync skipped — typed commands still work: %s", exc)
