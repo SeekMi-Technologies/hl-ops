@@ -5,12 +5,13 @@ import json
 import os
 import subprocess
 import sys
+import tarfile
 import textwrap
 import tomllib
 from pathlib import Path
 
+import pytest
 import yaml
-
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / ".github/scripts/deploy-mark13-live-candidate.sh"
@@ -125,6 +126,7 @@ def _payload(path: Path, args: list[str]) -> Path:
                 "max_seconds": maximum,
                 "daily_seconds": daily,
                 "github_authors": json.loads(authors),
+                "audio_recording_enabled": "true",
                 "pgenv_sha": "d" * 64,
                 "dbbackup_sha": "e" * 64,
                 "sops_age_key": "AGE-SECRET-KEY-fixture",
@@ -144,6 +146,7 @@ def test_candidate_script_rejects_a0_or_invalid_identity_before_docker(tmp_path)
         payload = _payload(tmp_path / f"payload-{index}.json", args)
         result = subprocess.run(
             ["bash", str(SCRIPT), str(payload)],
+            check=False,
             cwd=ROOT,
             text=True,
             capture_output=True,
@@ -156,6 +159,111 @@ def test_candidate_script_rejects_a0_or_invalid_identity_before_docker(tmp_path)
 def _write_executable(path: Path, source: str) -> None:
     path.write_text(textwrap.dedent(source).lstrip())
     path.chmod(0o700)
+
+
+def _run_candidate_workflow(tmp_path: Path, recording_enabled: str | None):
+    workflow = yaml.load(
+        (ROOT / ".github/workflows/deploy.yml").read_text(), Loader=yaml.BaseLoader
+    )
+    candidate = next(
+        step for step in workflow["jobs"]["deploy"]["steps"]
+        if step.get("name") == "Deploy guarded MARK13 GPT-Live A1 candidate"
+    )
+    config_dir = tmp_path / "orgs/mark13"
+    config_dir.mkdir(parents=True)
+    config = (ROOT / "orgs/mark13/config.toml").read_text()
+    replacement = (
+        f"HL_REALTIME_AUDIO_RECORDING_ENABLED = {json.dumps(recording_enabled)}"
+        if recording_enabled is not None else ""
+    )
+    (config_dir / "config.toml").write_text(
+        config.replace('HL_REALTIME_AUDIO_RECORDING_ENABLED = "true"', replacement)
+    )
+    for name in ("bin", ".github"):
+        (tmp_path / name).symlink_to(ROOT / name, target_is_directory=True)
+    fake_bin = tmp_path / "mock-bin"
+    fake_bin.mkdir()
+    captured = tmp_path / "ssh-input.tar"
+    _write_executable(fake_bin / "ssh", '#!/bin/sh\ncat > "$CAPTURED_SSH_INPUT"\n')
+    result = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", candidate["run"]],
+        check=False,
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            "CAPTURED_SSH_INPUT": str(captured),
+            "ORG": "mark13",
+            "IMAGE_TAG": NEW,
+            "EXPECTED_IMAGE": OLD,
+            "BUILD_SHA": SHA,
+            "ALLOW_MIGRATION": "false",
+            "SSH_KEY": "fixture-key",
+            "SSH_USER": "fixture",
+            "SSH_HOST": "unused.invalid",
+            "SOPS_AGE_KEY": "fixture-age-key",
+            "GHCR_USER": "fixture",
+            "GHCR_TOKEN": "fixture-token",
+            "RUNNER_TEMP": str(tmp_path),
+        },
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+    return result, captured
+
+
+@pytest.mark.parametrize("recording_enabled", ["true", "false"])
+def test_candidate_workflow_transmits_recording_config(tmp_path, recording_enabled):
+    result, captured = _run_candidate_workflow(tmp_path, recording_enabled)
+    assert result.returncode == 0, result.stderr
+    with tarfile.open(captured) as archive:
+        payload_file = archive.extractfile("payload.json")
+        assert payload_file is not None
+        with payload_file:
+            payload = json.load(payload_file)
+    assert payload["audio_recording_enabled"] == recording_enabled
+    assert payload["github_authors"] == {}
+    assert payload["allow_migration"] == "false"
+
+
+@pytest.mark.parametrize("recording_enabled", [None, "", "TRUE", "true\nfalse"])
+def test_candidate_workflow_rejects_invalid_recording_before_ssh(tmp_path, recording_enabled):
+    result, captured = _run_candidate_workflow(tmp_path, recording_enabled)
+    assert result.returncode == 2
+    assert not captured.exists()
+
+
+@pytest.mark.parametrize("recording_enabled", [None, "", "TRUE", "true\n", True, 1, [], {}])
+def test_candidate_script_rejects_invalid_recording_before_docker(tmp_path, recording_enabled):
+    payload_path = _payload(
+        tmp_path / "payload.json", ["live", "gpt-live-1", "true", "900", "7200", AUTHORS]
+    )
+    payload = json.loads(payload_path.read_text())
+    if recording_enabled is None:
+        del payload["audio_recording_enabled"]
+    else:
+        payload["audio_recording_enabled"] = recording_enabled
+    payload_path.write_text(json.dumps(payload))
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    marker = tmp_path / "docker-called"
+    _write_executable(fake_bin / "docker", '#!/bin/sh\ntouch "$DOCKER_MARKER"\nexit 99\n')
+    result = subprocess.run(
+        ["bash", str(SCRIPT), str(payload_path)],
+        check=False,
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            "DOCKER_MARKER": str(marker),
+        },
+        text=True,
+        capture_output=True,
+        timeout=5,
+    )
+    assert result.returncode == 2
+    assert not marker.exists()
 
 
 def _run_candidate_with_fake_swarm(
@@ -173,6 +281,8 @@ def _run_candidate_with_fake_swarm(
     uncertain_initial_update: bool = False,
     uncertain_rollback_updating_reads: int = 0,
     delayed_initial_outcome: str | None = None,
+    recording_enabled: str = "true",
+    previous_recording: str | None = None,
 ):
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
@@ -202,7 +312,10 @@ hl_pg_password() { printf '%s' 'fixture-password'; }
                     "HL_PG_PORT=5432",
                     "HL_PG_DBNAME=mark13",
                     "HL_PG_USER=mark13",
-                ],
+                ] + (
+                    [f"HL_REALTIME_AUDIO_RECORDING_ENABLED={previous_recording}"]
+                    if previous_recording is not None else []
+                ),
                 "failure_action": failure_action,
                 "update_state": "completed",
                 "updates": [],
@@ -465,6 +578,12 @@ hl_pg_password() { printf '%s' 'fixture-password'; }
                             if value.startswith("HL_REALTIME_LIVE_MODEL=") else value
                             for value in state["env"]
                         ]
+                    elif state["post_ready_drift"] == "recording":
+                        state["env"] = [
+                            "HL_REALTIME_AUDIO_RECORDING_ENABLED=false"
+                            if value.startswith("HL_REALTIME_AUDIO_RECORDING_ENABLED=") else value
+                            for value in state["env"]
+                        ]
                     elif state["post_ready_drift"] == "invariants":
                         state["bad_invariants"] = True
                     else:
@@ -514,6 +633,7 @@ hl_pg_password() { printf '%s' 'fixture-password'; }
                 "max_seconds": "900",
                 "daily_seconds": "7200",
                 "github_authors": {"ou_fixture": "larry-ziyue-yin"},
+                "audio_recording_enabled": recording_enabled,
                 "pgenv_sha": pgenv_sha,
                 "dbbackup_sha": dbbackup_sha,
                 "sops_age_key": "AGE-SECRET-KEY-fixture",
@@ -530,6 +650,7 @@ hl_pg_password() { printf '%s' 'fixture-password'; }
     }
     result = subprocess.run(
         ["bash", str(SCRIPT), str(payload_path)],
+        check=False,
         cwd=ROOT,
         env=env,
         text=True,
@@ -547,6 +668,68 @@ def test_candidate_script_executes_only_one_core_update_on_success(tmp_path):
     assert state["failure_action"] == "continue"
     assert "OTHER=preserved" in state["env"]
     assert "HL_REALTIME_LIVE_MODEL=gpt-live-1" in state["env"]
+
+
+@pytest.mark.parametrize("recording_enabled", ["true", "false"])
+def test_candidate_script_applies_recording_and_preserves_other_settings(tmp_path, recording_enabled):
+    result, state = _run_candidate_with_fake_swarm(
+        tmp_path,
+        fail_candidate=False,
+        recording_enabled=recording_enabled,
+        previous_recording="false" if recording_enabled == "true" else "true",
+    )
+    assert result.returncode == 0, result.stderr
+    assert state["updates"] == [{"from": OLD, "to": NEW}]
+    assert [
+        value for value in state["env"]
+        if value.startswith("HL_REALTIME_AUDIO_RECORDING_ENABLED=")
+    ] == [f"HL_REALTIME_AUDIO_RECORDING_ENABLED={recording_enabled}"]
+    assert "OTHER=preserved" in state["env"]
+    assert state["mark12_env"] == ["HL_REALTIME_PROTOCOL=realtime"]
+    assert state["mark12_version"] == 11
+    assert state["mark12_image"] == IMAGE + "f" * 64
+
+
+@pytest.mark.parametrize("previous_recording", [None, "false", "true"])
+@pytest.mark.parametrize("auto_rollback", [False, True])
+def test_candidate_failure_restores_exact_recording_state(tmp_path, previous_recording, auto_rollback):
+    result, state = _run_candidate_with_fake_swarm(
+        tmp_path,
+        fail_candidate=True,
+        recording_enabled="false" if previous_recording == "true" else "true",
+        previous_recording=previous_recording,
+        auto_rollback=auto_rollback,
+        failure_action="rollback" if auto_rollback else "continue",
+    )
+    assert result.returncode == 1
+    assert state["image"] == OLD
+    assert [
+        value for value in state["env"]
+        if value.startswith("HL_REALTIME_AUDIO_RECORDING_ENABLED=")
+    ] == (
+        [] if previous_recording is None
+        else [f"HL_REALTIME_AUDIO_RECORDING_ENABLED={previous_recording}"]
+    )
+    assert "OTHER=preserved" in state["env"]
+    assert state["mark12_env"] == ["HL_REALTIME_PROTOCOL=realtime"]
+    assert state["mark12_version"] == 11
+    assert state["mark12_image"] == IMAGE + "f" * 64
+    assert "operator inspection is required" not in result.stderr
+
+
+def test_recording_drift_fails_verification_and_restores_previous_value(tmp_path):
+    result, state = _run_candidate_with_fake_swarm(
+        tmp_path,
+        fail_candidate=False,
+        recording_enabled="true",
+        previous_recording="false",
+        post_ready_drift="recording",
+    )
+    assert result.returncode == 1
+    assert state["image"] == OLD
+    assert "HL_REALTIME_AUDIO_RECORDING_ENABLED=false" in state["env"]
+    assert "image or voice settings drifted" in result.stderr
+    assert "recovered on its previous immutable image" in result.stderr
 
 
 def test_candidate_script_restores_old_image_and_settings_on_health_failure(tmp_path):
@@ -717,15 +900,24 @@ def test_manual_recovery_action_drift_is_not_reported_as_success(tmp_path):
     assert "recovered on its previous immutable image" not in result.stderr
 
 
-def test_uncertain_initial_update_is_read_back_and_candidate_is_removed(tmp_path):
+@pytest.mark.parametrize("previous_recording", [None, "false"])
+def test_uncertain_initial_update_is_read_back_and_candidate_is_removed(tmp_path, previous_recording):
     result, state = _run_candidate_with_fake_swarm(
         tmp_path,
         fail_candidate=False,
         uncertain_initial_update=True,
+        previous_recording=previous_recording,
     )
     assert result.returncode == 1
     assert state["image"] == OLD
     assert state["failure_action"] == "continue"
+    assert [
+        value for value in state["env"]
+        if value.startswith("HL_REALTIME_AUDIO_RECORDING_ENABLED=")
+    ] == (
+        [] if previous_recording is None
+        else [f"HL_REALTIME_AUDIO_RECORDING_ENABLED={previous_recording}"]
+    )
     assert state["updates"] == [
         {"from": OLD, "to": NEW},
         {"from": NEW, "to": OLD},
@@ -739,26 +931,37 @@ def test_delayed_initial_write_is_fenced_when_baseline_cas_wins(tmp_path):
         tmp_path,
         fail_candidate=False,
         delayed_initial_outcome="baseline_wins",
+        previous_recording="false",
     )
     assert result.returncode == 1
     assert state["image"] == OLD
     assert state["version"] > 7
     assert state["pending_initial_spec"] is None
+    assert "HL_REALTIME_AUDIO_RECORDING_ENABLED=false" in state["env"]
     assert state["updates"] == [{"from": OLD, "to": OLD}]
     assert "update acknowledgement is uncertain" in result.stderr
     assert "recovered on its previous immutable image" in result.stderr
 
 
-def test_delayed_initial_write_is_restored_when_candidate_cas_wins(tmp_path):
+@pytest.mark.parametrize("previous_recording", [None, "false"])
+def test_delayed_initial_write_is_restored_when_candidate_cas_wins(tmp_path, previous_recording):
     result, state = _run_candidate_with_fake_swarm(
         tmp_path,
         fail_candidate=False,
         delayed_initial_outcome="candidate_wins",
+        previous_recording=previous_recording,
     )
     assert result.returncode == 1
     assert state["image"] == OLD
     assert state["version"] > 8
     assert state["pending_initial_spec"] is None
+    assert [
+        value for value in state["env"]
+        if value.startswith("HL_REALTIME_AUDIO_RECORDING_ENABLED=")
+    ] == (
+        [] if previous_recording is None
+        else [f"HL_REALTIME_AUDIO_RECORDING_ENABLED={previous_recording}"]
+    )
     assert state["updates"] == [
         {"from": OLD, "to": NEW},
         {"from": NEW, "to": OLD},
@@ -775,10 +978,12 @@ def test_uncertain_rollback_waits_between_updating_state_reads(tmp_path):
         auto_rollback=True,
         uncertain_initial_update=True,
         uncertain_rollback_updating_reads=3,
+        previous_recording="false",
     )
     assert result.returncode == 1
     assert state["image"] == OLD
     assert state["failure_action"] == "rollback"
+    assert "HL_REALTIME_AUDIO_RECORDING_ENABLED=false" in state["env"]
     assert state["updates"] == [{"from": OLD, "to": NEW}]
     assert state["sleep_calls"] >= 4
     assert "automatic rollback restored" in result.stderr

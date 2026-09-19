@@ -111,11 +111,14 @@ jobs:
               'HL_REALTIME_PROTOCOL', 'HL_REALTIME_LIVE_MODEL',
               'HL_REALTIME_HIDE_ENABLED', 'HL_REALTIME_MAX_SESSION_SECONDS',
               'HL_REALTIME_LIVE_DAILY_SECONDS_LIMIT', 'HL_GITHUB_AUTHORS',
+              'HL_REALTIME_AUDIO_RECORDING_ENABLED',
           ):
               print(env[key])
           PY
           )
-          [[ "${#voice[@]}" == 6 ]] || { echo 'MARK13 GPT-Live A1 config is incomplete.' >&2; exit 2; }
+          [[ "${#voice[@]}" == 7 ]] || { echo 'MARK13 GPT-Live A1 config is incomplete.' >&2; exit 2; }
+          [[ "${voice[6]}" == true || "${voice[6]}" == false ]] \
+            || { echo 'MARK13 audio recording must be true or false.' >&2; exit 2; }
           [[ "$GHCR_USER" =~ ^[A-Za-z0-9_.-]+$ ]] \
             || { echo 'GHCR user contains unsafe characters.' >&2; exit 2; }
           install -m600 /dev/stdin key <<< "$SSH_KEY"
@@ -127,7 +130,8 @@ jobs:
             "$bundle/deploy-mark13-live-candidate.sh"
           export VOICE_PROTOCOL="${voice[0]}" VOICE_MODEL="${voice[1]}" \
             VOICE_HIDE_ENABLED="${voice[2]}" VOICE_MAX_SECONDS="${voice[3]}" \
-            VOICE_DAILY_SECONDS="${voice[4]}" VOICE_GITHUB_AUTHORS="${voice[5]}"
+            VOICE_DAILY_SECONDS="${voice[4]}" VOICE_GITHUB_AUTHORS="${voice[5]}" \
+            VOICE_AUDIO_RECORDING_ENABLED="${voice[6]}"
           export PGENV_SHA="$(sha256sum bin/_pgenv.sh | cut -d' ' -f1)"
           export DBBACKUP_SHA="$(sha256sum bin/db-backup.sh | cut -d' ' -f1)"
           python3 - "$bundle/payload.json" <<'PY'
@@ -148,6 +152,7 @@ jobs:
                       "max_seconds": os.environ["VOICE_MAX_SECONDS"],
                       "daily_seconds": os.environ["VOICE_DAILY_SECONDS"],
                       "github_authors": json.loads(os.environ["VOICE_GITHUB_AUTHORS"]),
+                      "audio_recording_enabled": os.environ["VOICE_AUDIO_RECORDING_ENABLED"],
                       "pgenv_sha": os.environ["PGENV_SHA"],
                       "dbbackup_sha": os.environ["DBBACKUP_SHA"],
                       "sops_age_key": os.environ["SOPS_AGE_KEY"],

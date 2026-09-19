@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Guarded GPT-Live A1 candidate rollout for MARK13 only. It verifies MARK13's
-# database compatibility, changes only mark13_core's image plus the six approved voice env keys,
+# database compatibility, changes only mark13_core's image plus the approved voice env keys,
 # and never invokes the shared embedder, fleet secret refresh, or another org stack.
 set -euo pipefail
 
@@ -15,7 +15,7 @@ import sys
 
 keys = (
     "candidate", "expected", "build_sha", "allow_migration", "protocol", "live_model",
-    "hide_enabled", "max_seconds", "daily_seconds", "github_authors",
+    "hide_enabled", "max_seconds", "daily_seconds", "github_authors", "audio_recording_enabled",
     "pgenv_sha", "dbbackup_sha", "sops_age_key",
 )
 try:
@@ -32,6 +32,9 @@ for key in keys:
     if not valid or (isinstance(value, str) and "\0" in value):
         print("no")
         raise SystemExit
+if payload["audio_recording_enabled"] not in ("true", "false"):
+    print("no")
+    raise SystemExit
 print("yes")
 PY
 )"
@@ -58,6 +61,7 @@ hide_enabled="$(payload_value hide_enabled)"
 max_seconds="$(payload_value max_seconds)"
 daily_seconds="$(payload_value daily_seconds)"
 github_authors="$(payload_value github_authors)"
+audio_recording_enabled="$(payload_value audio_recording_enabled)"
 pgenv_sha="$(payload_value pgenv_sha)"
 dbbackup_sha="$(payload_value dbbackup_sha)"
 export SOPS_AGE_KEY="$(payload_value sops_age_key)"
@@ -141,7 +145,7 @@ import json,sys
 keys={
  "HL_REALTIME_PROTOCOL", "HL_REALTIME_LIVE_MODEL", "HL_REALTIME_HIDE_ENABLED",
  "HL_REALTIME_MAX_SESSION_SECONDS", "HL_REALTIME_LIVE_DAILY_SECONDS_LIMIT",
- "HL_GITHUB_AUTHORS",
+ "HL_GITHUB_AUTHORS", "HL_REALTIME_AUDIO_RECORDING_ENABLED",
 }
 found={}
 for item in json.load(sys.stdin) or []:
@@ -180,8 +184,10 @@ print(json.dumps({
  "HL_REALTIME_MAX_SESSION_SECONDS": sys.argv[4],
  "HL_REALTIME_LIVE_DAILY_SECONDS_LIMIT": sys.argv[5],
  "HL_GITHUB_AUTHORS": sys.argv[6],
+ "HL_REALTIME_AUDIO_RECORDING_ENABLED": sys.argv[7],
 }, separators=(",",":"), sort_keys=True))
-' "$protocol" "$live_model" "$hide_enabled" "$max_seconds" "$daily_seconds" "$github_authors")"
+' "$protocol" "$live_model" "$hide_enabled" "$max_seconds" "$daily_seconds" "$github_authors" \
+  "$audio_recording_enabled")"
 
 update_core() {
   local version="$1" old_image="$2" new_image="$3" settings_json="$4" action="$5" payload
@@ -317,7 +323,7 @@ recover_previous() {
         sleep 5
         continue
       fi
-      # A baseline CAS can repair the six settings or FailureAction. It cannot
+      # A baseline CAS can repair voice settings or FailureAction. It cannot
       # safely repair placement/resources, unrelated services, or a baseline
       # that remains publicly unhealthy after the bounded health retries.
       [[ "$(core_invariants)" == "$before_invariants" \
