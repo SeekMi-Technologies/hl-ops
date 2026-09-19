@@ -15,6 +15,7 @@ HL_REALTIME_LIVE_DAILY_SECONDS_LIMIT = "7200"
 # and Langfuse. Transcript filtering is independent of audio retention.
 HL_REALTIME_TRACE_MODE = "redacted"
 HL_REALTIME_AUDIO_RECORDING_ENABLED = "true"
+HL_LANGFUSE_MEDIA_UPLOAD_ORIGINS = '["https://langfuse-prod-us-media.s3.us-west-2.amazonaws.com"]'
 HL_REALTIME_TRANSCRIPTION_MODEL = "gpt-4o-mini-transcribe"
 
 # The stable Feishu open_id mapping is populated only after MARK13 connects its own

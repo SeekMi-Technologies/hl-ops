@@ -12,11 +12,12 @@ payload_path="${1:?0600 deployment payload required}"
 payload_ok="$(python3 - "$payload_path" <<'PY'
 import json
 import sys
+from urllib.parse import urlsplit
 
 keys = (
     "candidate", "expected", "build_sha", "allow_migration", "protocol", "live_model",
     "hide_enabled", "max_seconds", "daily_seconds", "github_authors", "audio_recording_enabled",
-    "pgenv_sha", "dbbackup_sha", "sops_age_key",
+    "media_upload_origins", "pgenv_sha", "dbbackup_sha", "sops_age_key",
 )
 try:
     with open(sys.argv[1], encoding="utf-8") as handle:
@@ -33,6 +34,21 @@ for key in keys:
         print("no")
         raise SystemExit
 if payload["audio_recording_enabled"] not in ("true", "false"):
+    print("no")
+    raise SystemExit
+try:
+    origins = json.loads(payload["media_upload_origins"])
+    if not isinstance(origins, list) or not origins:
+        raise ValueError
+    for origin in origins:
+        if not isinstance(origin, str):
+            raise ValueError
+        parsed = urlsplit(origin)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username
+                or parsed.password or parsed.port not in (None, 443)
+                or parsed.path or parsed.query or parsed.fragment):
+            raise ValueError
+except (TypeError, ValueError):
     print("no")
     raise SystemExit
 print("yes")
@@ -62,6 +78,7 @@ max_seconds="$(payload_value max_seconds)"
 daily_seconds="$(payload_value daily_seconds)"
 github_authors="$(payload_value github_authors)"
 audio_recording_enabled="$(payload_value audio_recording_enabled)"
+media_upload_origins="$(payload_value media_upload_origins)"
 pgenv_sha="$(payload_value pgenv_sha)"
 dbbackup_sha="$(payload_value dbbackup_sha)"
 export SOPS_AGE_KEY="$(payload_value sops_age_key)"
@@ -146,6 +163,7 @@ keys={
  "HL_REALTIME_PROTOCOL", "HL_REALTIME_LIVE_MODEL", "HL_REALTIME_HIDE_ENABLED",
  "HL_REALTIME_MAX_SESSION_SECONDS", "HL_REALTIME_LIVE_DAILY_SECONDS_LIMIT",
  "HL_GITHUB_AUTHORS", "HL_REALTIME_AUDIO_RECORDING_ENABLED",
+ "HL_LANGFUSE_MEDIA_UPLOAD_ORIGINS",
 }
 found={}
 for item in json.load(sys.stdin) or []:
@@ -185,9 +203,10 @@ print(json.dumps({
  "HL_REALTIME_LIVE_DAILY_SECONDS_LIMIT": sys.argv[5],
  "HL_GITHUB_AUTHORS": sys.argv[6],
  "HL_REALTIME_AUDIO_RECORDING_ENABLED": sys.argv[7],
+ "HL_LANGFUSE_MEDIA_UPLOAD_ORIGINS": sys.argv[8],
 }, separators=(",",":"), sort_keys=True))
 ' "$protocol" "$live_model" "$hide_enabled" "$max_seconds" "$daily_seconds" "$github_authors" \
-  "$audio_recording_enabled")"
+  "$audio_recording_enabled" "$media_upload_origins")"
 
 update_core() {
   local version="$1" old_image="$2" new_image="$3" settings_json="$4" action="$5" payload
@@ -430,7 +449,7 @@ else
     || { echo 'REFUSING: MARK13 Live candidate requires a separately authorized migration.' >&2; exit 1; }
   (( pending == 1 || pending == 2 )) \
     || { echo 'REFUSING: authorization covers only the reviewed MARK13 migration chain.' >&2; exit 1; }
-  schema_ok="$(printf '%s' "$state" | python3 -c '
+  reviewed_head="$(printf '%s' "$state" | python3 -c '
 import sys
 rows={}
 for line in sys.stdin:
@@ -439,14 +458,18 @@ for line in sys.stdin:
         if key in rows: sys.exit(1)
         rows[key]=value
 pending=sys.argv[1]
-allowed_start={"1":"d10448a4e08f", "2":"c8c039912f27"}.get(pending)
+head=rows.get("head")
+allowed_start={
+    ("a1f6c03d82be", "1"): "d10448a4e08f",
+    ("a1f6c03d82be", "2"): "c8c039912f27",
+    ("5b105d32509e", "1"): "a1f6c03d82be",
+}.get((head, pending))
 ok=(allowed_start is not None and rows.get("applied")==allowed_start
-    and rows.get("head")=="a1f6c03d82be"
     and rows.get("pending")==pending and rows.get("downtime")=="0"
     and rows.get("ahead")=="")
-print("yes" if ok else "no")
+print(head if ok else "no")
 ' "$pending")"
-  [[ "$schema_ok" == yes ]] \
+  [[ "$reviewed_head" != no && -n "$reviewed_head" ]] \
     || { echo 'REFUSING: MARK13 schema is not at the reviewed pre-migration revision.' >&2; exit 1; }
 
   [[ "$(current_image)" == "$expected" && "$(current_version)" == "$before_version" ]] \
@@ -454,10 +477,7 @@ print("yes" if ok else "no")
   [[ "$(other_versions)" == "$before_other" && "$(mark12_fingerprint)" == "$before_mark12" ]] \
     || { echo 'REFUSING: fleet state changed before the MARK13 database backup.' >&2; exit 1; }
 
-  # This one-time path is deliberately narrower than the ordinary fleet deploy. The
-  # authorization covers only c8c039912f27 -> d10448a4e08f -> a1f6c03d82be (or the
-  # exact suffix when d10448a4e08f is already applied), only on MARK13, and only after
-  # a restorable dump. The full migration series is one Postgres transaction.
+  # Each reviewed transition runs only on MARK13 after a restorable dump.
   # shellcheck disable=SC2086 # newline-separated KEY=VALUE pairs, deliberately split
   export $pg_env HL_PG_PASSWORD="$pw"
   backup_out="$("$ops_root/bin/db-backup.sh" mark13 "$candidate")"
@@ -466,7 +486,7 @@ print("yes" if ok else "no")
   [[ -n "$backup_path" && -f "$backup_path" ]] \
     || { echo 'REFUSING: MARK13 pre-migration backup was not verified.' >&2; exit 1; }
   echo "MARK13 pre-migration backup verified: $backup_path"
-  echo "Migrating only MARK13 from $(printf '%s' "$state" | sed -n 's/^applied=//p') to a1f6c03d82be."
+  echo "Migrating only MARK13 from $(printf '%s' "$state" | sed -n 's/^applied=//p') to $reviewed_head."
   hl_candidate db-upgrade
   hl_candidate db-check
   state="$(hl_candidate db-state)"
@@ -478,12 +498,12 @@ for line in sys.stdin:
         key,value=line.rstrip("\n").split("=",1)
         if key in rows: sys.exit(1)
         rows[key]=value
-ok=(rows.get("applied")=="a1f6c03d82be"
-    and rows.get("head")=="a1f6c03d82be"
+ok=(rows.get("applied")==sys.argv[1]
+    and rows.get("head")==sys.argv[1]
     and rows.get("pending")=="0" and rows.get("downtime")=="0"
     and rows.get("ahead")=="")
 print("yes" if ok else "no")
-')"
+' "$reviewed_head")"
   [[ "$schema_ok" == yes ]] \
     || { echo 'REFUSING: MARK13 migration did not reach the reviewed candidate head.' >&2; exit 1; }
 fi

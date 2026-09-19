@@ -19,6 +19,7 @@ IMAGE = "ghcr.io/seekmi-technologies/hidden-layer@sha256:"
 OLD, NEW = (IMAGE + letter * 64 for letter in "ab")
 SHA = "c" * 40
 AUTHORS = '{"ou_fixture":"larry-ziyue-yin"}'
+MEDIA_ORIGINS = '["https://langfuse-prod-us-media.s3.us-west-2.amazonaws.com"]'
 
 
 def test_mark13_renders_gpt_live_a1_identity_and_current_fleet_envelope():
@@ -36,6 +37,7 @@ def test_mark13_renders_gpt_live_a1_identity_and_current_fleet_envelope():
     assert env["HL_REALTIME_LIVE_MODEL"] == "gpt-live-1"
     assert env["HL_REALTIME_HIDE_ENABLED"] == "true"
     assert env["HL_REALTIME_AUDIO_RECORDING_ENABLED"] == "true"
+    assert env["HL_LANGFUSE_MEDIA_UPLOAD_ORIGINS"] == MEDIA_ORIGINS
     assert tomllib.loads((ROOT / "orgs/mark12/config.toml").read_text())["env"].get(
         "HL_REALTIME_AUDIO_RECORDING_ENABLED", "false"
     ) == "false"
@@ -127,6 +129,7 @@ def _payload(path: Path, args: list[str]) -> Path:
                 "daily_seconds": daily,
                 "github_authors": json.loads(authors),
                 "audio_recording_enabled": "true",
+                "media_upload_origins": MEDIA_ORIGINS,
                 "pgenv_sha": "d" * 64,
                 "dbbackup_sha": "e" * 64,
                 "sops_age_key": "AGE-SECRET-KEY-fixture",
@@ -223,6 +226,7 @@ def test_candidate_workflow_transmits_recording_config(tmp_path, recording_enabl
         with payload_file:
             payload = json.load(payload_file)
     assert payload["audio_recording_enabled"] == recording_enabled
+    assert payload["media_upload_origins"] == MEDIA_ORIGINS
     assert payload["github_authors"] == {}
     assert payload["allow_migration"] == "false"
 
@@ -266,6 +270,32 @@ def test_candidate_script_rejects_invalid_recording_before_docker(tmp_path, reco
     assert not marker.exists()
 
 
+@pytest.mark.parametrize(
+    "origins",
+    ["[]", "{}", "null", "[42]", '["http://bucket.example"]',
+     '["https://user@bucket.example"]', '["https://bucket.example/path"]',
+     '["https://bucket.example?query"]', '["https://bucket.example#fragment"]'],
+)
+def test_candidate_rejects_invalid_media_origins_before_docker(tmp_path, origins):
+    payload_path = _payload(
+        tmp_path / "payload.json", ["live", "gpt-live-1", "true", "900", "7200", AUTHORS]
+    )
+    payload = json.loads(payload_path.read_text())
+    payload["media_upload_origins"] = origins
+    payload_path.write_text(json.dumps(payload))
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    marker = tmp_path / "docker-called"
+    _write_executable(fake_bin / "docker", '#!/bin/sh\ntouch "$DOCKER_MARKER"\nexit 99\n')
+    result = subprocess.run(
+        ["bash", str(SCRIPT), str(payload_path)], check=False,
+        env={**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}", "DOCKER_MARKER": str(marker)},
+        text=True, capture_output=True, timeout=5,
+    )
+    assert result.returncode == 2
+    assert not marker.exists()
+
+
 def _run_candidate_with_fake_swarm(
     tmp_path: Path,
     *,
@@ -273,6 +303,7 @@ def _run_candidate_with_fake_swarm(
     pending: int = 0,
     allow_migration: bool = False,
     db_applied: str | None = None,
+    db_head: str = "a1f6c03d82be",
     failure_action: str = "continue",
     auto_rollback: bool = False,
     post_ready_drift: str | None = None,
@@ -283,6 +314,7 @@ def _run_candidate_with_fake_swarm(
     delayed_initial_outcome: str | None = None,
     recording_enabled: str = "true",
     previous_recording: str | None = None,
+    previous_origins: str | None = None,
 ):
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
@@ -315,6 +347,9 @@ hl_pg_password() { printf '%s' 'fixture-password'; }
                 ] + (
                     [f"HL_REALTIME_AUDIO_RECORDING_ENABLED={previous_recording}"]
                     if previous_recording is not None else []
+                ) + (
+                    [f"HL_LANGFUSE_MEDIA_UPLOAD_ORIGINS={previous_origins}"]
+                    if previous_origins is not None else []
                 ),
                 "failure_action": failure_action,
                 "update_state": "completed",
@@ -330,7 +365,7 @@ hl_pg_password() { printf '%s' 'fixture-password'; }
                     1: "d10448a4e08f",
                     2: "c8c039912f27",
                 }.get(pending, "unexpected-revision"),
-                "db_head": "a1f6c03d82be",
+                "db_head": db_head,
                 "backups": [],
                 "migrations": [],
                 "auto_rollback": auto_rollback,
@@ -474,9 +509,15 @@ hl_pg_password() { printf '%s' 'fixture-password'; }
                     f"downtime=0\nahead=\napplied={state['db_applied']}"
                 )
             elif command == "db-upgrade":
-                if state["db_head"] != "a1f6c03d82be":
+                if not state["backups"]:
+                    raise SystemExit("backup required before migration")
+                if (state["db_head"] == "5b105d32509e"
+                        and state["db_applied"] == "a1f6c03d82be"
+                        and state["pending"] == 1):
+                    state["migrations"].append("a1f6c03d82be->5b105d32509e")
+                elif state["db_head"] != "a1f6c03d82be":
                     raise SystemExit("unexpected migration state")
-                if state["db_applied"] == "c8c039912f27" and state["pending"] == 2:
+                elif state["db_applied"] == "c8c039912f27" and state["pending"] == 2:
                     state["migrations"].extend([
                         "c8c039912f27->d10448a4e08f",
                         "d10448a4e08f->a1f6c03d82be",
@@ -634,6 +675,7 @@ hl_pg_password() { printf '%s' 'fixture-password'; }
                 "daily_seconds": "7200",
                 "github_authors": {"ou_fixture": "larry-ziyue-yin"},
                 "audio_recording_enabled": recording_enabled,
+                "media_upload_origins": MEDIA_ORIGINS,
                 "pgenv_sha": pgenv_sha,
                 "dbbackup_sha": dbbackup_sha,
                 "sops_age_key": "AGE-SECRET-KEY-fixture",
@@ -791,6 +833,104 @@ def test_candidate_script_rejects_unreviewed_schema_even_when_authorized(tmp_pat
     assert state["migrations"] == []
     assert state["updates"] == []
     assert "not at the reviewed pre-migration revision" in result.stderr
+
+
+@pytest.mark.parametrize("allow_migration", [False, True])
+def test_audio_migration_requires_explicit_authorization_and_backup(tmp_path, allow_migration):
+    result, state = _run_candidate_with_fake_swarm(
+        tmp_path, fail_candidate=False, pending=1, allow_migration=allow_migration,
+        db_applied="a1f6c03d82be", db_head="5b105d32509e",
+    )
+    if not allow_migration:
+        assert result.returncode == 1
+        assert state["backups"] == state["migrations"] == state["updates"] == []
+        assert "separately authorized migration" in result.stderr
+        return
+    assert result.returncode == 0, result.stderr
+    assert state["backups"] and Path(state["backups"][0]).is_file()
+    assert state["migrations"] == ["a1f6c03d82be->5b105d32509e"]
+    assert state["db_applied"] == state["db_head"] == "5b105d32509e"
+    assert state["pending"] == 0
+    assert state["updates"] == [{"from": OLD, "to": NEW}]
+    assert state["mark12_version"] == 11
+
+
+@pytest.mark.parametrize(
+    ("applied", "head", "pending"),
+    [
+        ("d10448a4e08f", "5b105d32509e", 2),
+        ("a1f6c03d82be", "unreviewed-head", 1),
+        ("a1f6c03d82be", "5b105d32509e", 2),
+    ],
+)
+def test_audio_migration_rejects_unreviewed_transitions(tmp_path, applied, head, pending):
+    result, state = _run_candidate_with_fake_swarm(
+        tmp_path, fail_candidate=False, pending=pending, allow_migration=True,
+        db_applied=applied, db_head=head,
+    )
+    assert result.returncode == 1
+    assert state["backups"] == state["migrations"] == state["updates"] == []
+
+
+def test_audio_migration_preserves_schema_when_candidate_rolls_back(tmp_path):
+    result, state = _run_candidate_with_fake_swarm(
+        tmp_path, fail_candidate=True, pending=1, allow_migration=True,
+        db_applied="a1f6c03d82be", db_head="5b105d32509e",
+    )
+    assert result.returncode == 1
+    assert state["db_applied"] == "5b105d32509e"
+    assert state["image"] == OLD
+    assert state["updates"] == [{"from": OLD, "to": NEW}, {"from": NEW, "to": OLD}]
+    assert state["mark12_version"] == 11
+
+
+@pytest.mark.parametrize("fail_candidate", [False, True])
+@pytest.mark.parametrize("previous_origins", [None, '["https://old.example.com"]'])
+def test_media_origins_propagate_and_restore_exactly(tmp_path, fail_candidate, previous_origins):
+    result, state = _run_candidate_with_fake_swarm(
+        tmp_path, fail_candidate=fail_candidate, previous_origins=previous_origins,
+    )
+    assert result.returncode == int(fail_candidate), result.stderr
+    expected = previous_origins if fail_candidate else MEDIA_ORIGINS
+    assert [
+        value for value in state["env"] if value.startswith("HL_LANGFUSE_MEDIA_UPLOAD_ORIGINS=")
+    ] == ([] if expected is None else [f"HL_LANGFUSE_MEDIA_UPLOAD_ORIGINS={expected}"])
+
+
+@pytest.mark.parametrize("event", ["push", "repository_dispatch", "workflow_dispatch"])
+@pytest.mark.parametrize("org", ["mark13", "mark12"])
+def test_general_workflow_excludes_mark13_for_every_trigger(tmp_path, event, org):
+    workflow = yaml.load(
+        (ROOT / ".github/workflows/deploy.yml").read_text(), Loader=yaml.BaseLoader
+    )
+    target = next(step for step in workflow["jobs"]["deploy"]["steps"] if step.get("id") == "target")
+    source = target["run"]
+    for key, value in {
+        "github.event_name": event,
+        "github.event.client_payload.org": org,
+        "github.event.client_payload.image_tag": NEW,
+        "inputs.org": org,
+        "inputs.image_tag": NEW,
+        "github.event.before": "before",
+        "github.sha": "after",
+    }.items():
+        source = source.replace("${{ " + key + " }}", value)
+    (tmp_path / "orgs" / org).mkdir(parents=True)
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    _write_executable(fake_bin / "git", f"#!/bin/sh\nprintf '%s\\n' orgs/{org}/config.toml\n")
+    output = tmp_path / "outputs"
+    result = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", source], cwd=tmp_path, text=True,
+        capture_output=True, timeout=5, check=False,
+        env={**os.environ, "GITHUB_OUTPUT": str(output), "PATH": f"{fake_bin}:{os.environ['PATH']}"},
+    )
+    assert result.returncode == 0, result.stderr
+    if org == "mark13":
+        assert not output.exists()
+        assert "no general deploy" in result.stdout
+    else:
+        assert f"org={org}" in output.read_text()
 
 
 def test_candidate_script_waits_for_swarm_automatic_rollback(tmp_path):
