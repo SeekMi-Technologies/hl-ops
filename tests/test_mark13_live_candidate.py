@@ -34,6 +34,10 @@ def test_mark13_renders_gpt_live_a1_identity_and_current_fleet_envelope():
     assert env["HL_REALTIME_PROTOCOL"] == "live"
     assert env["HL_REALTIME_LIVE_MODEL"] == "gpt-live-1"
     assert env["HL_REALTIME_HIDE_ENABLED"] == "true"
+    assert env["HL_REALTIME_AUDIO_RECORDING_ENABLED"] == "true"
+    assert tomllib.loads((ROOT / "orgs/mark12/config.toml").read_text())["env"].get(
+        "HL_REALTIME_AUDIO_RECORDING_ENABLED", "false"
+    ) == "false"
     assert env["HL_REALTIME_MAX_SESSION_SECONDS"] == "900"
     assert env["HL_REALTIME_LIVE_DAILY_SECONDS_LIMIT"] == "7200"
     assert json.loads(env["HL_GITHUB_AUTHORS"]) == {}

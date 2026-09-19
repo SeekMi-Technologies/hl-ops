@@ -11,9 +11,10 @@ HL_REALTIME_HIDE_ENABLED = "true"
 HL_REALTIME_MAX_SESSION_SECONDS = "900"
 HL_REALTIME_LIVE_DAILY_SECONDS_LIMIT = "7200"
 
-# Raw audio and streaming transcript deltas are never stored. A1 persists only the
-# privacy-filtered delegated snapshot/result plus content-free lifecycle evidence.
+# Internal testing retains microphone and model audio in the durable audio log
+# and Langfuse. Transcript filtering is independent of audio retention.
 HL_REALTIME_TRACE_MODE = "redacted"
+HL_REALTIME_AUDIO_RECORDING_ENABLED = "true"
 HL_REALTIME_TRANSCRIPTION_MODEL = "gpt-4o-mini-transcribe"
 
 # The stable Feishu open_id mapping is populated only after MARK13 connects its own
