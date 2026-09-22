@@ -16,7 +16,12 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+# Existing resources may carry a legacy hyphenated slug. Keep them addressable so
+# delete/schema recovery can still clean them up, but never create another one.
 SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
+# New slugs must be accepted by every downstream consumer. HIDE memory rejects hyphens,
+# while deprovision.sh relies on underscores being an unambiguous resource separator.
+NEW_ORG_SLUG_RE = re.compile(r"^[a-z][a-z0-9]{1,29}$")
 # Names that collide with fleet services, swarm stacks, or hostname conventions.
 RESERVED = {
     "traefik", "embedder", "shared", "base", "bot", "hl", "www", "api", "main",
@@ -78,9 +83,10 @@ class GeneratedOrg:
 
 
 def validate_slug(org: str, repo_dir: Path) -> None:
-    if not SLUG_RE.fullmatch(org):
+    if not NEW_ORG_SLUG_RE.fullmatch(org):
         raise OrgGenError(
-            f"invalid slug `{org}` — need lowercase `[a-z][a-z0-9-]{{1,30}}`"
+            f"invalid slug `{org}` — need 2-30 lowercase letters/digits, "
+            "starting with a letter"
         )
     if org in RESERVED:
         raise OrgGenError(f"`{org}` is a reserved name")
