@@ -87,8 +87,7 @@ async def _deploy(bot: "FleetBot", chat_id: str, sender: str, args: list[str]) -
         await bot.send(chat_id, "usage: `deploy <org> <admin_email> [github_repo] [image]`")
         return
     org, admin_email = args[0], args[1]
-    github_repo = args[2] if len(args) > 2 else \
-        "https://github.com/SeekMi-Technologies/Hidden_Layer_Internal"
+    github_repo = args[2] if len(args) > 2 else ""
     image = args[3] if len(args) > 3 else None
     await bot.deploy_flow.request_deploy(
         chat_id=chat_id, requester=sender, org=org,
