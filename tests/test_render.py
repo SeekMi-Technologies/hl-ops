@@ -439,3 +439,53 @@ def test_the_one_shot_maintenance_job_is_not_health_gated():
     assert "healthcheck" not in svc
     assert "update_config" not in svc["deploy"]
     assert "rollback_config" not in svc["deploy"]
+
+
+def test_ola_runtime_renders_a_persistent_pinned_stop_first_service():
+    out = subprocess.run(
+        [sys.executable, "bin/render.py", "steve", "test:tag"],
+        cwd=ROOT, capture_output=True, check=True,
+    ).stdout
+    stack = json.loads(out)
+    core = stack["services"]["core"]
+    assert stack["volumes"] == {"ola_runtime": {"name": "steve_ola_runtime"}}
+    assert core["volumes"] == [{"type": "volume", "source": "ola_runtime",
+                                "target": "/app/data/ola-runtime"}]
+    assert core["environment"]["HL_OLA_API_ENABLED"] == "true"
+    assert core["environment"]["HL_OLA_API_ACCEPTING"] == "true"
+    assert core["environment"]["HL_OLA_RUNTIME_LOCK_DIR"] == "/app/data/ola-runtime"
+    assert core["deploy"]["replicas"] == 1
+    assert core["deploy"]["update_config"]["order"] == "stop-first"
+    assert core["deploy"]["rollback_config"]["order"] == "stop-first"
+    assert "node.hostname==vmi3484979" in core["deploy"]["placement"]["constraints"]
+
+
+@pytest.mark.parametrize("deployment", [
+    {"ola_runtime": True, "update_order": "start-first", "node_hostname": "test-node"},
+    {"ola_runtime": True, "update_order": "stop-first"},
+    {"ola_runtime": "true", "update_order": "stop-first", "node_hostname": "test-node"},
+])
+def test_ola_runtime_refuses_unsafe_replacement_configuration(monkeypatch, deployment):
+    real = render._load_toml
+
+    def load(path):
+        data = real(path)
+        if path.name == "config.toml":
+            return {**data, "deploy": deployment}
+        return data
+
+    monkeypatch.setattr(render, "_load_toml", load)
+    monkeypatch.setattr(sys, "argv", ["render.py", "steve", "test:tag"])
+    with pytest.raises(SystemExit, match="Ola runtime requires|ola_runtime must be boolean"):
+        render.main()
+
+
+def test_legacy_org_does_not_acquire_ola_runtime_storage():
+    out = subprocess.run(
+        [sys.executable, "bin/render.py", "iris", "test:tag"],
+        cwd=ROOT, capture_output=True, check=True,
+    ).stdout
+    stack = json.loads(out)
+    assert "volumes" not in stack
+    assert "volumes" not in stack["services"]["core"]
+    assert stack["services"]["core"]["deploy"]["update_config"]["order"] == "start-first"
