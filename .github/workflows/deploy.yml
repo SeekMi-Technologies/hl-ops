@@ -190,11 +190,14 @@ jobs:
           # Ship the repo to the manager and run deploy.sh there (docker + sops + swarm live there).
           rsync -az -e "ssh -i key -o StrictHostKeyChecking=accept-new" \
             --exclude .git ./ "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:~/hl-ops/"
+          # Steve's CURRENT image can be digest-only; preserve its immutable reference.
+          # Other orgs retain the existing tag-based config redeploy behavior.
           ssh -i key -o StrictHostKeyChecking=accept-new \
             "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
             "export SOPS_AGE_KEY='$SOPS_AGE_KEY'; cd ~/hl-ops && \
              if [ '$IMAGE_TAG' = 'CURRENT' ]; then \
-               IMAGE_TAG=\$(docker service inspect --format '{{ (index .Spec.TaskTemplate.ContainerSpec.Image) }}' ${ORG}_core 2>/dev/null | sed 's/@.*//'); \
+               IMAGE_TAG=\$(docker service inspect --format '{{ (index .Spec.TaskTemplate.ContainerSpec.Image) }}' ${ORG}_core 2>/dev/null); \
+               if [ '$ORG' != 'steve' ]; then IMAGE_TAG=\${IMAGE_TAG%%@*}; fi; \
                if [ -z \"\$IMAGE_TAG\" ]; then \
                  echo \"org $ORG not provisioned yet (no ${ORG}_core service); skipping — onboard via the fleet bot or bin/provision.sh\"; \
                  exit 0; \

@@ -3,6 +3,9 @@
 # console. Edit → commit → CD re-renders + redeploys (no image rebuild).
 
 [env]
+HL_OLA_API_ENABLED = "true"
+HL_OLA_API_ACCEPTING = "true"
+HL_PUBLIC_URL = "https://steve.hl.olatech.ai"
 
 # Feishu is connected AFTER deploy from the web console ("Connect Feishu").
 # GitHub action target + ingest scope for this org.
@@ -17,10 +20,12 @@ HL_CORS_ORIGINS = "https://steve.hl.olatech.ai"
 [deploy]
 # image_channel: "main" (default — follows the shared fleet image via `upgrade all`)
 # or "org" (this org runs a custom org/<org> code branch; upgrades are manual).
-image_channel = "main"
-# No node pin: swarm places by memory reservation (render.py). Add node_hostname
-# here only if this org must live on a specific box, or node_labels to require a
-# node CAPABILITY instead (e.g. node_labels = ["landlock=true"]).
+image_channel = "org"
+update_order = "stop-first"
+node_hostname = "vmi3484979"
+ola_runtime = true
+# The local runtime lock volume requires replacement on this same eligible node.
+# Stop the old process before starting a replacement; start-first violates its DB lease.
 # The core's memory envelope defaults to base.toml [fleet] (1280M limit / 768M
 # reservation). Override BOTH together if this org needs more — render.py refuses a
 # raised limit without a matching reservation, because swarm places on reservations

@@ -363,6 +363,13 @@ def main() -> None:
     domain = fleet.get("domain", "<DOMAIN>")
 
     env = _merge_env(ORG, domain)
+    ola_runtime = org_deploy.get("ola_runtime", False)
+    if not isinstance(ola_runtime, bool):
+        sys.exit(f"{ORG}: [deploy].ola_runtime must be boolean")
+    if ola_runtime:
+        if not PLACEMENT_HOSTNAME or UPDATE_ORDER != "stop-first":
+            sys.exit(f"{ORG}: Ola runtime requires node_hostname and stop-first updates")
+        env["HL_OLA_RUNTIME_LOCK_DIR"] = "/app/data/ola-runtime"
     secret_defs, mounts = _secret_defs(ORG)
     host = f"{ORG}.hl.{domain}"
 
@@ -397,6 +404,12 @@ def main() -> None:
             f"{ORG}_{ENTRY_NAME}": {"file": "./bin/hl-entry.sh"},
         },
     }
+    if ola_runtime:
+        volume = f"{ORG}_ola_runtime"
+        stack["volumes"] = {"ola_runtime": {"name": volume}}
+        stack["services"]["core"]["volumes"] = [
+            {"type": "volume", "source": "ola_runtime", "target": "/app/data/ola-runtime"},
+        ]
     json.dump(stack, sys.stdout, indent=2)
 
 

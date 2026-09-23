@@ -380,3 +380,29 @@ secret makes tokens forgeable across orgs; a shared Realtime key couples spend, 
 and revocation across customers. Platform API keys (DeepSeek/Composio/Langfuse) are shared by
 decision — Composio isolates by per-tenant MCP URL, not by key.
 Langfuse organization slicing is not a secret: render.py injects `LANGFUSE_TRACING_ENVIRONMENT=<org>` into every org service so Langfuse `environment` is the org dimension.
+
+
+### Opt-in Ola single-runtime storage
+
+For an org running the Ola API session runtime, set `[deploy].ola_runtime = true`,
+`update_order = "stop-first"`, and an eligible `node_hostname`. The renderer rejects
+missing placement or start-first updates, creates a stable `<org>_ola_runtime` named
+volume, mounts it at `/app/data/ola-runtime`, and sets `HL_OLA_RUNTIME_LOCK_DIR`.
+Updates and rollbacks stop the old process before starting its replacement. Keep
+`image_channel = "org"` for a custom branch so fleet-wide shared-image upgrades do not
+replace its runtime. Other orgs are unchanged unless they opt in.
+
+The local volume and node pin are one contract: do not move the workload to another
+node, remove the volume, or replace an active lock file while a previous runtime may
+still execute. A node change needs explicit old-process termination and a controlled
+storage migration; this is not distributed failover.
+
+Set `HL_OLA_API_ENABLED = "true"` and the exact HTTPS `HL_PUBLIC_URL` in that org's env
+to expose the human API-key page and authenticated REST/MCP. `HL_OLA_API_ACCEPTING =
+"false"` drains new input while preserving reads and controls. Verify the requested
+image/build and volume after deployment: `/readyz` alone also passes after a Swarm
+rollback to a healthy old image. Human administrators create keys; deployment does not
+provision members or issue credentials.
+Steve config-only deployments preserve the exact running image reference, including its
+digest, so applying this configuration cannot fall back to an unpinned image. Other orgs
+retain their existing image-resolution behavior.
