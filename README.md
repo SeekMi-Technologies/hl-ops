@@ -403,3 +403,6 @@ to expose the human API-key page and authenticated REST/MCP. `HL_OLA_API_ACCEPTI
 image/build and volume after deployment: `/readyz` alone also passes after a Swarm
 rollback to a healthy old image. Human administrators create keys; deployment does not
 provision members or issue credentials.
+Steve config-only deployments preserve the exact running image reference, including its
+digest, so applying this configuration cannot fall back to an unpinned image. Other orgs
+retain their existing image-resolution behavior.
