@@ -139,3 +139,5 @@ HL_CODE_EXEC_BRIDGE_ENABLED = "true"
 # then execv — no seccomp, network intact). Fails OPEN, the opposite of run_python: an
 # incapable node keeps today's behaviour plus a warning.
 HL_CLI_SANDBOX_ENABLED = "true"
+
+HL_CODE_EXEC_SKILL_HELPERS_ENABLED = "true"

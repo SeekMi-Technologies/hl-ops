@@ -18,8 +18,6 @@ HL_CORS_ORIGINS = "https://sandbox.hl.olatech.ai"
 # are fleet-wide in base.toml [env] since 2026-09-14 — this org no longer needs its own copy.
 # An org that must NOT have CodeAct overrides here, e.g. HL_CODE_EXEC_ENABLED = "false".
 
-HL_CODE_EXEC_SKILL_HELPERS_ENABLED = "true"
-
 HL_SKILLS_BRANCH = "feat/one-pager-showcase"
 
 [deploy]
