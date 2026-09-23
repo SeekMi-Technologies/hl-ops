@@ -56,6 +56,7 @@ ORG_SECRETS = {
     # Realtime usage and revocation are isolated per org. An absent secret leaves
     # Settings.realtime_api_key empty, so the voice session route stays disabled.
     "realtime_api_key": "realtime_api_key",
+    "participation_api_key": "participation_api_key",
     "jwt_secret": "jwt_secret",
     "pg_password": "pg_password",
     "admin_password": "admin_password",

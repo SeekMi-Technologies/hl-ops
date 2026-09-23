@@ -4,6 +4,7 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -72,10 +73,14 @@ esac
     assert "new-admin" not in recorded
 
 
-def test_entrypoint_exports_realtime_key_without_printing_it(tmp_path):
+@pytest.mark.parametrize('name,variable', [
+    ('realtime_api_key', 'HL_REALTIME_API_KEY'),
+    ('participation_api_key', 'HL_PARTICIPATION_API_KEY'),
+])
+def test_entrypoint_exports_optional_key_without_printing_it(tmp_path, name, variable):
     secret_dir = tmp_path / "secrets"
     secret_dir.mkdir()
-    (secret_dir / "realtime_api_key").write_text("server-secret", encoding="utf-8")
+    (secret_dir / name).write_text("server-secret", encoding="utf-8")
     source = (ROOT / "bin" / "hl-entry.sh").read_text("utf-8")
     source = source.replace(
         'file="/run/secrets/${pair%%:*}"',
@@ -89,7 +94,7 @@ def test_entrypoint_exports_realtime_key_without_printing_it(tmp_path):
             str(entrypoint),
             "sh",
             "-c",
-            'test "$HL_REALTIME_API_KEY" = "server-secret"',
+            f'test "${variable}" = "server-secret"',
         ],
         capture_output=True,
         text=True,
