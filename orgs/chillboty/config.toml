@@ -16,6 +16,7 @@ HL_INGEST_BRANCH = "main"
 HL_CORS_ORIGINS = "https://chillboty.hl.olatech.ai"
 
 [deploy]
+update_order = "stop-first"
 # image_channel: "main" (default — follows the shared fleet image via `upgrade all`)
 # or "org" (this org runs a custom org/<org> code branch; upgrades are manual).
 image_channel = "main"

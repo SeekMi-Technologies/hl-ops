@@ -8,6 +8,10 @@ on:
         required: true
         default: false
         type: boolean
+      inspect_chillboty:
+        description: "Inspect ChillbotY task image and SDK without starting the app"
+        default: false
+        type: boolean
 
 jobs:
   inspect:
@@ -22,6 +26,30 @@ jobs:
           ssh -i key -o StrictHostKeyChecking=accept-new \
             "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
             'df -h / "$HOME"; docker system df; docker service ls; docker node ls'
+
+      - name: Inspect ChillbotY runtime image
+        if: ${{ inputs.inspect_chillboty }}
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+        run: |
+          install -m600 /dev/stdin key <<< "$SSH_KEY"
+          ssh -i key -o StrictHostKeyChecking=accept-new \
+            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" 'bash -se' <<'REMOTE'
+          docker service inspect chillboty_core --format \
+            'service_image={{.Spec.TaskTemplate.ContainerSpec.Image}} update={{.Spec.UpdateConfig.Order}} rollback={{.Spec.RollbackConfig.Order}}'
+          tasks="$(docker service ps chillboty_core --filter desired-state=running -q)"
+          [ "$(printf '%s\n' "$tasks" | wc -l)" -eq 1 ]
+          [ -n "$tasks" ]
+          docker inspect "$tasks" --format \
+            'task={{.ID}} state={{.Status.State}} container={{.Status.ContainerStatus.ContainerID}} image={{.Spec.ContainerSpec.Image}}'
+          [ "$(docker inspect "$tasks" --format '{{.Status.State}}')" = running ]
+          image="$(docker inspect "$tasks" --format '{{.Spec.ContainerSpec.Image}}')"
+          case "$image" in *@sha256:*) ;; *) echo 'Task image is not digest-pinned'; exit 1;; esac
+          docker pull "$image" >/dev/null
+          docker image inspect "$image" --format 'local_image={{.Id}} digests={{json .RepoDigests}}'
+          docker run --rm --network none --read-only --memory 128m --entrypoint python \
+            "$image" -c 'import importlib.metadata, os; print("build=" + os.environ.get("HL_BUILD_SHA", "")); print("lark-channel-sdk=" + importlib.metadata.version("lark-channel-sdk"))'
+          REMOTE
 
       - name: Prune unused images and verify free space
         if: ${{ inputs.prune_unused_images }}
