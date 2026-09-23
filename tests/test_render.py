@@ -112,6 +112,16 @@ def test_whatsapp_bearer_is_a_per_org_secret():
     assert {"source": "acme_wa_bridge_token", "target": "wa_bridge_token"} in mounts
 
 
+def test_participation_secret_is_optional_and_scoped_to_its_org(monkeypatch):
+    monkeypatch.setattr(render, "PRESENT", {"probe_participation_api_key"})
+    defs, mounts = render._secret_defs("probe")
+    assert defs == {"probe_participation_api_key": {"external": True}}
+    assert mounts == [{"source": "probe_participation_api_key", "target": "participation_api_key"}]
+    assert render._secret_defs("other") == ({}, [])
+    monkeypatch.setattr(render, "PRESENT", set())
+    assert render._secret_defs("probe") == ({}, [])
+
+
 def test_every_org_inherits_the_fleet_responses_pin():
     """The main-loop model is a FLEET decision, so no org may drift off it silently. It is
     also the image feature's whole on switch ("vision" in the name), which is why the
