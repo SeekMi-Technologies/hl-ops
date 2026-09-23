@@ -3,7 +3,7 @@
 # console. Edit → commit → CD re-renders + redeploys (no image rebuild).
 
 [env]
-HL_AMBIENT_MODE = "record"
+HL_AMBIENT_MODE = "route_b"
 
 # Feishu is connected AFTER deploy from the web console ("Connect Feishu").
 # GitHub action target + ingest scope for this org.
