@@ -57,6 +57,9 @@ ORG_SECRETS = {
     # Settings.realtime_api_key empty, so the voice session route stays disabled.
     "realtime_api_key": "realtime_api_key",
     "participation_api_key": "participation_api_key",
+    # Twilio Auth Token signs inbound-call callbacks and Verify OTP calls. An absent
+    # secret leaves Settings.twilio_auth_token empty, so phone verification stays off.
+    "twilio_auth_token": "twilio_auth_token",
     "jwt_secret": "jwt_secret",
     "pg_password": "pg_password",
     "admin_password": "admin_password",

@@ -68,6 +68,9 @@ admin_password={admin_password}
 # Optional, project-scoped OpenAI key for this org's Realtime voice sessions.
 # Leave empty to keep Realtime session creation disabled.
 realtime_api_key=
+# Optional Twilio Auth Token for inbound phone identity verification (HL_TWILIO_AUTH_TOKEN).
+# Leave empty to keep phone verification disabled.
+twilio_auth_token=
 """
 
 

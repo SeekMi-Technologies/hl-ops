@@ -1,0 +1,54 @@
+"""Per-org Twilio secret delivery contracts."""
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from bot import orggen
+
+ROOT = Path(__file__).resolve().parent.parent
+_spec = importlib.util.spec_from_file_location("hl_render_phone", ROOT / "bin" / "render.py")
+render = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(render)
+
+
+def _render(org: str, present: str) -> dict:
+    result = subprocess.run(
+        [sys.executable, "bin/render.py", org, "test:tag"],
+        cwd=ROOT,
+        env={**os.environ, "HL_PRESENT_SECRETS": present},
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    return json.loads(result.stdout)
+
+
+def test_twilio_auth_token_is_a_per_org_core_secret():
+    defs, mounts = render._secret_defs("larry1")
+    assert defs["larry1_twilio_auth_token"] == {"external": True}
+    assert {"source": "larry1_twilio_auth_token", "target": "twilio_auth_token"} in mounts
+    assert "twilio_auth_token:HL_TWILIO_AUTH_TOKEN" in (ROOT / "bin" / "hl-entry.sh").read_text()
+
+
+def test_maintenance_jobs_never_receive_the_twilio_token():
+    defs, mounts = render._secret_defs("larry1", only_targets={"pg_password"})
+    assert defs == {"larry1_pg_password": {"external": True}}
+    assert mounts == [{"source": "larry1_pg_password", "target": "pg_password"}]
+
+
+def test_existing_orgs_are_not_touched_by_the_phone_secret():
+    for org in ("mark12", "mark13"):
+        stack = _render(org, f"{org}_pg_password")
+        assert f"{org}_twilio_auth_token" not in stack["secrets"]
+        assert "HL_PHONE_VERIFICATION_ENABLED" not in stack["services"]["core"]["environment"]
+
+
+def test_new_org_keeps_phone_disabled_until_an_operator_adds_a_token():
+    plaintext = orggen.SECRETS_TEMPLATE.format(
+        jwt_secret="jwt", pg_password="pg", admin_email="owner@example.com", admin_password="admin"
+    )
+    assert "twilio_auth_token=\n" in plaintext
