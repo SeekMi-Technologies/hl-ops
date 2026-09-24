@@ -154,7 +154,14 @@ push, then `repository_dispatch` → this repo).
    Save and commit only the SOPS ciphertext. The next deploy creates
    `<org>_realtime_api_key`, mounts it only into the core, and exports it there as
    `HL_REALTIME_API_KEY`. Leaving the field empty keeps session creation disabled.
-6. Per-org **code** branch only if this org needs different Python: `git checkout -b org/<org> main`
+6. **Optional inbound phone verification** (Twilio) — set the non-secret wiring in
+   `config.toml` (`HL_PHONE_VERIFICATION_ENABLED`, `HL_PHONE_PUBLIC_ORIGIN`, `HL_PHONE_NUMBER`,
+   `HL_TWILIO_ACCOUNT_SID`, `HL_TWILIO_VERIFY_SERVICE_SID`; reference: `orgs/larry1`) and add
+   `twilio_auth_token=...` inside the `sops` editor, exactly like `realtime_api_key`. The app
+   fails closed at boot when the flag is on and the token is missing, so add the secret in the
+   same commit as the flag. Then point the Twilio number's Voice webhook (HTTP POST) at
+   `https://<org>.hl.<domain>/api/phone/incoming`.
+7. Per-org **code** branch only if this org needs different Python: `git checkout -b org/<org> main`
    in the code repo. Otherwise it runs `main`'s image.
 
 ## C. Deploy a code change
