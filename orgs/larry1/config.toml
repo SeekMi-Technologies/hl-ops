@@ -1,0 +1,36 @@
+# LARRY1 — isolated inbound-phone identity verification test org. Runs the org/larry1 code
+# branch (cloud/mark13-live + phone verification). MARK12/MARK13 are untouched by this org.
+# Secrets live only in the SOPS-encrypted secrets.enc beside this file; in particular the
+# Twilio Auth Token is the `twilio_auth_token` org secret (hl-entry.sh → HL_TWILIO_AUTH_TOKEN).
+
+[env]
+
+# Inbound phone identity verification. The app fails closed at boot when this is "true"
+# and any of the Twilio settings below or the twilio_auth_token secret is missing.
+HL_PHONE_VERIFICATION_ENABLED = "true"
+# Twilio signs callbacks against this origin; must equal the org's public HTTPS URL.
+# Twilio number Voice webhook → https://larry1.hl.olatech.ai/api/phone/incoming (HTTP POST).
+HL_PHONE_PUBLIC_ORIGIN = "https://larry1.hl.olatech.ai"
+# The purchased Twilio Voice number (E.164). Identifiers below are not secrets.
+HL_PHONE_NUMBER = "+18583844047"
+HL_TWILIO_ACCOUNT_SID = "AC538ef247b3cd370fe3bfeae7c50d6b45"
+HL_TWILIO_VERIFY_SERVICE_SID = "VA8710925955eef595bba85a8436770998"
+# First stage: North American callers only. Adding "+86" needs Twilio China SMS template
+# registration first.
+HL_PHONE_ALLOWED_PREFIXES = '["+1"]'
+HL_PHONE_SMS_DAILY_LIMIT = "30"
+
+# Same trace posture as MARK13: no raw audio, redacted transcripts.
+HL_REALTIME_TRACE_MODE = "redacted"
+
+HL_GITHUB_AUTHORS = '{}'
+
+HL_GITHUB_TARGET_REPO = "https://github.com/SeekMi-Technologies/Hidden_Layer_Internal"
+HL_INGEST_REPO = ""
+HL_INGEST_ROOT = ""
+HL_INGEST_BRANCH = "main"
+
+HL_CORS_ORIGINS = "https://larry1.hl.olatech.ai"
+
+[deploy]
+image_channel = "org"

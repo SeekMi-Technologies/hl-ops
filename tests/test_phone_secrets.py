@@ -40,6 +40,18 @@ def test_maintenance_jobs_never_receive_the_twilio_token():
     assert mounts == [{"source": "larry1_pg_password", "target": "pg_password"}]
 
 
+def test_larry1_renders_phone_env_without_token_in_environment():
+    stack = _render("larry1", "larry1_pg_password,larry1_twilio_auth_token")
+    core = stack["services"]["core"]
+    env = core["environment"]
+    assert env["HL_PHONE_VERIFICATION_ENABLED"] == "true"
+    assert env["HL_PHONE_PUBLIC_ORIGIN"] == "https://larry1.hl.olatech.ai"
+    assert env["HL_PUBLIC_URL"] == env["HL_PHONE_PUBLIC_ORIGIN"]
+    assert env["HL_AUTH_ENABLED"] == "true"
+    assert "HL_TWILIO_AUTH_TOKEN" not in env
+    assert {"source": "larry1_twilio_auth_token", "target": "twilio_auth_token"} in core["secrets"]
+
+
 def test_existing_orgs_are_not_touched_by_the_phone_secret():
     for org in ("mark12", "mark13"):
         stack = _render(org, f"{org}_pg_password")
