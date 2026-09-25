@@ -251,6 +251,12 @@ deploy. For an already-mounted per-org secret, `bin/secrets.sh` deliberately pri
 two-rollout rotation:
 
 1. Put the replacement value in `orgs/<org>/secrets.enc` with `sops`, then commit it.
+   Without a local age key, use the **org secret** workflow instead: store the value as the
+   repo Actions secret `<ORG>_<KEY>` (e.g. `gh secret set LARRY1_REALTIME_API_KEY`), then
+   dispatch `org-secret.yml` with `org`, `key`, `source=<ORG>_<KEY>` (and `overwrite` for a
+   rotation). It re-encrypts on the manager and commits ciphertext only; run `deploy` for the
+   org afterwards (a bot-token push does not trigger it) so `secrets.sh` materializes the
+   docker secret. Delete the Actions secret once the value is in `secrets.enc`.
 2. On the manager, detach the old secret:
    `docker service update --secret-rm <org>_<key> <org>_core`.
 3. Run `bin/deploy.sh <org> <current-image>`. The script can now remove and recreate the

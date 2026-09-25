@@ -1,5 +1,6 @@
-# LARRY1 — isolated inbound-phone identity verification test org. Runs the org/larry1 code
-# branch (cloud/mark13-live + phone verification). MARK12/MARK13 are untouched by this org.
+# LARRY1 — isolated inbound-phone org: caller identity verification, then a GPT-Live phone
+# conversation over a Twilio media stream. Runs the org/larry1 code branch (main + phone).
+# MARK12/MARK13 are untouched by this org.
 # Secrets live only in the SOPS-encrypted secrets.enc beside this file; in particular the
 # Twilio Auth Token is the `twilio_auth_token` org secret (hl-entry.sh → HL_TWILIO_AUTH_TOKEN).
 
@@ -20,7 +21,12 @@ HL_TWILIO_VERIFY_SERVICE_SID = "VA8710925955eef595bba85a8436770998"
 HL_PHONE_ALLOWED_PREFIXES = '["+1"]'
 HL_PHONE_SMS_DAILY_LIMIT = "30"
 
-# Same trace posture as MARK13: no raw audio, redacted transcripts.
+# Phone GPT-Live bridge. Fails closed at boot unless the realtime_api_key org secret is set
+# (org-secret workflow) and phone verification is on. Audio is never retained anywhere.
+HL_PHONE_LIVE_ENABLED = "true"
+HL_PHONE_LIVE_MAX_SECONDS = "600"
+HL_PHONE_LIVE_ADMIT_SECONDS = "60"
+# Same trace posture as MARK13: no raw audio, redacted transcripts (Langfuse env = larry1).
 HL_REALTIME_TRACE_MODE = "redacted"
 
 HL_GITHUB_AUTHORS = '{}'
