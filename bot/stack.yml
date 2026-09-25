@@ -14,7 +14,7 @@ services:
     environment:
       FLEETBOT_FEISHU_APP_ID: "cli_aac1e794687b9cb1"        # cli_* of the internal fleet-admin app  (EDIT)
       FLEETBOT_OPS_CHAT_ID: "oc_c4936e45b8a64e6f5410641b72beaf15"          # oc_* of the fleet ops group chat      (EDIT)
-      FLEETBOT_ALLOWED_OPEN_IDS: "ou_9cd1c54efdfb42d3fce35de890620627,ou_896e5e9250b50419279cd8da052e297d,ou_1b62aa0784f95c24527bcf86311a7877,ou_6ecc1cc1946802f5a645b1a258bc5f8b,ou_c265408e0b808d31692ecacbbc40b213,ou_e0001999014a29fc4caaacc8b64fcb2c,ou_94751480f64e93d8308a58c370e48f0a"     # comma-separated operator open_ids     (EDIT)
+      FLEETBOT_ALLOWED_OPEN_IDS: "ou_9cd1c54efdfb42d3fce35de890620627,ou_896e5e9250b50419279cd8da052e297d,ou_1b62aa0784f95c24527bcf86311a7877,ou_6ecc1cc1946802f5a645b1a258bc5f8b,ou_c265408e0b808d31692ecacbbc40b213,ou_e0001999014a29fc4caaacc8b64fcb2c,ou_94751480f64e93d8308a58c370e48f0a,ou_a1f487aa51b17e143e79f1e14cf075ca"     # comma-separated operator open_ids     (EDIT)
       # MUST be a host-bind at the SAME path inside and out (see volumes): deploy.sh
       # does `docker run -v "$HERE":/ops` against the HOST daemon, so the repo path the
       # bot passes must exist on the host too. A named volume would break that.
