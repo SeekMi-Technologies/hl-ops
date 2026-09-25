@@ -28,6 +28,9 @@ HL_PHONE_LIVE_MAX_SECONDS = "600"
 HL_PHONE_LIVE_ADMIT_SECONDS = "60"
 # Same trace posture as MARK13: no raw audio, redacted transcripts (Langfuse env = larry1).
 HL_REALTIME_TRACE_MODE = "redacted"
+# Male voice; the assistant introduces itself as Larry on calls.
+HL_REALTIME_VOICE = "cedar"
+HL_PHONE_ASSISTANT_NAME = "Larry"
 
 HL_GITHUB_AUTHORS = '{}'
 
