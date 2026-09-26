@@ -19,15 +19,20 @@ HL_TWILIO_VERIFY_SERVICE_SID = "VA8710925955eef595bba85a8436770998"
 # First stage: North American callers only. Adding "+86" needs Twilio China SMS template
 # registration first.
 HL_PHONE_ALLOWED_PREFIXES = '["+1"]'
-HL_PHONE_SMS_DAILY_LIMIT = "30"
+# Org-wide cost fuse (every call costs one SMS, ~$0.08); per-number abuse brakes live
+# in the app. Sized for a team testing the line, not one person.
+HL_PHONE_SMS_DAILY_LIMIT = "200"
 
 # Phone GPT-Live bridge. Fails closed at boot unless the realtime_api_key org secret is set
-# (org-secret workflow) and phone verification is on. Audio is never retained anywhere.
+# (org-secret workflow) and phone verification is on.
 HL_PHONE_LIVE_ENABLED = "true"
 HL_PHONE_LIVE_MAX_SECONDS = "600"
 HL_PHONE_LIVE_ADMIT_SECONDS = "60"
-# Same trace posture as MARK13: no raw audio, redacted transcripts (Langfuse env = larry1).
+# Same trace posture as MARK13: redacted transcripts (Langfuse env = larry1) plus retained
+# call audio — both legs recorded from the first frame into phone_audio_chunks and exported
+# to Langfuse as media. Fails closed at boot without Langfuse credentials.
 HL_REALTIME_TRACE_MODE = "redacted"
+HL_REALTIME_AUDIO_RECORDING_ENABLED = "true"
 # Male voice; the assistant introduces itself as Larry on calls.
 HL_REALTIME_VOICE = "cedar"
 HL_PHONE_ASSISTANT_NAME = "Larry"
