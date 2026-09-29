@@ -37,6 +37,9 @@ HL_REALTIME_AUDIO_RECORDING_ENABLED = "true"
 # Male voice; the assistant introduces itself as Larry on calls.
 HL_REALTIME_VOICE = "cedar"
 HL_PHONE_ASSISTANT_NAME = "Larry"
+# Browser Live from the console (/live): same bridge, Realtime session, recording and
+# Langfuse trace as the phone line, for operators without a US number.
+HL_WEB_LIVE_ENABLED = "true"
 
 HL_GITHUB_AUTHORS = '{}'
 
