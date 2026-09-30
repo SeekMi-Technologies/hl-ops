@@ -6,6 +6,9 @@
 
 [env]
 
+# Shown by /version (`deployment`), the get_version tool and the console rail.
+HL_DEPLOYMENT_LABEL = "LARRY-1.1"
+
 # Inbound phone identity verification. The app fails closed at boot when this is "true"
 # and any of the Twilio settings below or the twilio_auth_token secret is missing.
 HL_PHONE_VERIFICATION_ENABLED = "true"
