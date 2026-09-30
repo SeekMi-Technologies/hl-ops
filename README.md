@@ -285,6 +285,18 @@ Rotating `jwt_secret` invalidates live sessions (expected).
 - **Offboard:** bot `delete <org>` (§G), or by hand `bin/deprovision.sh <org>` (stack +
   `<org>_*` secrets/configs + `DROP DATABASE hl_<org>` + role) then `git rm -r orgs/<org>`.
   Wildcard DNS unchanged.
+- **Manager resource guard:** `bin/hl-guard.sh` lives on the manager as a root cron
+  (`*/5 * * * *` → `/usr/local/sbin/hl-guard.sh`). It DETECTS, never remediates —
+  MemAvailable < `MEM_AVAIL_MIN_MB` (300), `/` ≥ `DISK_USE_MAX_PCT` (80), or a swarm
+  service under desired replicas for 2 consecutive ticks — and POSTs the context to
+  the Devin Automation webhook `ola-box-6 resource guard`. The spawned Devin session
+  announces in 「OLA DevOps」via the Ola API, SSHes in, runs the remediation ladder
+  (drop_caches → restart the outlier `<org>_core`; journal/apt/7-day image prune;
+  never shared infra, never `system prune -af`), then reports back. Per-kind
+  cooldown is `COOLDOWN_S` (7200) via `/var/lib/hl-guard/last_*`. The webhook URL +
+  `X-Webhook-Secret` live in `/etc/hl-guard.env` (root 600 — a live credential,
+  NEVER committed; `bin/hl-guard.env.example` is the template). No env file → the
+  cron silently exits, so install order is script-first.
 
 ## G. Fleet bot (one-click onboarding + upgrades)
 
