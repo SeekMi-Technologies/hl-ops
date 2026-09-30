@@ -25,6 +25,10 @@ HL_PHONE_ALLOWED_PREFIXES = '["+1"]'
 # Org-wide cost fuse (every call costs one SMS, ~$0.08); per-number abuse brakes live
 # in the app. Sized for a team testing the line, not one person.
 HL_PHONE_SMS_DAILY_LIMIT = "200"
+# A bound number whose call the carrier signed with full STIR/SHAKEN attestation
+# (Twilio StirVerstat=TN-Validation-Passed-A) skips the SMS code; any other call,
+# including a spoofable caller ID without attestation, still gets a code.
+HL_PHONE_TRUST_ATTESTED_CALLER_ID = "true"
 
 # Phone GPT-Live bridge. Fails closed at boot unless the realtime_api_key org secret is set
 # (org-secret workflow) and phone verification is on.
@@ -40,6 +44,8 @@ HL_REALTIME_AUDIO_RECORDING_ENABLED = "true"
 # Male voice; the assistant introduces itself as Larry on calls.
 HL_REALTIME_VOICE = "cedar"
 HL_PHONE_ASSISTANT_NAME = "Larry"
+# Names the voice misreads (multi-reading characters): 珩 is héng, not háng/xíng.
+HL_REALTIME_NAME_PRONUNCIATIONS = '{"王梓珩": "Wáng Zǐhéng", "梓珩": "Zǐhéng"}'
 # Browser Live from the console (/live): same bridge, Realtime session, recording and
 # Langfuse trace as the phone line, for operators without a US number.
 HL_WEB_LIVE_ENABLED = "true"
