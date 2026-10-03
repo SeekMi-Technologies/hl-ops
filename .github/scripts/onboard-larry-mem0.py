@@ -156,11 +156,15 @@ def main() -> None:
                    env={**os.environ, "PGPASSWORD": fields["pg_password"]}).strip()
     if role != "owner":
         raise SystemExit("First administrator was not bootstrapped as owner")
-    with urllib.request.urlopen(f"https://{args.org}.hl.{cfg.domain}/readyz", timeout=30) as response:
+    request = urllib.request.Request(
+        f"https://{args.org}.hl.{cfg.domain}/readyz", headers={"User-Agent": "curl/8.0"}
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
         if response.status != 200:
             raise SystemExit("Readiness verification failed")
     version_url = f"https://{args.org}.hl.{cfg.domain}/version"
-    with urllib.request.urlopen(version_url, timeout=30) as response:
+    request = urllib.request.Request(version_url, headers={"User-Agent": "curl/8.0"})
+    with urllib.request.urlopen(request, timeout=30) as response:
         version = json.load(response)
     if version.get("build") != target["build_sha"]:
         raise SystemExit("Public /version does not report the reviewed build SHA")
