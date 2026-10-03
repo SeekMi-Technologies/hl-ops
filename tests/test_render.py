@@ -501,14 +501,14 @@ def test_legacy_org_does_not_acquire_ola_runtime_storage():
     assert stack["services"]["core"]["deploy"]["update_config"]["order"] == "start-first"
 
 
-def test_blob_keys_are_per_org_and_the_prefix_is_computed(monkeypatch):
-    """One fleet bucket, one prefix per org: the keys must be the org's own (its RAM policy
-    is scoped to that prefix), and the prefix must not be hand-writable onto another org's."""
+
+def test_blob_keys_are_per_org_and_the_bucket_follows_them(monkeypatch):
+    """The org's own key pair (its bucket policy admits only that user), and a bucket only
+    when the keys exist — never a save tool that fails every call."""
     monkeypatch.setattr(render, "PRESENT", {"acme_blob_access_key", "acme_blob_secret_key"})
     defs, mounts = render._secret_defs("acme")
     assert set(defs) == {"acme_blob_access_key", "acme_blob_secret_key"}
     assert {"source": "acme_blob_secret_key", "target": "blob_secret_key"} in mounts
     assert render._secret_defs("other") == ({}, [])
-    env = render._merge_env("acme", "olatech.ai")
-    assert env["HL_BLOB_PREFIX"] == "orgs/acme/artifacts"
-    assert "HL_BLOB_BUCKET" not in env       # opt-in per org, never fleet-wide
+    assert render._merge_env("acme", "olatech.ai")["HL_BLOB_BUCKET"] == "hl-acme"
+    assert "HL_BLOB_BUCKET" not in render._merge_env("other", "olatech.ai")

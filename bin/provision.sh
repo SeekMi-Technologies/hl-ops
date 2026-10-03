@@ -54,6 +54,16 @@ psql "$ADMIN_ORG_URL" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS vect
 "$HERE/bin/secrets.sh" shared
 "$HERE/bin/secrets.sh" org "$ORG"
 
+# 2b. The org's artifact blob store: bucket hl-<org> + its own Contabo user + isolation
+#     policy, and the user's S3 keys as <org>_blob_* docker secrets (bin/blobstore.py).
+#     Optional: without the operator's CONTABO_* credentials the org provisions without
+#     one, and render.py leaves HL_BLOB_BUCKET unset, so the app mounts no save tool.
+if python3 "$HERE/bin/blobstore.py" configured; then
+  python3 "$HERE/bin/blobstore.py" ensure "$ORG"
+else
+  echo "  skip blob store (CONTABO_* not set — org gets no save_artifact)"
+fi
+
 # 3. Schema init — the IMAGE's own `hl init-db`, scoped to THIS org's DB. The container only
 #    ever initializes its own DB; it cannot see or create other orgs.
 echo "init schema in $DB"

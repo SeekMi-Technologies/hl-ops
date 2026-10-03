@@ -14,7 +14,6 @@ def test_new_org_keeps_realtime_disabled_until_an_operator_adds_a_key():
     )
 
     assert "realtime_api_key=\n" in plaintext
-    assert "blob_access_key=\n" in plaintext and "blob_secret_key=\n" in plaintext
     assert "sk-" not in plaintext
 
 

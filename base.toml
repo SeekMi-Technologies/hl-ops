@@ -143,18 +143,9 @@ HL_CLI_SANDBOX_ENABLED = "true"
 HL_CODE_EXEC_SKILL_HELPERS_ENABLED = "true"
 
 # Artifact blob store (Hidden_Layer_Internal #778): where save_artifact keeps a sandbox file
-# so it outlives the workspace's idle-hour sweep and a redeploy. S3-compatible API against
-# Aliyun OSS. ONE bucket for the fleet; each org writes only under its own prefix, which
-# render.py computes (orgs/<org>/artifacts) — never hand-written here.
-#
-# INERT on its own: the app mounts save_artifact/open_artifact only when HL_BLOB_BUCKET is
-# set, and that is a per-org opt-in in orgs/<org>/config.toml, together with the org's own
-# blob_access_key/blob_secret_key secrets. An org with the bucket but no keys would mount
-# tools that fail every call, so the two arrive together.
-#
-# PUBLIC endpoint, not -internal: cores run on the Contabo landlock boxes (core_node_labels
-# above), which are outside Aliyun's network — the internal endpoint resolves but does not
-# route from there. Egress is billed; saved files are capped at 8 MiB each and 512 MiB per
-# person (tool_policy.toml), so the volume stays small. Revisit if cores move onto ECS.
-HL_BLOB_ENDPOINT = "https://oss-REGION.aliyuncs.com"   # TODO(bucket): real region
-HL_BLOB_REGION = "REGION"                              # TODO(bucket): e.g. cn-hangzhou
+# so it outlives the workspace's idle-hour sweep and a redeploy. Contabo Object Storage,
+# US Central — the same provider as the core boxes. Each org has its OWN bucket (hl-<org>)
+# and its OWN key pair, created by provision.sh and deleted by deprovision.sh through
+# bin/blobstore.py; render.py sets HL_BLOB_BUCKET only for an org whose keys exist, so this
+# endpoint alone turns nothing on.
+HL_BLOB_ENDPOINT = "https://usc1.contabostorage.com"

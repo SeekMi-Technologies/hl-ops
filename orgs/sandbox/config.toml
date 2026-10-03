@@ -20,12 +20,6 @@ HL_CORS_ORIGINS = "https://sandbox.hl.olatech.ai"
 
 HL_SKILLS_BRANCH = "feat/install-package-skills"
 
-# Artifact blob store opt-in (save_artifact / open_artifact, org/sandbox #778). Endpoint and
-# region are fleet-wide in base.toml; the prefix is computed by render.py. Uncomment ONLY
-# once this org's blob_access_key/blob_secret_key are in secrets.enc — a bucket without keys
-# mounts tools that fail every call.
-# HL_BLOB_BUCKET = "TODO-bucket-name"
-
 [deploy]
 # image_channel: "main" (default — follows the shared fleet image via `upgrade all`)
 # or "org" (this org runs a custom org/<org> code branch; upgrades are manual).
