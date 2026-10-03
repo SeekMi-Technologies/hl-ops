@@ -21,7 +21,11 @@ jobs:
           install -m600 /dev/stdin key <<< "$SSH_KEY"
           ssh -i key -o StrictHostKeyChecking=accept-new \
             "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
-            'df -h / "$HOME"; docker system df; docker service ls; docker node ls'
+            'df -h / "$HOME"; docker system df; docker service ls; docker node ls;
+             docker service ps fleetbot_bot --no-trunc --format "{{.ID}} {{.Node}} {{.CurrentState}}";
+             sid=$(docker service inspect --format "{{.ID}}" fleetbot_bot);
+             docker ps --filter "label=com.docker.swarm.service.id=$sid" --format "{{.ID}} {{.Names}}";
+             docker ps --filter label=com.docker.stack.namespace=fleetbot --format "{{.ID}} {{.Names}}"'
 
       - name: Prune unused images and verify free space
         if: ${{ inputs.prune_unused_images }}

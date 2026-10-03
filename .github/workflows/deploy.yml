@@ -275,13 +275,15 @@ jobs:
             .github/scripts/onboard-larry-mem0.py .github/scripts/larry-mem0-targets.json \
             | timeout 120 ssh -i key -o StrictHostKeyChecking=accept-new \
                 -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
-                "set -eu; cid=\$(docker ps --filter label=com.docker.swarm.service.name=fleetbot_bot --format '{{.ID}}'); \
-                 test -n \"\$cid\"; test \"\$(printf '%s\\n' \"\$cid\" | wc -l)\" -eq 1; \
+                "set -eu; sid=\$(docker service inspect --format '{{.ID}}' fleetbot_bot); \
+                 cid=\$(docker ps --filter label=com.docker.swarm.service.id=\"\$sid\" --format '{{.ID}}'); \
+                 test -n \"\$cid\" || { echo 'No local running fleet operator container for the exact service ID' >&2; exit 2; }; test \"\$(printf '%s\\n' \"\$cid\" | wc -l)\" -eq 1; \
                  docker exec \"\$cid\" mkdir -p '$REMOTE_ROOT'; \
                  docker exec -i \"\$cid\" tar -xf - -C '$REMOTE_ROOT'"
           timeout 120 ssh -i key -o StrictHostKeyChecking=accept-new \
             -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
-            "set -eu; cid=\$(docker ps --filter label=com.docker.swarm.service.name=fleetbot_bot --format '{{.ID}}'); \
+            "set -eu; sid=\$(docker service inspect --format '{{.ID}}' fleetbot_bot); \
+                 cid=\$(docker ps --filter label=com.docker.swarm.service.id=\"\$sid\" --format '{{.ID}}'); \
              docker exec \"\$cid\" python3 '$REMOTE_ROOT/.github/scripts/onboard-larry-mem0.py' \
              prepare '$ORG' '$IMAGE_TAG'" > "audited/orgs/$ORG/secrets.enc.next"
           test -s "audited/orgs/$ORG/secrets.enc.next"
@@ -315,7 +317,8 @@ jobs:
           set -euo pipefail
           timeout 2100 ssh -i key -o StrictHostKeyChecking=accept-new \
             -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
-            "set -eu; cid=\$(docker ps --filter label=com.docker.swarm.service.name=fleetbot_bot --format '{{.ID}}'); \
+            "set -eu; sid=\$(docker service inspect --format '{{.ID}}' fleetbot_bot); \
+                 cid=\$(docker ps --filter label=com.docker.swarm.service.id=\"\$sid\" --format '{{.ID}}'); \
              docker exec \"\$cid\" python3 '$REMOTE_ROOT/.github/scripts/onboard-larry-mem0.py' \
              provision '$ORG' '$IMAGE_TAG'"
 
