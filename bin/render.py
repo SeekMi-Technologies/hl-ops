@@ -66,6 +66,12 @@ ORG_SECRETS = {
     # Per-core bearer shared with HIDE-whatsapp. Each org must use a unique token so the
     # bridge can authenticate outbound calls and cores reject cross-tenant webhooks.
     "wa_bridge_token": "wa_bridge_token",
+    # Artifact blob store credentials — PER ORG, not shared: each org gets its own RAM user
+    # whose policy allows only orgs/<org>/artifacts/* in the fleet bucket, so one core's
+    # keys cannot read another org's saved files. Absent → no keys in the container; the
+    # org must also leave HL_BLOB_BUCKET unset (see base.toml).
+    "blob_access_key": "blob_access_key",
+    "blob_secret_key": "blob_secret_key",
 }
 # SHARED secrets (one value fleet-wide) — same target name, source is the shared secret.
 SHARED_SECRETS = {
@@ -107,6 +113,9 @@ def _merge_env(org: str, domain: str) -> dict[str, str]:
     env["HL_PG_HOST"] = env.get("HL_PG_HOST", "shared-postgres-pgvector")
     env["HL_PG_PORT"] = env.get("HL_PG_PORT", "5432")
     env["HL_AUTH_ENABLED"] = "true"
+    # Artifact blobs: one fleet bucket, one prefix per org. Computed so two orgs can never
+    # be configured onto the same keys; the org's RAM policy is scoped to exactly this prefix.
+    env["HL_BLOB_PREFIX"] = f"orgs/{org}/artifacts"
     return {k: str(v) for k, v in env.items()}
 
 
