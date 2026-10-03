@@ -1,0 +1,24 @@
+{
+  "larry13mem0": {
+    ".agents/notes/proposed/architecture/2026-10-02-larry-mem0-live-experiments.md": "58e7e3d089adfd97b66ee4d998252d4c1d6f4f0309bb12e37b86f617563d856e",
+    "src/hidden_layer/app.py": "be4ced8a47b688395839fc819f6348757aa4b1cb43a9db017c8e6a1147175d76",
+    "src/hidden_layer/config.py": "7a00b575325b74707d5acce38ec5450ac7c1f0ee17563b53bbc5529d6dca1383",
+    "src/hidden_layer/memory/mem0_backend.py": "075500ba101b868a8e6634c4565edc71543b5b8ae31341826f58fdcbabe96c9d",
+    "src/hidden_layer/memory/reconcile.py": "94ca2d410cfb3274eb345b807debf20cc0fd14bb309b8101155726ad510d9aa3",
+    "src/hidden_layer/runtime/pipeline.py": "d07649bed1cc9cd2972e73414df3bdc9ca8467825e2988e57ceeef5ab8d68fbd",
+    "tests/memory/test_mem0_backend.py": "1bf3983238491773b05ecad6a4e7604c5f285989abfff7106fb1d14261c8c341",
+    "tests/memory/test_memory_reconcile.py": "883a7adf90bb6dd3c45d1bff00cd9bb771f7243ed1b9781d3050617ee8aa372c"
+  },
+  "larry14mem0": {
+    ".agents/notes/proposed/architecture/2026-10-02-larry-mem0-live-experiments.md": "58e7e3d089adfd97b66ee4d998252d4c1d6f4f0309bb12e37b86f617563d856e",
+    "constraints.txt": "55f9065d50dfba4d620003b9a7c5156152a1e5eb31e0aca3dac12ca9624e6ee5",
+    "src/hidden_layer/app.py": "be4ced8a47b688395839fc819f6348757aa4b1cb43a9db017c8e6a1147175d76",
+    "src/hidden_layer/config.py": "7a00b575325b74707d5acce38ec5450ac7c1f0ee17563b53bbc5529d6dca1383",
+    "src/hidden_layer/memory/mem0_backend.py": "a2d03284519ac6a0a9d11ba9edf5ef4f94623e9fa3b9735fcc4409b8fd8bed45",
+    "src/hidden_layer/memory/reconcile.py": "94ca2d410cfb3274eb345b807debf20cc0fd14bb309b8101155726ad510d9aa3",
+    "src/hidden_layer/runtime/pipeline.py": "d07649bed1cc9cd2972e73414df3bdc9ca8467825e2988e57ceeef5ab8d68fbd",
+    "tests/memory/test_mem0_backend.py": "1bf3983238491773b05ecad6a4e7604c5f285989abfff7106fb1d14261c8c341",
+    "tests/memory/test_memory_mutation_backend.py": "09ef58eee8cc70f3e9eacf9a4b0cca8f779c060c3e1aacc7ae67381a66500ca3",
+    "tests/memory/test_memory_reconcile.py": "883a7adf90bb6dd3c45d1bff00cd9bb771f7243ed1b9781d3050617ee8aa372c"
+  }
+}

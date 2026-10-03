@@ -1,0 +1,260 @@
+diff --git a/src/hidden_layer/app.py b/src/hidden_layer/app.py
+index a2bd7b0..c36afc9 100644
+--- a/src/hidden_layer/app.py
++++ b/src/hidden_layer/app.py
+@@ -95,6 +95,7 @@ class App:
+             embed_api_key=settings.embedding_api_key,
+             embed_query_prefix=settings.embedding_query_prefix,
+             embed_doc_prefix=settings.embedding_doc_prefix,
++            durable_extraction=settings.memory_durable_extraction,
+         )
+         # Central skills (SKILL.md in the skills repo, read over its public archive);
+         # None = unconfigured → the agent has no central skills.
+diff --git a/src/hidden_layer/config.py b/src/hidden_layer/config.py
+index 667d29d..3c3de94 100644
+--- a/src/hidden_layer/config.py
++++ b/src/hidden_layer/config.py
+@@ -84,6 +84,13 @@ class Settings(BaseSettings):
+     # existing additive write path; ``shadow`` decides/traces without mutation;
+     # ``apply`` replaces foreground conversational ADD-only writes with CREATE/UPDATE.
+     memory_reconcile_mode: Literal["off", "shadow", "apply"] = "off"
++    # Reply-only interactive turns feed the assistant's own reply to mem0 extraction,
++    # which stores the assistant's words as user facts. Automation task reports are
++    # not affected by this switch.
++    memory_commander_reply_writes: bool = True
++    # Steer mem0 extraction toward durable facts (skip one-off requests and status
++    # snapshots) via mem0's custom_instructions.
++    memory_durable_extraction: bool = False
+ 
+     @property
+     def responses_key(self) -> str:
+diff --git a/src/hidden_layer/memory/mem0_backend.py b/src/hidden_layer/memory/mem0_backend.py
+index 1efbd9a..40723f0 100644
+--- a/src/hidden_layer/memory/mem0_backend.py
++++ b/src/hidden_layer/memory/mem0_backend.py
+@@ -74,6 +74,26 @@ _ASSISTANT_SOURCES = {"action", "commander"}
+ _VERBATIM_SOURCES = {"action"}
+ _RECONCILE_SOURCE = "reconcile"
+ _MIN_SCORE = 0.3  # drop weakly-related recall noise
++_DURABLE_EXTRACTION_INSTRUCTIONS = (
++    "Only extract facts that will stay true and useful in future conversations: "
++    "stable preferences, identities, roles, relationships, accounts, recurring "
++    "schedules and standing decisions. Do NOT extract one-off requests or commands "
++    "for the current turn, progress or status snapshots (counts, 'currently', "
++    "'just now'), confirmations that an action succeeded, or statements the "
++    "assistant made about its own work."
++)
++
++
++def _dedupe(memories: list[str]) -> list[str]:
++    """Keep the first of memories that differ only by case or whitespace."""
++    seen: set[str] = set()
++    unique: list[str] = []
++    for memory in memories:
++        key = " ".join(memory.split()).casefold()
++        if key not in seen:
++            seen.add(key)
++            unique.append(memory)
++    return unique
+ 
+ 
+ class Mem0LongTerm:
+@@ -95,6 +115,7 @@ class Mem0LongTerm:
+         embed_api_key: str = "",
+         embed_query_prefix: str = "",
+         embed_doc_prefix: str = "",
++        durable_extraction: bool = False,
+     ) -> None:
+         # The key isn't checked here (construction is cheap + keyless so light CLI
+         # commands work); record() requires it, since only extraction calls the LLM.
+@@ -104,6 +125,7 @@ class Mem0LongTerm:
+         self._embed_base_url = embed_base_url
+         self._embed_api_key = embed_api_key
+         self._embed_prefixes = (embed_query_prefix, embed_doc_prefix)
++        self._durable_extraction = durable_extraction
+         self._clients: dict[str, Any] = {}
+         self._locks: dict[str, threading.Lock] = {}
+         self._registry_lock = threading.Lock()
+@@ -136,7 +158,7 @@ class Mem0LongTerm:
+         else:
+             register_fastembed()
+             embedder = {"provider": "fastembed", "config": self._embed}
+-        config = {
++        config: dict[str, Any] = {
+             "vector_store": {
+                 "provider": "pgvector",
+                 "config": {
+@@ -148,6 +170,8 @@ class Mem0LongTerm:
+             "llm": {"provider": register_traced_deepseek(), "config": self._llm},
+             "embedder": embedder,
+         }
++        if self._durable_extraction:
++            config["custom_instructions"] = _DURABLE_EXTRACTION_INSTRUCTIONS
+         logger.info(
+             "mem0: building client for tenant {} (collection {}, embedder {})",
+             tenant_id, collection, "openai" if self._embed_base_url else "fastembed",
+@@ -172,7 +196,7 @@ class Mem0LongTerm:
+             query, filters=flt, top_k=k, threshold=_MIN_SCORE
+         )
+         results = hits.get("results", []) if isinstance(hits, dict) else (hits or [])
+-        return [r["memory"] for r in results if r.get("memory")]
++        return _dedupe([r["memory"] for r in results if r.get("memory")])
+ 
+     def recall(self, scope: Scope, query: str, *, k: int = 5) -> str:
+         """Read-time consolidation: retrieve org facts plus the speaker's user memory.
+@@ -219,7 +243,7 @@ class Mem0LongTerm:
+                     )
+                 if scope.user_id and scope.user_id != _ORG_USER:
+                     user = self._search(
+-                        scope.tenant_id, query, user_id=scope.user_id, k=k
++                        scope.tenant_id, query, user_id=scope.user_id, k=k, kind="fact"
+                     )
+                     search_count += 1
+                     user_hit_count = len(user)
+diff --git a/src/hidden_layer/memory/reconcile.py b/src/hidden_layer/memory/reconcile.py
+index d827f0a..822404c 100644
+--- a/src/hidden_layer/memory/reconcile.py
++++ b/src/hidden_layer/memory/reconcile.py
+@@ -52,8 +52,11 @@ class ReconcileOperation(BaseModel):
+             if not (self.candidate_id or "").strip() or not self.content:
+                 raise ValueError("UPDATE requires candidate_id and content")
+             self.candidate_id = self.candidate_id.strip()
+-        elif self.candidate_id is not None or self.content:
+-            raise ValueError("NOOP cannot carry candidate_id or content")
++        else:
++            # A NOOP mutates nothing, so stray fields are dropped rather than
++            # invalidating every other operation in the decision.
++            self.candidate_id = None
++            self.content = ""
+         self.reason = self.reason.strip()
+         if not self.reason:
+             raise ValueError("every operation requires a reason")
+diff --git a/src/hidden_layer/runtime/pipeline.py b/src/hidden_layer/runtime/pipeline.py
+index c3c6138..1526ca2 100644
+--- a/src/hidden_layer/runtime/pipeline.py
++++ b/src/hidden_layer/runtime/pipeline.py
+@@ -610,7 +610,11 @@ class Pipeline(ApprovalFlow, MemoryFlow):
+                 trace_id=trace_id, parent_span_id=span_id,
+             )
+             remembered += 1
+-        if not remembered and self._settings.memory_reconcile_mode != "apply":
++        if (
++            not remembered
++            and self._settings.memory_reconcile_mode != "apply"
++            and self._settings.memory_commander_reply_writes
++        ):
+             self._record_async(
+                 memory, result.reply, source="commander",
+                 visibility=MemoryVisibility.USER, trace_id=trace_id,
+diff --git a/tests/memory/test_mem0_backend.py b/tests/memory/test_mem0_backend.py
+index 160295a..0c6f93e 100644
+--- a/tests/memory/test_mem0_backend.py
++++ b/tests/memory/test_mem0_backend.py
+@@ -342,7 +342,7 @@ def test_recall_traces_full_query_identity_and_results(monkeypatch):
+         (
+             "acme",
+             "private recall query",
+-            {"user_id": "alice", "k": 5},
++            {"user_id": "alice", "k": 5, "kind": "fact"},
+         ),
+     ]
+     assert start_kwargs["name"] == "mem0.recall"
+@@ -739,3 +739,53 @@ def test_clear_actually_removes_org_units(deterministic_fastembed):
+         assert be.all(t) == []  # genuinely empty — the old delete_all left rows behind
+     finally:
+         _drop_collections(t)
++
++
++def test_search_drops_case_and_whitespace_duplicates(monkeypatch):
++    backend = Mem0LongTerm(
++        host="localhost", port=5433, dbname="x", user="x", password="x",
++        llm_model="deepseek-v4-flash", llm_api_key="dummy", embed_model="m",
++    )
++
++    class Client:
++        def search(self, *_args, **_kwargs):
++            return {"results": [
++                {"memory": "Weekly sync is on Wednesday"},
++                {"memory": "weekly  sync is on wednesday "},
++                {"memory": "Uses UTC+8"},
++            ]}
++
++    monkeypatch.setattr(backend, "_client", lambda _tenant: Client())
++
++    assert backend._search("acme", "q", user_id="alice", k=5) == [
++        "Weekly sync is on Wednesday",
++        "Uses UTC+8",
++    ]
++
++
++@pytest.mark.parametrize("durable", [False, True])
++def test_durable_extraction_sets_mem0_custom_instructions(monkeypatch, durable):
++    import mem0
++
++    from hidden_layer.memory import mem0_backend
++
++    captured = {}
++
++    class FakeMemory:
++        @staticmethod
++        def from_config(config):
++            captured.update(config)
++            return object()
++
++    monkeypatch.setattr(mem0, "Memory", FakeMemory)
++    monkeypatch.setattr(mem0_backend, "register_fastembed", lambda: None)
++    monkeypatch.setattr(mem0_backend, "register_traced_deepseek", lambda: "deepseek")
++    backend = Mem0LongTerm(
++        host="localhost", port=5433, dbname="x", user="x", password="x",
++        llm_model="deepseek-v4-flash", llm_api_key="dummy", embed_model="m",
++        durable_extraction=durable,
++    )
++
++    backend._build("acme")
++
++    assert ("custom_instructions" in captured) is durable
+diff --git a/tests/memory/test_memory_reconcile.py b/tests/memory/test_memory_reconcile.py
+index 3ab6cd2..9f63fec 100644
+--- a/tests/memory/test_memory_reconcile.py
++++ b/tests/memory/test_memory_reconcile.py
+@@ -369,3 +369,40 @@ def test_pipeline_failed_reconciliation_releases_session_tail(monkeypatch):
+ 
+     assert pipe._reconcile_tails == {}
+     assert pipe._pending == set()
++
++
++def test_noop_with_stray_fields_does_not_reject_the_decision(monkeypatch):
++    _stub_model(
++        monkeypatch,
++        {"operations": [
++            {
++                "action": "CREATE",
++                "candidate_id": None,
++                "content": "I live in Shanghai",
++                "reason": "Durable fact",
++            },
++            {
++                "action": "NOOP",
++                "candidate_id": "coffee",
++                "content": "I prefer coffee",
++                "reason": "Already stored",
++            },
++        ]},
++    )
++    memory = _Memory()
++
++    result = asyncio.run(
++        reconcile_user_memory(
++            memory,
++            ["I live in Shanghai and still prefer coffee"],
++            mode="apply",
++            api_key="test-key",
++            model="deepseek/deepseek-v4-flash",
++            mutation_id="turn:noop",
++        )
++    )
++
++    noop = result.decision.operations[1]
++    assert noop.candidate_id is None and noop.content == ""
++    assert memory.created == [("I live in Shanghai", "turn:noop:0")]
++    assert memory.updated == []

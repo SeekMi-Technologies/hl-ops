@@ -1,0 +1,45 @@
+diff --git a/constraints.txt b/constraints.txt
+index 9a4e5ac..0a2fc2d 100644
+--- a/constraints.txt
++++ b/constraints.txt
+@@ -209,7 +209,7 @@ mcp==1.28.1
+     # via openai-agents
+ mdurl==0.1.2
+     # via markdown-it-py
+-mem0ai==2.0.11
++mem0ai==2.2.1
+     # via hidden-layer (pyproject.toml)
+ mmh3==5.2.1
+     # via fastembed
+diff --git a/src/hidden_layer/memory/mem0_backend.py b/src/hidden_layer/memory/mem0_backend.py
+index 40723f0..282024e 100644
+--- a/src/hidden_layer/memory/mem0_backend.py
++++ b/src/hidden_layer/memory/mem0_backend.py
+@@ -620,7 +620,7 @@ class Mem0LongTerm:
+                             f"memory {memory_id!r} version changed "
+                             f"({expected_updated_at!r} -> {current.updated_at!r})"
+                         )
+-                    client.update(memory_id, data=content)
++                    client.update(memory_id, text=content)
+                     updated_row = client.get(memory_id)
+                     if updated_row is None:
+                         raise RuntimeError("mem0 updated memory cannot be read back")
+diff --git a/tests/memory/test_memory_mutation_backend.py b/tests/memory/test_memory_mutation_backend.py
+index 2fbaa77..78495b9 100644
+--- a/tests/memory/test_memory_mutation_backend.py
++++ b/tests/memory/test_memory_mutation_backend.py
+@@ -80,11 +80,11 @@ class _Client:
+     def get(self, memory_id):
+         return self.rows.get(memory_id)
+ 
+-    def update(self, memory_id, *, data):
+-        self.update_calls.append((memory_id, data))
++    def update(self, memory_id, *, text):
++        self.update_calls.append((memory_id, text))
+         self.rows[memory_id] = {
+             **self.rows[memory_id],
+-            "memory": data,
++            "memory": text,
+             "updated_at": "v2",
+         }
+         return {"message": "Memory updated successfully!"}

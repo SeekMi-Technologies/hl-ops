@@ -15,6 +15,14 @@ on:
     inputs:
       org: { description: "org slug", required: true }
       image_tag: { description: "full image ref", required: true }
+      larry_mem0_validate:
+        description: "Validate the fixed Larry Live baseline plus approved Mem0 patch"
+        type: boolean
+        default: false
+      larry_mem0_onboard:
+        description: "Onboard only the reviewed Larry-1.3/1.4 Mem0 experiments"
+        type: boolean
+        default: false
       mark13_live_candidate:
         description: "MARK13-only GPT-Live A1 candidate; no shared-service rollout"
         type: boolean
@@ -45,6 +53,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: ${{ !inputs.larry_mem0_onboard && !inputs.larry_mem0_validate }}
     runs-on: ubuntu-latest
     environment: production
     steps:
@@ -205,3 +214,179 @@ jobs:
              else IMAGE_TAG='$IMAGE_TAG'; fi; \
              docker login ghcr.io -u '${{ secrets.GHCR_USER }}' -p '${{ secrets.GHCR_TOKEN }}'; \
              bin/deploy.sh '$ORG' \"\$IMAGE_TAG\""
+
+  onboard:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.larry_mem0_onboard && !inputs.larry_mem0_validate }}
+    permissions:
+      contents: write
+    concurrency:
+      group: onboard-larry-mem0-experiments
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 40
+    env:
+      ORG: ${{ inputs.org }}
+      IMAGE_TAG: ${{ inputs.image_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: reviewed
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          path: audited
+
+      - name: Prepare reviewed, isolated operator bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ORG" == larry13mem0 || "$ORG" == larry14mem0 ]]
+          [[ "$IMAGE_TAG" =~ ^ghcr\.io/seekmi-technologies/hidden-layer@sha256:[a-f0-9]{64}$ ]]
+          # Main may gain these org directories, but the reviewed operator implementation
+          # and source Live credentials must not drift during this two-org operation.
+          OPS_BASE=$(python3 -c 'import json; print(json.load(open("reviewed/.github/scripts/larry-mem0-targets.json"))["ops_base_sha"])')
+          git -C audited diff --exit-code "$OPS_BASE" -- base.toml .sops.yaml bin bot \
+            shared/secrets.enc orgs/larry1/secrets.enc
+          for org in larry13mem0 larry14mem0; do
+            if [ -d "audited/orgs/$org" ]; then
+              cmp "reviewed/orgs/$org/config.toml" "audited/orgs/$org/config.toml"
+            else
+              cp -r "reviewed/orgs/$org" "audited/orgs/$org"
+            fi
+          done
+          mkdir -p audited/.github/scripts
+          cp reviewed/.github/scripts/onboard-larry-mem0.py audited/.github/scripts/
+          cp reviewed/.github/scripts/larry-mem0-targets.json audited/.github/scripts/
+          echo "REMOTE_ROOT=/opt/hl-fleet/larry-mem0-onboard/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_ENV"
+
+      - name: Send bundle and prepare encrypted Live credentials
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          install -m600 /dev/stdin key <<< "$SSH_KEY"
+          tar -C audited -cf - base.toml .sops.yaml bin bot shared \
+            orgs/larry1/secrets.enc orgs/larry13mem0 orgs/larry14mem0 \
+            .github/scripts/onboard-larry-mem0.py .github/scripts/larry-mem0-targets.json \
+            | timeout 120 ssh -i key -o StrictHostKeyChecking=accept-new \
+                -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
+                "set -eu; cid=\$(docker ps --filter label=com.docker.swarm.service.name=fleetbot_bot --format '{{.ID}}'); \
+                 test -n \"\$cid\"; test \"\$(printf '%s\\n' \"\$cid\" | wc -l)\" -eq 1; \
+                 docker exec \"\$cid\" mkdir -p '$REMOTE_ROOT'; \
+                 docker exec -i \"\$cid\" tar -xf - -C '$REMOTE_ROOT'"
+          timeout 120 ssh -i key -o StrictHostKeyChecking=accept-new \
+            -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
+            "set -eu; cid=\$(docker ps --filter label=com.docker.swarm.service.name=fleetbot_bot --format '{{.ID}}'); \
+             docker exec \"\$cid\" python3 '$REMOTE_ROOT/.github/scripts/onboard-larry-mem0.py' \
+             prepare '$ORG' '$IMAGE_TAG'" > "audited/orgs/$ORG/secrets.enc.next"
+          test -s "audited/orgs/$ORG/secrets.enc.next"
+          mv "audited/orgs/$ORG/secrets.enc.next" "audited/orgs/$ORG/secrets.enc"
+
+      - name: Commit only the two new org directories as the audit trail
+        working-directory: audited
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'Larry Mem0 onboarding'
+          git config user.email 'fleetbot@olatech.ai'
+          git add -- orgs/larry13mem0 orgs/larry14mem0
+          while IFS= read -r path; do
+            case "$path" in
+              orgs/larry13mem0/config.toml|orgs/larry13mem0/secrets.enc|orgs/larry14mem0/config.toml|orgs/larry14mem0/secrets.enc) ;;
+              *) echo "Unexpected staged path: $path" >&2; exit 2 ;;
+            esac
+          done < <(git diff --cached --name-only)
+          if ! git diff --cached --quiet; then
+            git commit -m "[skip ci] ops(larry-mem0): onboard two isolated experiments"
+            git push origin HEAD:main
+          fi
+
+      - name: Provision and verify only the selected new org
+        env:
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 2100 ssh -i key -o StrictHostKeyChecking=accept-new \
+            -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
+            "set -eu; cid=\$(docker ps --filter label=com.docker.swarm.service.name=fleetbot_bot --format '{{.ID}}'); \
+             docker exec \"\$cid\" python3 '$REMOTE_ROOT/.github/scripts/onboard-larry-mem0.py' \
+             provision '$ORG' '$IMAGE_TAG'"
+
+      - name: Remove runner SSH key
+        if: always()
+        shell: bash
+        run: rm -f key
+
+  validate-larry:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.larry_mem0_validate && !inputs.larry_mem0_onboard }}
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    timeout-minutes: 25
+    services:
+      pgvector:
+        image: pgvector/pgvector:pg16
+        env: { POSTGRES_USER: hl, POSTGRES_PASSWORD: hl, POSTGRES_DB: hidden_layer }
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd "pg_isready -U hl -d hidden_layer"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: reviewed
+      - uses: actions/checkout@v4
+        with:
+          repository: SeekMi-Technologies/Hidden_Layer_Internal
+          ref: 7813a3573393c2caf71923cd031c9d3245a05b27
+          token: ${{ secrets.GHCR_TOKEN }}
+          persist-credentials: false
+          path: candidate
+      - name: Apply only the approved original patches
+        working-directory: candidate
+        env:
+          ORG: ${{ inputs.org }}
+        run: |
+          set -euo pipefail
+          [[ "$ORG" == larry13mem0 || "$ORG" == larry14mem0 ]]
+          test "$(git rev-parse HEAD)" = 7813a3573393c2caf71923cd031c9d3245a05b27
+          git apply ../reviewed/.github/scripts/larry-mem0-validation/v13.patch
+          if [[ "$ORG" == larry14mem0 ]]; then
+            # The original v14 hunk context differs on Live; retain its three exact edits.
+            python3 - <<'PYCODE'
+          from pathlib import Path
+          p=Path('constraints.txt');p.write_text(p.read_text().replace('mem0ai==2.0.11','mem0ai==2.2.1'))
+          p=Path('src/hidden_layer/memory/mem0_backend.py');p.write_text(p.read_text().replace('client.update(memory_id, data=content)','client.update(memory_id, text=content)'))
+          p=Path('tests/memory/test_memory_mutation_backend.py');s=p.read_text().replace('def update(self, memory_id, *, data):','def update(self, memory_id, *, text):').replace('self.update_calls.append((memory_id, data))','self.update_calls.append((memory_id, text))').replace('"memory": data,','"memory": text,');p.write_text(s)
+          PYCODE
+          fi
+          cp ../reviewed/.github/scripts/larry-mem0-validation/decision.md             .agents/notes/proposed/architecture/2026-10-02-larry-mem0-live-experiments.md
+          python3 - "$ORG" <<'PYCODE'
+          import hashlib,json,sys
+          from pathlib import Path
+          expected=json.loads(Path('../reviewed/.github/scripts/larry-mem0-validation/trees.json').read_text())[sys.argv[1]]
+          for path,digest in expected.items():
+              assert hashlib.sha256(Path(path).read_bytes()).hexdigest()==digest,path
+          print('All changed source inputs exactly match the reviewed working tree')
+          PYCODE
+          git diff --check
+          git diff --stat
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: astral-sh/setup-uv@v10.0.1
+      - name: Install the fixed dependency set
+        working-directory: candidate
+        run: uv pip install --system -e '.[dev]' -c constraints.txt
+      - name: Full quality gates including required security tests
+        working-directory: candidate
+        env:
+          HL_SANDBOX_TESTS: required
+        run: bash .agents/scripts/check-quality-gates.sh
