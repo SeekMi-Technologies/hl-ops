@@ -321,10 +321,13 @@ jobs:
         env:
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_HOST: ${{ secrets.SSH_HOST }}
+          GHCR_USER: ${{ secrets.GHCR_USER }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
-          timeout 2100 ssh -i key -o StrictHostKeyChecking=accept-new \
+          python3 -c 'import json,os; print(json.dumps({key: os.environ[key] for key in ("GHCR_USER","GHCR_TOKEN")}))' \
+            | timeout 2100 ssh -i key -o StrictHostKeyChecking=accept-new \
             -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
             "set -eu; sid=\$(docker service inspect --format '{{.ID}}' fleetbot_bot); \
                  tid=\$(docker service ps --no-trunc --filter desired-state=running --format '{{.ID}}' fleetbot_bot); \
@@ -333,7 +336,7 @@ jobs:
                  test \"\$(docker inspect --type task --format '{{.ServiceID}}' \"\$tid\")\" = \"\$sid\"; \
                  cid=\$(docker inspect --type task --format '{{.Status.ContainerStatus.ContainerID}}' \"\$tid\"); \
                  test -n \"\$cid\"; test \"\$(docker inspect --format '{{.State.Running}}' \"\$cid\")\" = true; echo \"Selected fleet operator task \$tid\" >&2; \
-             docker exec \"\$cid\" python3 '$REMOTE_ROOT/.github/scripts/onboard-larry-mem0.py' \
+             docker exec -i \"\$cid\" python3 '$REMOTE_ROOT/.github/scripts/onboard-larry-mem0.py' \
              provision '$ORG' '$IMAGE_TAG'"
 
       - name: Remove runner SSH key

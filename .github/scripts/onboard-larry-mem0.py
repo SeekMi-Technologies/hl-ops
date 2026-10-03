@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -128,47 +129,59 @@ def main() -> None:
         sys.stdout.write(cipher)
         return
 
-    logging.basicConfig(level=logging.INFO, stream=sys.stdout,
-                        format="%(levelname)s %(message)s")
-    asyncio.run(images.verify_pullable(cfg, args.image))
-    command(["docker", "pull", args.image])
-    actual_sha = command(["docker", "run", "--rm", "--entrypoint", "python3",
-                          args.image, "-c", "import os; print(os.environ['HL_BUILD_SHA'])"]).strip()
-    mem0 = command(["docker", "run", "--rm", "--entrypoint", "python3", args.image,
-                    "-c", "from importlib.metadata import version; print(version('mem0ai'))"]).strip()
-    if actual_sha != target["build_sha"] or mem0 != target["mem0ai"]:
-        raise SystemExit("Image build SHA or installed mem0ai differs from the reviewed target")
-    inspected = subprocess.run(["docker", "service", "inspect", "--format",
-                                "{{.Spec.TaskTemplate.ContainerSpec.Image}}", f"{args.org}_core"],
-                               capture_output=True, text=True, check=False)
-    if inspected.returncode == 0 and inspected.stdout.strip() != args.image:
-        raise SystemExit("An unexpected service already occupies this new org")
-    log.info("Verified %s build=%s mem0ai=%s", args.org, actual_sha, mem0)
-    guard_shared_infrastructure(root, env)
-    asyncio.run(provisioner.provision(cfg, args.org, args.image,
-                                     lambda stage: log.info("stage=%s", stage)))
-    # provision.sh's legacy add-admin step is not authoritative on failure. Check
-    # its real persisted contract, person(email, role), with this org's scoped role.
-    email_sql = manifest["admin_email"].replace("'", "''")
-    role = command(["psql", "-h", cfg.pg_host, "-p", cfg.pg_port, "-U", args.org,
-                    "-d", f"hl_{args.org}", "-At", "-v", "ON_ERROR_STOP=1", "-c",
-                    f"SELECT role FROM person WHERE email='{email_sql}';"],
-                   env={**os.environ, "PGPASSWORD": fields["pg_password"]}).strip()
-    if role != "owner":
-        raise SystemExit("First administrator was not bootstrapped as owner")
-    request = urllib.request.Request(
-        f"https://{args.org}.hl.{cfg.domain}/readyz", headers={"User-Agent": "curl/8.0"}
-    )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        if response.status != 200:
-            raise SystemExit("Readiness verification failed")
-    version_url = f"https://{args.org}.hl.{cfg.domain}/version"
-    request = urllib.request.Request(version_url, headers={"User-Agent": "curl/8.0"})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        version = json.load(response)
-    if version.get("build") != target["build_sha"]:
-        raise SystemExit("Public /version does not report the reviewed build SHA")
-    log.info("Public version=%s", json.dumps(version, sort_keys=True))
+    registry = json.loads(sys.stdin.read(16385))
+    if set(registry) != {"GHCR_USER", "GHCR_TOKEN"} or any(
+        not isinstance(value, str) or not value for value in registry.values()
+    ):
+        raise SystemExit("Complete per-run registry credentials are required")
+    cfg = dataclasses.replace(cfg, ghcr_user=registry["GHCR_USER"],
+                              ghcr_token=registry["GHCR_TOKEN"])
+    # Keep Docker login state inside this one process's temporary HOME. The canonical
+    # subprocess runner propagates HOME, so stack registry auth uses the same scoped login.
+    with tempfile.TemporaryDirectory(prefix="larry-registry-", dir=root) as registry_home:
+        os.environ["HOME"] = registry_home
+        os.environ["DOCKER_CONFIG"] = str(Path(registry_home) / ".docker")
+        logging.basicConfig(level=logging.INFO, stream=sys.stdout,
+                            format="%(levelname)s %(message)s")
+        asyncio.run(images.verify_pullable(cfg, args.image))
+        command(["docker", "pull", args.image])
+        actual_sha = command(["docker", "run", "--rm", "--entrypoint", "python3",
+                              args.image, "-c", "import os; print(os.environ['HL_BUILD_SHA'])"]).strip()
+        mem0 = command(["docker", "run", "--rm", "--entrypoint", "python3", args.image,
+                        "-c", "from importlib.metadata import version; print(version('mem0ai'))"]).strip()
+        if actual_sha != target["build_sha"] or mem0 != target["mem0ai"]:
+            raise SystemExit("Image build SHA or installed mem0ai differs from the reviewed target")
+        inspected = subprocess.run(["docker", "service", "inspect", "--format",
+                                    "{{.Spec.TaskTemplate.ContainerSpec.Image}}", f"{args.org}_core"],
+                                   capture_output=True, text=True, check=False)
+        if inspected.returncode == 0 and inspected.stdout.strip() != args.image:
+            raise SystemExit("An unexpected service already occupies this new org")
+        log.info("Verified %s build=%s mem0ai=%s", args.org, actual_sha, mem0)
+        guard_shared_infrastructure(root, env)
+        asyncio.run(provisioner.provision(cfg, args.org, args.image,
+                                         lambda stage: log.info("stage=%s", stage)))
+        # provision.sh's legacy add-admin step is not authoritative on failure. Check
+        # its real persisted contract, person(email, role), with this org's scoped role.
+        email_sql = manifest["admin_email"].replace("'", "''")
+        role = command(["psql", "-h", cfg.pg_host, "-p", cfg.pg_port, "-U", args.org,
+                        "-d", f"hl_{args.org}", "-At", "-v", "ON_ERROR_STOP=1", "-c",
+                        f"SELECT role FROM person WHERE email='{email_sql}';"],
+                       env={**os.environ, "PGPASSWORD": fields["pg_password"]}).strip()
+        if role != "owner":
+            raise SystemExit("First administrator was not bootstrapped as owner")
+        request = urllib.request.Request(
+            f"https://{args.org}.hl.{cfg.domain}/readyz", headers={"User-Agent": "curl/8.0"}
+        )
+        with urllib.request.urlopen(request, timeout=30) as response:
+            if response.status != 200:
+                raise SystemExit("Readiness verification failed")
+        version_url = f"https://{args.org}.hl.{cfg.domain}/version"
+        request = urllib.request.Request(version_url, headers={"User-Agent": "curl/8.0"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            version = json.load(response)
+        if version.get("build") != target["build_sha"]:
+            raise SystemExit("Public /version does not report the reviewed build SHA")
+        log.info("Public version=%s", json.dumps(version, sort_keys=True))
 
 
 if __name__ == "__main__":
