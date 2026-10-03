@@ -1,14 +1,14 @@
 {
-  "status": "approved_builds_dispatched_not_provisioned",
+  "status": "full_quality_passed_live_candidates_building",
   "ops_base_sha": "7e97048e4cff495d31fcab436a0fc2b770ae546f",
   "candidates": [
     {
       "org": "larry13mem0",
       "label": "Larry-1.3-Mem0",
-      "build_sha": "42e0562bab722d3043c50e580a893eca5af4dc00",
+      "build_sha": "e14421d2bbd1364562a7de98d02ac0669d3d9c59",
       "mem0ai": "2.0.11",
       "code_ref": "org/larry13mem0",
-      "expected_image_tag": "ghcr.io/seekmi-technologies/hidden-layer:larry13mem0-42e0562",
+      "expected_image_tag": "ghcr.io/seekmi-technologies/hidden-layer:larry13mem0-e14421d",
       "database": "hl_larry13mem0",
       "database_role": "larry13mem0",
       "console": "https://larry13mem0.hl.olatech.ai",
@@ -20,10 +20,10 @@
     {
       "org": "larry14mem0",
       "label": "Larry-1.4-Mem0",
-      "build_sha": "eee22a89e4adfa1deef65547e01f2c12bc83efd8",
+      "build_sha": "a691c57f6742ffcaecf222c107ca0b5fdac6d18a",
       "mem0ai": "2.2.1",
       "code_ref": "org/larry14mem0",
-      "expected_image_tag": "ghcr.io/seekmi-technologies/hidden-layer:larry14mem0-eee22a8",
+      "expected_image_tag": "ghcr.io/seekmi-technologies/hidden-layer:larry14mem0-a691c57",
       "database": "hl_larry14mem0",
       "database_role": "larry14mem0",
       "console": "https://larry14mem0.hl.olatech.ai",
@@ -36,5 +36,5 @@
   "admin_email": "ziyue.yin908@gmail.com",
   "browser_live": true,
   "feishu": true,
-  "approved_live_baseline": false
+  "approved_live_baseline": true
 }
