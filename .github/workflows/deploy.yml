@@ -276,14 +276,23 @@ jobs:
             | timeout 120 ssh -i key -o StrictHostKeyChecking=accept-new \
                 -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
                 "set -eu; sid=\$(docker service inspect --format '{{.ID}}' fleetbot_bot); \
-                 cid=\$(docker ps --filter label=com.docker.swarm.service.id=\"\$sid\" --format '{{.ID}}'); \
-                 test -n \"\$cid\" || { echo 'No local running fleet operator container for the exact service ID' >&2; exit 2; }; test \"\$(printf '%s\\n' \"\$cid\" | wc -l)\" -eq 1; \
+                 tid=\$(docker service ps --no-trunc --filter desired-state=running --format '{{.ID}}' fleetbot_bot); \
+                 test -n \"\$tid\" || { echo 'No desired-running fleet operator task' >&2; exit 2; }; test \"\$(printf '%s\\n' \"\$tid\" | wc -l)\" -eq 1; \
+                 test \"\$(docker inspect --type task --format '{{.Status.State}}' \"\$tid\")\" = running; \
+                 test \"\$(docker inspect --type task --format '{{.ServiceID}}' \"\$tid\")\" = \"\$sid\"; \
+                 cid=\$(docker inspect --type task --format '{{.Status.ContainerStatus.ContainerID}}' \"\$tid\"); \
+                 test -n \"\$cid\"; test \"\$(docker inspect --format '{{.State.Running}}' \"\$cid\")\" = true; echo \"Selected fleet operator task \$tid\" >&2; \
                  docker exec \"\$cid\" mkdir -p '$REMOTE_ROOT'; \
                  docker exec -i \"\$cid\" tar -xf - -C '$REMOTE_ROOT'"
           timeout 120 ssh -i key -o StrictHostKeyChecking=accept-new \
             -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
             "set -eu; sid=\$(docker service inspect --format '{{.ID}}' fleetbot_bot); \
-                 cid=\$(docker ps --filter label=com.docker.swarm.service.id=\"\$sid\" --format '{{.ID}}'); \
+                 tid=\$(docker service ps --no-trunc --filter desired-state=running --format '{{.ID}}' fleetbot_bot); \
+                 test -n \"\$tid\" || { echo 'No desired-running fleet operator task' >&2; exit 2; }; test \"\$(printf '%s\\n' \"\$tid\" | wc -l)\" -eq 1; \
+                 test \"\$(docker inspect --type task --format '{{.Status.State}}' \"\$tid\")\" = running; \
+                 test \"\$(docker inspect --type task --format '{{.ServiceID}}' \"\$tid\")\" = \"\$sid\"; \
+                 cid=\$(docker inspect --type task --format '{{.Status.ContainerStatus.ContainerID}}' \"\$tid\"); \
+                 test -n \"\$cid\"; test \"\$(docker inspect --format '{{.State.Running}}' \"\$cid\")\" = true; echo \"Selected fleet operator task \$tid\" >&2; \
              docker exec \"\$cid\" python3 '$REMOTE_ROOT/.github/scripts/onboard-larry-mem0.py' \
              prepare '$ORG' '$IMAGE_TAG'" > "audited/orgs/$ORG/secrets.enc.next"
           test -s "audited/orgs/$ORG/secrets.enc.next"
@@ -318,7 +327,12 @@ jobs:
           timeout 2100 ssh -i key -o StrictHostKeyChecking=accept-new \
             -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
             "set -eu; sid=\$(docker service inspect --format '{{.ID}}' fleetbot_bot); \
-                 cid=\$(docker ps --filter label=com.docker.swarm.service.id=\"\$sid\" --format '{{.ID}}'); \
+                 tid=\$(docker service ps --no-trunc --filter desired-state=running --format '{{.ID}}' fleetbot_bot); \
+                 test -n \"\$tid\" || { echo 'No desired-running fleet operator task' >&2; exit 2; }; test \"\$(printf '%s\\n' \"\$tid\" | wc -l)\" -eq 1; \
+                 test \"\$(docker inspect --type task --format '{{.Status.State}}' \"\$tid\")\" = running; \
+                 test \"\$(docker inspect --type task --format '{{.ServiceID}}' \"\$tid\")\" = \"\$sid\"; \
+                 cid=\$(docker inspect --type task --format '{{.Status.ContainerStatus.ContainerID}}' \"\$tid\"); \
+                 test -n \"\$cid\"; test \"\$(docker inspect --format '{{.State.Running}}' \"\$cid\")\" = true; echo \"Selected fleet operator task \$tid\" >&2; \
              docker exec \"\$cid\" python3 '$REMOTE_ROOT/.github/scripts/onboard-larry-mem0.py' \
              provision '$ORG' '$IMAGE_TAG'"
 
