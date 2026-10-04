@@ -18,7 +18,8 @@ from pathlib import Path
 
 EMAIL = "ziyue.yin908@gmail.com"
 ORGS = ("larry13mem0", "larry14mem0")
-NAMES = {"ziyue yin", "yin ziyue", "ziyue", "子越", "尹子越"}
+# Verified from the fleet bot's current ops-chat member list before this delivery.
+NAMES = {"殷子越"}
 
 
 class DeliveryError(Exception):
@@ -96,17 +97,6 @@ def resolve_candidates(cfg, api: str, token: str) -> list[dict]:
             url += f"&page_token={urllib.parse.quote(page)}"
         data = request(url, token=token).get("data", {})
         for user in data.get("items", []):
-            if user.get("member_id") in cfg.allowed_open_ids:
-                print(
-                    json.dumps(
-                        {
-                            "allowed_operator": user.get("member_id"),
-                            "display_name": user.get("name", ""),
-                        },
-                        ensure_ascii=False,
-                    ),
-                    flush=True,
-                )
             if user.get("name", "").strip().casefold() in NAMES:
                 candidates.append(
                     {
