@@ -27,7 +27,7 @@ class DeliveryError(Exception):
 
 
 def request(url: str, *, token: str = "", body: dict | None = None) -> dict:
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", "User-Agent": "curl/8.0"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(
