@@ -8,9 +8,19 @@ on:
         required: true
         default: false
         type: boolean
+      larry_mem0_credentials:
+        description: "Inspect or privately deliver only the two approved Larry bootstrap accounts"
+        type: choice
+        options: [none, inspect, send]
+        default: none
+      recipient_open_id:
+        description: "Owner open_id verified by the inspect run; required for send"
+        type: string
+        default: ""
 
 jobs:
   inspect:
+    if: ${{ inputs.larry_mem0_credentials == 'none' }}
     runs-on: ubuntu-latest
     environment: production
     steps:
@@ -36,3 +46,60 @@ jobs:
           ssh -i key -o StrictHostKeyChecking=accept-new \
             "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
             'docker image prune -a -f; df -h / "$HOME"; docker system df'
+
+  larry-credentials:
+    if: ${{ github.ref == 'refs/heads/ops/larry-mem0-ab' && inputs.larry_mem0_credentials != 'none' && !inputs.prune_unused_images }}
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    concurrency:
+      group: larry-mem0-credential-delivery
+      cancel-in-progress: false
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: reviewed
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: audited
+      - name: Recover only the approved accounts into the verified owner's DM
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          MODE: ${{ inputs.larry_mem0_credentials }}
+          RECIPIENT: ${{ inputs.recipient_open_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$MODE" == inspect || "$MODE" == send ]]
+          [[ -z "$RECIPIENT" || "$RECIPIENT" =~ ^ou_[a-f0-9]{32}$ ]]
+          [[ "$MODE" != send || -n "$RECIPIENT" ]]
+          install -m600 /dev/stdin key <<< "$SSH_KEY"
+          trap 'rm -f key' EXIT
+          mkdir -p audited/.github/scripts
+          cp reviewed/.github/scripts/dm-larry-mem0-credentials.py audited/.github/scripts/
+          bundle="$RUNNER_TEMP/larry-credentials.tar"
+          tar -C audited -cf "$bundle" bot/__init__.py bot/config.py bot/orggen.py \
+            orgs/larry13mem0/secrets.enc orgs/larry14mem0/secrets.enc \
+            .github/scripts/dm-larry-mem0-credentials.py
+          remote_root="/opt/hl-fleet/larry-mem0-credentials/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          timeout 360 ssh -i key -o StrictHostKeyChecking=accept-new \
+            -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
+            "set -eu;
+             sid=\$(docker service inspect --format '{{.ID}}' fleetbot_bot);
+             tid=\$(docker service ps --no-trunc --filter desired-state=running --format '{{.ID}}' fleetbot_bot);
+             test -n \"\$tid\"; test \"\$(printf '%s\\n' \"\$tid\" | wc -l)\" -eq 1;
+             test \"\$(docker inspect --type task --format '{{.Status.State}}' \"\$tid\")\" = running;
+             test \"\$(docker inspect --type task --format '{{.ServiceID}}' \"\$tid\")\" = \"\$sid\";
+             cid=\$(docker inspect --type task --format '{{.Status.ContainerStatus.ContainerID}}' \"\$tid\");
+             test -n \"\$cid\"; test \"\$(docker inspect --format '{{.State.Running}}' \"\$cid\")\" = true;
+             trap 'docker exec \"\$cid\" rm -rf \"$remote_root\"' EXIT;
+             docker exec \"\$cid\" mkdir -p '$remote_root';
+             docker exec -i \"\$cid\" tar -xf - -C '$remote_root';
+             docker exec \"\$cid\" python3 '$remote_root/.github/scripts/dm-larry-mem0-credentials.py' \
+               '$MODE' --recipient-open-id '$RECIPIENT'" < "$bundle"
+          rm -f "$bundle"
