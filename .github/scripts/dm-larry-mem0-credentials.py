@@ -37,7 +37,11 @@ def request(url: str, *, token: str = "", body: dict | None = None) -> dict:
             result = json.load(response)
     except urllib.error.HTTPError as exc:
         # Never include response/request bodies: a message can contain a password.
-        raise DeliveryError(f"HTTP status {exc.code}") from None
+        try:
+            error_code = json.load(exc).get("code")
+        except (ValueError, AttributeError):
+            error_code = None
+        raise DeliveryError(f"HTTP status {exc.code}, API code {error_code}") from None
     except (urllib.error.URLError, TimeoutError, ValueError):
         raise DeliveryError("Network or JSON response failure") from None
     if result.get("code", 0) != 0:
@@ -92,6 +96,17 @@ def resolve_candidates(cfg, api: str, token: str) -> list[dict]:
             url += f"&page_token={urllib.parse.quote(page)}"
         data = request(url, token=token).get("data", {})
         for user in data.get("items", []):
+            if user.get("member_id") in cfg.allowed_open_ids:
+                print(
+                    json.dumps(
+                        {
+                            "allowed_operator": user.get("member_id"),
+                            "display_name": user.get("name", ""),
+                        },
+                        ensure_ascii=False,
+                    ),
+                    flush=True,
+                )
             if user.get("name", "").strip().casefold() in NAMES:
                 candidates.append(
                     {
