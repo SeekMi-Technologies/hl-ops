@@ -1,0 +1,33 @@
+# The shared Postgres + pgvector every org core uses. Runs on the swarm manager as a PLAIN
+# compose container, not a swarm service, from /srv/shared-postgres (this file + a .env holding
+# POSTGRES_USER/POSTGRES_PASSWORD that is NOT committed). Versioned here since #81: the
+# max_connections=250 that ended the 2026-09-27 slot outage existed only on the box.
+#
+# Apply (a ~5s restart for every org — pick a quiet window):
+#   scp shared-postgres/docker-compose.yml root@<manager>:/srv/shared-postgres/docker-compose.yml
+#   ssh root@<manager> 'cd /srv/shared-postgres && docker compose up -d'
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: shared-postgres-pgvector
+    restart: unless-stopped
+    env_file:
+      - .env
+    # No host publish (removed 2026-09-14). Every client -- org cores, fleetbot, provision.sh,
+    # bin/db-backup.sh -- reaches PG by name over the hl-data overlay; a 0.0.0.0:5432 bind
+    # only exposed the superuser to whatever the security group allows.
+    volumes:
+      - /srv/shared-postgres/data:/var/lib/postgresql/data
+    command:
+      - "postgres"
+      - "-c"
+      - "listen_addresses=*"
+      - "-c"
+      - "max_connections=300"   # == base.toml [fleet].pg_max_connections (test-enforced)
+    networks:
+      - default
+      - hl-data          # shared overlay so org containers on any node reach PG by name
+
+networks:
+  hl-data:
+    external: true       # docker network create -d overlay --attachable hl-data

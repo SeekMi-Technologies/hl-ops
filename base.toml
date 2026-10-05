@@ -73,11 +73,30 @@ embedder_image = "ghcr.io/seekmi-technologies/hidden-layer:main-c3decf6"
 #
 # The reservation stays an honest number rather than the entitlement: 768 sits just above the
 # fleet's p90 steady state. Four Landlock boxes hold ~42 orgs at 768 with one start-first slot
-# each; shared-postgres's max_connections=100 (~4 per org) binds first, at ~22.
+# each; shared-postgres binds first — see pg_max_connections below (~33 orgs).
 # Revisit when any core's anon passes ~1000 MiB.
 # Raising an org's limit REQUIRES raising its reservation too — render.py refuses otherwise.
 core_limit_mb = 1280
 core_reserve_mb = 768
+
+# The shared Postgres every org core connects to (#81). MUST equal `max_connections` in
+# shared-postgres/docker-compose.yml — a test holds them together — and a change only takes
+# effect once that compose is re-applied on the manager.
+#
+# MEASURED 2026-10-03 (28 cores, manager pg_stat_activity): ~99 client connections, 97 idle;
+# 3 per core at rest (app pool, mem0 pool, and mem0's telemetry pool that never ran a query),
+# 4-5 on the busiest. Idle connections were up to 4 days old: nothing closed them. At
+# max_connections=100 that was the whole server, and turns dropped fleet-wide (2026-09-25..27).
+#
+# The worst case per core is HL_PG_POOL_MAX + HL_MEM0_PG_MAX + 1 (the session engine) = 8 with
+# the [env] pins below; render.py's pg_budget() sums it over every org plus the reserve, and
+# the fleet bot refuses an onboard that would not fit. 28 x 8 + 30 = 254 today, room to ~33.
+# A backend costs ~2 MiB private on the 1.87 GiB manager (PG ran ~320 MiB for ~98), and
+# idle ones now close after HL_PG_POOL_MAX_IDLE, so 300 is affordable. Past it: PgBouncer.
+pg_max_connections = 300
+# 3 superuser-reserved + fleetbot + devboards + db-backup / db-survey / db-check one-shots and a
+# migration, none of which go through an org core's pools.
+pg_reserved_connections = 30
 
 [env]
 # Model pins + platform defaults — same for all orgs (shared-config quadrant).
@@ -109,6 +128,17 @@ HL_RESPONSES_MODEL = "deepseek-v4-flash-vision-exp"
 HL_RESPONSES_BASE_URL = "https://api.deepseek.com"
 HL_COMPOSIO_GITHUB_VERSION = "20260501_01"
 HL_EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+
+# --- Postgres connection budget per core (#81). Feeds [fleet].pg_max_connections' arithmetic.
+# Peak stays above anything measured (<=5 per core); what these cut is the idle floor.
+HL_PG_POOL_MAX = "4"          # app pool (psycopg_pool); waits for a checkout, never overshoots
+HL_MEM0_PG_MAX = "3"          # mem0 pgvector pool: recall runs 2 searches in parallel + 1 write
+HL_PG_POOL_MAX_IDLE = "300"   # seconds before a connection above min_size (1) is closed
+# mem0 defaults telemetry ON, which builds a SECOND pgvector store per client with its own pool:
+# one idle connection per core that never runs a query, plus usage events to mem0's PostHog.
+# Read once at import, so it has to be in the environment — this works on every image, old ones
+# included.
+MEM0_TELEMETRY = "false"
 HL_EMBEDDING_BASE_URL = "http://embedder:8100/v1"
 HL_FEISHU_DOMAIN = "feishu"
 HL_COOKIE_SECURE = "true"
