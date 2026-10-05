@@ -28,6 +28,7 @@ shared/secrets.enc      fleet-wide secrets (DeepSeek/Composio/Langfuse)         
 orgs/<org>/config.toml  per-org non-secret config
 orgs/<org>/secrets.enc  per-org secrets (jwt, pg pw, admin, optional Realtime)   (from *.example)
 traefik/stack.yml       the one-time ingress stack (+ dynamic.yml wildcard cert)
+shared-postgres/        the shared Postgres + pgvector compose (plain container on the manager)
 bin/render.py           authoritative stack generator (base+org → JSON compose)
                         computes LANGFUSE_TRACING_ENVIRONMENT=<org> for native Langfuse slicing
 bin/hl-entry.sh         container entrypoint: secret files → HL_* env, then exec argv
@@ -66,7 +67,10 @@ push, then `repository_dispatch` → this repo).
    `docker secret create hl_wildcard_cert origin-cert.pem` and `… hl_wildcard_key origin-key.pem`.
 4. **Traefik** — `docker stack deploy -c traefik/stack.yml traefik`; hit `https://x.hl.<domain>`
    → Traefik 404 proves routing + TLS.
-5. **Shared datastores** — stand up the shared Postgres + pgvector; note host/port.
+5. **Shared datastores** — `shared-postgres/docker-compose.yml` → `/srv/shared-postgres/` on the
+   manager with a `.env` (`POSTGRES_USER`/`POSTGRES_PASSWORD`, not committed), `docker compose up -d`.
+   Its `max_connections` must equal `base.toml [fleet].pg_max_connections`; the fleet bot refuses an
+   onboard past that budget (#81).
 6. **Shared embedder** — label the shared-services nodes, then let `bin/deploy.sh` keep it
    alive: it calls `bin/embedder.sh` with `[fleet].embedder_image` from `base.toml` (its own
    pinned tag — *not* the deploying org's, see below). The service is `global` on `hl-data`,

@@ -100,6 +100,24 @@ def validate_slug(org: str, repo_dir: Path) -> None:
         )
 
 
+def check_pg_budget(repo_dir: Path, org: str) -> None:
+    """Refuse an onboard that would let the fleet outgrow the shared Postgres.
+
+    Onboarding is the one routine thing that moves the sum: the fleet went from 15 to 27
+    cores in eleven days of bot onboards while max_connections stayed at 100, and turns
+    dropped fleet-wide (#81). The arithmetic lives in the clone's own bin/render.py, so
+    the bot and every render agree on one formula and one base.toml.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("hl_render", repo_dir / "bin" / "render.py")
+    render = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(render)
+    problem = render.pg_budget(repo_dir, new_orgs=(org,))
+    if problem:
+        raise OrgGenError(f"cannot onboard `{org}`: {problem}")
+
+
 def _password(n: int = 20) -> str:
     alphabet = string.ascii_letters + string.digits
     return "".join(pysecrets.choice(alphabet) for _ in range(n))
@@ -117,6 +135,7 @@ def generate(
 ) -> GeneratedOrg:
     """Create orgs/<org>/{config.toml,secrets.enc} in the working clone. Caller commits."""
     validate_slug(org, repo_dir)
+    check_pg_budget(repo_dir, org)
     org_dir = repo_dir / "orgs" / org
     org_dir.mkdir(parents=True)
 
