@@ -48,7 +48,7 @@ jobs:
             'docker image prune -a -f; df -h / "$HOME"; docker system df'
 
   larry-credentials:
-    if: ${{ github.ref == 'refs/heads/ops/larry-mem0-ab' && inputs.larry_mem0_credentials != 'none' && !inputs.prune_unused_images }}
+    if: ${{ (github.ref == 'refs/heads/ops/larry-mem0-ab' || github.ref == 'refs/heads/ops/larry2') && inputs.larry_mem0_credentials != 'none' && !inputs.prune_unused_images }}
     runs-on: ubuntu-latest
     environment: production
     permissions:
@@ -76,6 +76,8 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$MODE" == inspect || "$MODE" == send ]]
+          ORG_ARGS=""
+          if [[ "$GITHUB_REF" == refs/heads/ops/larry2 ]]; then ORG_ARGS="--org larry2"; fi
           [[ -z "$RECIPIENT" || "$RECIPIENT" =~ ^ou_[a-f0-9]{32}$ ]]
           [[ "$MODE" != send || -n "$RECIPIENT" ]]
           install -m600 /dev/stdin key <<< "$SSH_KEY"
@@ -84,7 +86,7 @@ jobs:
           cp reviewed/.github/scripts/dm-larry-mem0-credentials.py audited/.github/scripts/
           bundle="$RUNNER_TEMP/larry-credentials.tar"
           tar -C audited -cf "$bundle" bot/__init__.py bot/config.py bot/orggen.py \
-            orgs/larry13mem0/secrets.enc orgs/larry14mem0/secrets.enc \
+            orgs/larry13mem0/secrets.enc orgs/larry14mem0/secrets.enc orgs/larry2/secrets.enc \
             .github/scripts/dm-larry-mem0-credentials.py
           remote_root="/opt/hl-fleet/larry-mem0-credentials/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           timeout 360 ssh -i key -o StrictHostKeyChecking=accept-new \
@@ -101,5 +103,5 @@ jobs:
              docker exec \"\$cid\" mkdir -p '$remote_root';
              docker exec -i \"\$cid\" tar -xf - -C '$remote_root';
              docker exec \"\$cid\" python3 '$remote_root/.github/scripts/dm-larry-mem0-credentials.py' \
-               '$MODE' --recipient-open-id '$RECIPIENT'" < "$bundle"
+               '$MODE' --recipient-open-id '$RECIPIENT' $ORG_ARGS" < "$bundle"
           rm -f "$bundle"

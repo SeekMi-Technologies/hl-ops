@@ -18,6 +18,7 @@ from pathlib import Path
 
 EMAIL = "ziyue.yin908@gmail.com"
 ORGS = ("larry13mem0", "larry14mem0")
+LABELS = {"larry13mem0": "Larry-1.3-Mem0", "larry14mem0": "Larry-1.4-Mem0", "larry2": "Larry-2"}
 # Verified from the fleet bot's current ops-chat member list before this delivery.
 NAMES = {"殷子越"}
 
@@ -118,7 +119,9 @@ async def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("inspect", "send"))
     parser.add_argument("--recipient-open-id", default="")
+    parser.add_argument("--org", action="append", choices=tuple(LABELS))
     args = parser.parse_args()
+    orgs = tuple(args.org or ORGS)
     root = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(root))
     from bot.config import load
@@ -155,14 +158,14 @@ async def main() -> None:
                 "messaging_domain": cfg.feishu_domain,
                 "app_id": cfg.feishu_app_id,
                 "recipient": recipient,
-                "orgs": ORGS,
+                "orgs": orgs,
                 "mode": args.mode,
             }
         ),
         flush=True,
     )
     if args.mode == "inspect":
-        for org in ORGS:
+        for org in orgs:
             if not (root / "orgs" / org / "secrets.enc").is_file():
                 raise DeliveryError(f"Missing encrypted credentials for {org}")
         print(
@@ -174,7 +177,7 @@ async def main() -> None:
         raise DeliveryError("Send requires the recipient reviewed in inspect mode")
     credentials = []
     # Validate both first; never deliver a stale initial password or reset an account.
-    for org in ORGS:
+    for org in orgs:
         creds = await read_admin_creds(root, org, cfg.age_key)
         if not creds or creds[0] != EMAIL:
             raise DeliveryError(f"Unexpected administrator identity for {org}")
@@ -192,9 +195,9 @@ async def main() -> None:
         credentials.append((org, email, password))
         print(f"{org}: existing administrator credentials verified", flush=True)
     for org, email, password in credentials:
-        label = "Larry-1.3-Mem0" if org == ORGS[0] else "Larry-1.4-Mem0"
+        label = LABELS[org]
         text = (
-            f"{label} 首次登录凭据（补发）\n"
+            f"{label} 首次登录凭据{'（补发）' if org in ORGS else ''}\n"
             f"网址：https://{org}.hl.olatech.ai\n"
             f"邮箱：{email}\n密码：{password}\n\n"
             "登录后请在 Account 页面修改密码。浏览器 Live 已部署；"

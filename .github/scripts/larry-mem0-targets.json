@@ -31,6 +31,18 @@
       "durable_extraction": "true",
       "commander_reply_writes": "false",
       "reconcile_mode": "shadow"
+    },
+    {
+      "org": "larry2",
+      "label": "Larry-2",
+      "build_sha": "1a81731eb2ac0a908006867d75e354e5db02ebca",
+      "mem0ai": "2.0.11",
+      "code_ref": "org/larry2",
+      "expected_image_tag": "ghcr.io/seekmi-technologies/hidden-layer:larry2-1a81731",
+      "database": "hl_larry2",
+      "database_role": "larry2",
+      "console": "https://larry2.hl.olatech.ai",
+      "tracing_environment": "larry2"
     }
   ],
   "admin_email": "ziyue.yin908@gmail.com",
