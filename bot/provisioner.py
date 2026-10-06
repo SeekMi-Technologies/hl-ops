@@ -112,6 +112,8 @@ async def _run_script(
         "PG_HOST": cfg.pg_host,
         "PG_PORT": cfg.pg_port,
         "BACKUP_DIR": BACKUP_DIR,
+        # bin/blobstore.py's credentials (provision/deprovision); empty ⇒ skipped there.
+        **cfg.contabo_env,
     }
     if cfg.dry_run:
         log.info("DRY RUN — would exec: %s", " ".join(argv))

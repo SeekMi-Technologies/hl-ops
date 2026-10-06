@@ -34,6 +34,9 @@ services:
       - fleetbot_age_key
       - fleetbot_pg_admin_url
       - fleetbot_ghcr_token
+      # Contabo management API (CONTABO_* dotenv) — per-org artifact bucket + user in
+      # provision/deprovision (bin/blobstore.py). Controls the whole Contabo account.
+      - fleetbot_contabo_env
       # live per-worker cpu/mem in `stats`. A DEDICATED key that can reach each worker's
       # docker — NOT the git deploy key. See README §G "per-worker stats". Requires the
       # `fleetbot_node_ssh_key` external secret (create it from the key on the manager).
@@ -66,4 +69,5 @@ secrets:
   fleetbot_age_key: { external: true }
   fleetbot_pg_admin_url: { external: true }
   fleetbot_ghcr_token: { external: true }
+  fleetbot_contabo_env: { external: true }
   fleetbot_node_ssh_key: { external: true }   # per-worker stats — README §G (create on manager)

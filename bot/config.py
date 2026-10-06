@@ -24,6 +24,19 @@ def _secret(name: str, *, required: bool = True) -> str:
     return value
 
 
+def _dotenv(text: str) -> dict[str, str]:
+    """KEY=value lines → dict; only CONTABO_* keys pass, so the secret can never smuggle
+    PATH or another variable into the provisioning subprocesses."""
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            if key.strip().startswith("CONTABO_"):
+                out[key.strip()] = value.strip().strip("\"'")
+    return out
+
+
 @dataclass(frozen=True)
 class Config:
     # --- Feishu identity (the bot's OWN internal app, pre-created in the SeekMi tenant) ---
@@ -43,6 +56,9 @@ class Config:
     ghcr_token: str     # read:packages — image tag resolution + docker login
     ghcr_user: str
     git_ssh_key_path: Path  # hl-ops write deploy key (mounted secret file, used via GIT_SSH_COMMAND)
+    # Contabo management API credentials (CONTABO_* dotenv) for bin/blobstore.py — the
+    # per-org artifact bucket + user. Empty ⇒ orgs provision without a blob store.
+    contabo_env: dict[str, str]
 
     # --- repo/fleet wiring ---
     repo_dir: Path      # working clone of hl-ops (volume)
@@ -110,6 +126,7 @@ def load() -> Config:
         ghcr_token=_secret("fleetbot_ghcr_token"),
         ghcr_user=os.environ.get("FLEETBOT_GHCR_USER", "seekmi-fleet-bot"),
         git_ssh_key_path=SECRETS_DIR / "fleetbot_git_ssh_key",
+        contabo_env=_dotenv(_secret("fleetbot_contabo_env", required=False)),
         repo_dir=repo_dir,
         remote_url=os.environ.get(
             "FLEETBOT_REMOTE_URL", "git@github.com:SeekMi-Technologies/hl-ops.git"

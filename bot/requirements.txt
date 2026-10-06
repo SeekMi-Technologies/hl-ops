@@ -1,3 +1,6 @@
 # Pinned to the same versions the app repo's constraints.txt locks, so the bot's card/
 # event behavior matches the channel code it mirrors.
 lark-channel-sdk==1.1.0
+# bin/blobstore.py (run by provision/deprovision inside this image): S3 calls against
+# Contabo Object Storage for the per-org artifact bucket.
+boto3==1.43.108

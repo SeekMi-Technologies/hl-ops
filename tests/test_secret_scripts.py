@@ -76,6 +76,8 @@ esac
 @pytest.mark.parametrize('name,variable', [
     ('realtime_api_key', 'HL_REALTIME_API_KEY'),
     ('participation_api_key', 'HL_PARTICIPATION_API_KEY'),
+    ('blob_access_key', 'HL_BLOB_ACCESS_KEY'),
+    ('blob_secret_key', 'HL_BLOB_SECRET_KEY'),
 ])
 def test_entrypoint_exports_optional_key_without_printing_it(tmp_path, name, variable):
     secret_dir = tmp_path / "secrets"

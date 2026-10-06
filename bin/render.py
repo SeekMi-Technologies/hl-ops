@@ -66,6 +66,12 @@ ORG_SECRETS = {
     # Per-core bearer shared with HIDE-whatsapp. Each org must use a unique token so the
     # bridge can authenticate outbound calls and cores reject cross-tenant webhooks.
     "wa_bridge_token": "wa_bridge_token",
+    # Artifact blob store credentials — PER ORG, not shared: the org's own Contabo user,
+    # which its bucket's policy is the only non-admin principal allowed into, so one core's
+    # keys cannot read another org's files. Created by bin/blobstore.py straight from the
+    # Contabo API (never in secrets.enc); absent → no blob store, no HL_BLOB_BUCKET.
+    "blob_access_key": "blob_access_key",
+    "blob_secret_key": "blob_secret_key",
 }
 # SHARED secrets (one value fleet-wide) — same target name, source is the shared secret.
 SHARED_SECRETS = {
@@ -107,6 +113,11 @@ def _merge_env(org: str, domain: str) -> dict[str, str]:
     env["HL_PG_HOST"] = env.get("HL_PG_HOST", "shared-postgres-pgvector")
     env["HL_PG_PORT"] = env.get("HL_PG_PORT", "5432")
     env["HL_AUTH_ENABLED"] = "true"
+    # Artifact blobs: the org's own bucket, named by bin/blobstore.py — set ONLY when the
+    # org's keys exist (blobstore.py ensure ran), so an org without a blob store gets no
+    # bucket and the app mounts no save_artifact rather than one that fails every call.
+    if _has(f"{org}_blob_access_key"):
+        env["HL_BLOB_BUCKET"] = f"hl-{org}"
     return {k: str(v) for k, v in env.items()}
 
 

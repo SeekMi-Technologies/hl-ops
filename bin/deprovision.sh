@@ -6,7 +6,8 @@
 #
 # Removes: the org's swarm stack (core service + backend overlay + stack-owned entry
 # configs), all <org>_* docker secrets, orphaned <org>_hl_entry_* configs, and the
-# hl_<org> database + <org> role on the shared PG.
+# hl_<org> database + <org> role on the shared PG, and the org's artifact blob store
+# (Contabo user hl-<org> + bucket hl-<org>; needs CONTABO_* — see bin/blobstore.py).
 # Does NOT touch: git (the bot commits the orgs/<org> removal), wildcard DNS/cert,
 # traefik, embedder, shared secrets, hl-data/traefik-public networks.
 #
@@ -16,6 +17,7 @@
 #   deprovision.sh <org>
 set -euo pipefail
 ORG="${1:?usage: deprovision.sh <org>}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 : "${PG_ADMIN_URL:?set PG_ADMIN_URL to the shared-PG superuser URL}"
 DB="hl_${ORG}"
 
@@ -37,6 +39,19 @@ for i in $(seq 1 60); do
 done
 # Usually removed with the stack; tolerate the slow-network-reaper race.
 docker network rm "${ORG}_backend" >/dev/null 2>&1 || true
+
+# 1b. The org's artifact blob store, IMMEDIATELY (no grace period — same as the DB below):
+#     its Contabo user first (S3 keys revoked within ~10 s), then the bucket, emptied and
+#     deleted. Without the operator's CONTABO_* credentials this refuses when the org has
+#     blob keys — dropping the org while its files stay behind is the one outcome to avoid.
+if python3 "$HERE/bin/blobstore.py" configured; then
+  python3 "$HERE/bin/blobstore.py" teardown "$ORG"
+elif docker secret inspect "${ORG}_blob_access_key" >/dev/null 2>&1; then
+  echo "$ORG has a blob store but CONTABO_* is not set — refusing to orphan its bucket" >&2
+  exit 1
+else
+  echo "no blob store for $ORG"
+fi
 
 # 2. Per-org docker secrets (external — stack rm never touches them) plus any orphaned
 #    entry configs from pre-stack-rm deploys. Slugs contain no '_', so ^${ORG}_ can
