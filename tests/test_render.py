@@ -501,7 +501,6 @@ def test_legacy_org_does_not_acquire_ola_runtime_storage():
     assert stack["services"]["core"]["deploy"]["update_config"]["order"] == "start-first"
 
 
-
 def test_blob_keys_are_per_org_and_the_bucket_follows_them(monkeypatch):
     """The org's own key pair (its bucket policy admits only that user), and a bucket only
     when the keys exist — never a save tool that fails every call."""
@@ -512,3 +511,76 @@ def test_blob_keys_are_per_org_and_the_bucket_follows_them(monkeypatch):
     assert render._secret_defs("other") == ({}, [])
     assert render._merge_env("acme", "olatech.ai")["HL_BLOB_BUCKET"] == "hl-acme"
     assert "HL_BLOB_BUCKET" not in render._merge_env("other", "olatech.ai")
+
+
+# --- shared Postgres connection budget (#81) ---------------------------------------------
+
+
+def _budget_rig(tmp_path, n_orgs, *, fleet="pg_max_connections = 300\npg_reserved_connections = 30\n",
+                env='HL_PG_POOL_MAX = "4"\nHL_MEM0_PG_MAX = "3"\n'):
+    (tmp_path / "base.toml").write_text(f"[fleet]\n{fleet}\n[env]\n{env}", encoding="utf-8")
+    for i in range(n_orgs):
+        d = tmp_path / "orgs" / f"org{i}"
+        d.mkdir(parents=True)
+        (d / "config.toml").write_text("[env]\n", encoding="utf-8")
+    return tmp_path
+
+
+def test_the_fleet_as_committed_fits_the_shared_postgres():
+    """The CI half of the guard: a config edit that raises a pool, or a hand-added org,
+    fails here before it can take the shared server past max_connections again."""
+    assert render.pg_budget(ROOT) is None
+
+
+def test_the_budget_is_each_core_s_worst_case_summed_plus_the_reserve(tmp_path):
+    # 4 app + 3 mem0 + 1 session = 8 per core; 33 x 8 + 30 = 294 fits, 34 x 8 + 30 = 302 does not.
+    assert render.pg_budget(_budget_rig(tmp_path, 33)) is None
+    assert render.pg_budget(tmp_path, new_orgs=("onemore",)) is not None
+    assert "302 > max_connections 300" in render.pg_budget(tmp_path, new_orgs=("onemore",))
+
+
+def test_an_org_that_raises_its_own_pool_is_counted_at_its_own_size(tmp_path):
+    _budget_rig(tmp_path, 33)
+    (tmp_path / "orgs" / "org0" / "config.toml").write_text(
+        '[env]\nHL_PG_POOL_MAX = "12"\n', encoding="utf-8")
+    assert "302 > max_connections 300" in render.pg_budget(tmp_path)
+
+
+def test_an_unpinned_pool_reads_as_the_expensive_pre_81_default(tmp_path):
+    # Deleting the pins must not make the fleet look cheaper: 8 + 5 + 1 = 14 per core.
+    _budget_rig(tmp_path, 19, env="")
+    assert render.pg_budget(tmp_path) is None          # 19 x 14 + 30 = 296
+    assert render.pg_budget(tmp_path, new_orgs=("x",)) is not None
+
+
+def test_an_over_budget_render_warns_but_still_renders(tmp_path):
+    """render.py is also how db-backup / db-survey learn an org's PG wiring; a full budget
+    must never stop a backup, so render only warns."""
+    out = subprocess.run(
+        [sys.executable, "bin/render.py", "acme", "test:tag"], cwd=ROOT,
+        capture_output=True, check=True,
+    )
+    assert json.loads(out.stdout)["services"]["core"]
+    assert b"budget exceeded" not in out.stderr
+
+
+def test_the_pg_compose_and_base_toml_agree_on_max_connections():
+    """The compose is what the server actually runs; base.toml is what the guard believes."""
+    import re
+    import tomllib
+
+    compose = (ROOT / "shared-postgres" / "docker-compose.yml").read_text(encoding="utf-8")
+    running = int(re.search(r"\"max_connections=(\d+)\"", compose).group(1))
+    fleet = tomllib.loads((ROOT / "base.toml").read_text(encoding="utf-8"))["fleet"]
+    assert running == fleet["pg_max_connections"]
+
+
+def test_every_core_runs_with_mem0_telemetry_off():
+    """On, mem0 builds a second pgvector pool per client that never runs a query."""
+    out = subprocess.run(
+        [sys.executable, "bin/render.py", "acme", "test:tag"], cwd=ROOT,
+        capture_output=True, check=True,
+    ).stdout
+    env = json.loads(out)["services"]["core"]["environment"]
+    assert env["MEM0_TELEMETRY"] == "false"
+    assert render._pg_core_ceiling(env) == 8

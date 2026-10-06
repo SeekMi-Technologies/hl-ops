@@ -200,6 +200,61 @@ def _envelope(fleet: dict, org_deploy: dict, org: str = "<org>") -> tuple[int, i
     return limit, reserve
 
 
+# The shared Postgres connection budget (hl-ops #81). Every org core holds connections to ONE
+# server, so the fleet's worst case is a sum, and it outgrew max_connections=100 between two
+# fleet-bot onboards nobody connected to the database's limit. Fallbacks mirror base.toml
+# [fleet]; the per-core numbers come from each org's merged [env], i.e. what its core runs.
+FLEET_PG_MAX_CONNECTIONS = 300   # base.toml [fleet].pg_max_connections
+FLEET_PG_RESERVED = 30           # base.toml [fleet].pg_reserved_connections
+# An env that does not pin the pools gets the app's pre-#81 defaults (pool 8, mem0 5), so a
+# deleted pin reads as the expensive case rather than a free one.
+_PG_POOL_MAX_UNSET = 8
+_MEM0_PG_MAX_UNSET = 5
+
+
+def _pg_core_ceiling(env: dict) -> int:
+    """Most connections one core can hold at once: the app pool, mem0's pgvector pool, and
+    one for the NullPool session engine's in-flight operation."""
+    return (int(env.get("HL_PG_POOL_MAX", _PG_POOL_MAX_UNSET))
+            + int(env.get("HL_MEM0_PG_MAX", _MEM0_PG_MAX_UNSET)) + 1)
+
+
+def pg_budget(root: Path, new_orgs: tuple[str, ...] = ()) -> str | None:
+    """None if every org's worst case fits the shared server, else an operator message.
+
+    Counts orgs/*/config.toml, which matches the live *_core services 1:1 (checked against
+    the manager 2026-10-04), plus `new_orgs` for an onboard that has not written its files
+    yet — a new org gets base.toml's [env] alone.
+
+    NOT a failure inside main(): render.py is also how db-backup, db-survey and db-inspect
+    learn an org's PG wiring, and a full budget must never stop a backup. The two things that
+    can move the sum are gated where they happen instead: an onboard (bot/orggen.py refuses)
+    and a config edit (tests/test_render.py fails CI). Here it is a warning on every render.
+    """
+    base = _load_toml(root / "base.toml")
+    fleet, base_env = base.get("fleet", {}), base.get("env", {})
+    limit = int(fleet.get("pg_max_connections", FLEET_PG_MAX_CONNECTIONS))
+    reserved = int(fleet.get("pg_reserved_connections", FLEET_PG_RESERVED))
+    per_org = {
+        cfg.parent.name: _pg_core_ceiling({**base_env, **_load_toml(cfg).get("env", {})})
+        for cfg in sorted((root / "orgs").glob("*/config.toml"))
+    }
+    for org in new_orgs:
+        per_org.setdefault(org, _pg_core_ceiling(base_env))
+    need = sum(per_org.values()) + reserved
+    if need <= limit:
+        return None
+    return (
+        f"shared Postgres budget exceeded: {len(per_org)} org cores can hold up to "
+        f"{need - reserved} connections, plus {reserved} reserved for superuser/fleetbot/"
+        f"devboards/one-shots, is {need} > max_connections {limit}. Past this, whichever "
+        f"core loses the race gets 'remaining connection slots are reserved' and drops the "
+        f"turn (#81). Raise base.toml [fleet].pg_max_connections together with "
+        f"shared-postgres/docker-compose.yml (and apply it on the manager), lower "
+        f"HL_PG_POOL_MAX / HL_MEM0_PG_MAX, or put PgBouncer in front."
+    )
+
+
 PLACEMENT_HOSTNAME = None  # set in main() from orgs/<org>/config.toml [deploy].node_hostname
 PLACEMENT_LABELS = ()      # set in main() from base.toml [fleet].core_node_labels + the org's
 CORE_NODE_ROLE = "worker"  # set in main() from base.toml [fleet].core_node_role (org may override)
@@ -378,6 +433,9 @@ def main() -> None:
     domain = fleet.get("domain", "<DOMAIN>")
 
     env = _merge_env(ORG, domain)
+    budget = pg_budget(ROOT)
+    if budget:
+        print(f"WARNING: {budget}", file=sys.stderr)
     ola_runtime = org_deploy.get("ola_runtime", False)
     if not isinstance(ola_runtime, bool):
         sys.exit(f"{ORG}: [deploy].ola_runtime must be boolean")
