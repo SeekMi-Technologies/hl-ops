@@ -86,6 +86,7 @@ case "$1 ${2:-}" in
       if [[ "$*" == *Replicas* ]]; then echo "${FAKE_REPLICAS:-1}"
       else echo "ghcr.io/x/hidden-layer:probe-old"; fi ;;
   "service scale") ;;
+  "service create") exit "${FAKE_PREWARM_RC:-0}" ;;
   "stack deploy") cat > /dev/null; exit "${FAKE_STACK_RC:-0}" ;;
   "run --rm")
       if [[ "$*" == *"bin/render.py"* ]]; then
@@ -351,3 +352,30 @@ def test_no_bucket_stops_the_deploy_before_anything_moves(rig, env):
     assert "blob store for probe" in done.stderr
     for untouched in ("db-plan", "db-upgrade", "service scale", "stack deploy", "backup "):
         assert untouched not in log, untouched
+
+
+def test_a_healthy_roll_prewarms_the_image_where_the_core_may_fail_over(rig):
+    """A node that misses swarm heartbeats gets its core rescheduled, and a cold node pulls
+    1.3GB first — 3.5 of the 4 minutes philia was down on 2026-10-06 (#813). After a healthy
+    roll the image is pulled on every node the core's own constraints allow."""
+    done, log = rig(FAKE_PENDING=0)
+    assert done.returncode == 0, done.stderr
+    roll, create = _order(log, "docker stack deploy", "docker service create")
+    assert -1 < roll < create, log
+    line = next(ln for ln in log.splitlines() if ln.startswith("docker service create"))
+    assert "--mode global-job" in line and "--entrypoint true" in line
+    assert line.endswith("ghcr.io/x/hidden-layer:probe-new")
+    # It goes away again: a finished global-job left behind is clutter in `service ls`.
+    assert log.rstrip().splitlines()[-1] == "docker service rm hl-prewarm-probe"
+
+
+def test_a_failed_prewarm_does_not_fail_a_deploy_that_already_rolled(rig):
+    done, log = rig(FAKE_PENDING=0, FAKE_PREWARM_RC=1)
+    assert done.returncode == 0, done.stderr
+    assert "prewarm: incomplete" in done.stderr
+
+
+def test_a_failed_smoke_does_not_prewarm(rig):
+    done, log = rig(FAKE_PENDING=0, FAKE_SMOKE_RC=1)
+    assert done.returncode != 0
+    assert "service create" not in log

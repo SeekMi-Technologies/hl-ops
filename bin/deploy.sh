@@ -221,12 +221,34 @@ printf '%s' "$SPEC" \
   | docker stack deploy --with-registry-auth --detach=false --prune -c - "$ORG"
 rolled=1
 
+# Warm the image on every node this org's core may land on. Swarm reschedules a task the
+# moment its node misses manager heartbeats, and the replacement node pulls the image cold:
+# on 2026-10-06 philia's box (vmi3531928) dropped off for ~10s and the org was down 4m15s,
+# 3.5 minutes of it pulling 1.3GB on vmi3573749 (Hidden_Layer_Internal#813). A global-job
+# with the core's own placement constraints pulls it everywhere it could go and exits.
+# Best-effort and bounded: the roll already succeeded, so nothing here may fail the deploy.
+prewarm() {
+  local job="hl-prewarm-${ORG}" args=() c
+  while IFS= read -r c; do
+    [[ -n "$c" ]] && args+=(--constraint "$c")
+  done < <(docker service inspect "${ORG}_core" \
+             --format '{{range .Spec.TaskTemplate.Placement.Constraints}}{{println .}}{{end}}' \
+             2>/dev/null || true)
+  docker service rm "$job" >/dev/null 2>&1 || true
+  echo "prewarm: pulling $IMAGE_TAG on every eligible node"
+  timeout 600 docker service create --name "$job" --mode global-job --with-registry-auth \
+      --detach=false --quiet --restart-condition none "${args[@]}" \
+      --entrypoint true "$IMAGE_TAG" >/dev/null 2>&1 \
+    || echo "prewarm: incomplete (non-fatal); a failover may pull cold" >&2
+  docker service rm "$job" >/dev/null 2>&1 || true
+}
+
 # Smoke: readiness must include the org's operational Postgres connection. /healthz is
 # dependency-free liveness and can stay green while every authenticated route is blocked.
 url="https://${ORG}.hl.${DOMAIN}/readyz"
 echo "smoke: $url"
 for i in $(seq 1 30); do
-  if curl -fsS --max-time 5 "$url" >/dev/null 2>&1; then echo "healthy"; exit 0; fi
+  if curl -fsS --max-time 5 "$url" >/dev/null 2>&1; then echo "healthy"; prewarm; exit 0; fi
   sleep 5
 done
 # The migration already succeeded if we got here, so a failure now is the new image, not
