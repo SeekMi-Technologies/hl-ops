@@ -188,3 +188,22 @@ def test_configured_needs_all_four_api_credentials():
                              "CONTABO_API_USER", "CONTABO_API_PASSWORD")}
     assert blobstore.configured(full)
     assert not blobstore.configured({**full, "CONTABO_API_PASSWORD": ""})
+
+
+def test_env_file_supplies_only_contabo_keys_and_never_overrides(tmp_path):
+    """bin/_blob.sh runs this inside the fleet bot for a CD deploy, pointing it at the bot's
+    fleetbot_contabo_env secret — which must not be able to smuggle PATH or anything else
+    in, nor beat what the environment already says."""
+    env_file = tmp_path / "contabo.env"
+    env_file.write_text("# creds\nCONTABO_CLIENT_ID='cid'\nCONTABO_API_USER=file@x.co\n"
+                        "PATH=/evil\n\nCONTABO_API_PASSWORD=\"pw\"\n")
+    env = blobstore.load_env({"CONTABO_ENV_FILE": str(env_file), "PATH": "/usr/bin",
+                              "CONTABO_API_USER": "env@x.co"})
+    assert env["CONTABO_CLIENT_ID"] == "cid"
+    assert env["CONTABO_API_PASSWORD"] == "pw"
+    assert env["CONTABO_API_USER"] == "env@x.co"
+    assert env["PATH"] == "/usr/bin"
+
+
+def test_no_env_file_means_the_environment_as_is():
+    assert blobstore.load_env({"A": "1"}) == {"A": "1"}

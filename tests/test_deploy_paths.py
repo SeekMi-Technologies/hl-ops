@@ -31,7 +31,7 @@ def rig(tmp_path):
     """A throwaway hl-ops root plus fakes for everything that leaves the process."""
     repo = tmp_path / "hl-ops"
     (repo / "bin").mkdir(parents=True)
-    for name in ("deploy.sh", "_pgenv.sh"):
+    for name in ("deploy.sh", "_pgenv.sh", "_blob.sh"):
         shutil.copy(ROOT / "bin" / name, repo / "bin" / name)
     (repo / "base.toml").write_text(
         '[fleet]\ndomain = "example.test"\nembedder_image = "ghcr.io/probe/hl:pinned"\n',
@@ -51,6 +51,12 @@ def rig(tmp_path):
     # this test is about deploy.sh's decisions, not about what its neighbours do.
     for name in ("embedder.sh", "secrets.sh"):
         _exe(repo / "bin" / name, '#!/usr/bin/env bash\necho "stub $0 $*" >> "$CALLS"\n')
+    # Run by `python3` on the fleet-bot path, so the stub is Python too.
+    _exe(repo / "bin" / "blobstore.py", '''import os, sys
+with open(os.environ["CALLS"], "a") as fh:
+    fh.write("blobstore " + " ".join(sys.argv[1:]) + "\\n")
+sys.exit(int(os.environ.get("FAKE_ENSURE_RC", "0")))
+''')
     _exe(repo / "bin" / "db-backup.sh", f'''#!/usr/bin/env bash
 echo "backup $*" >> "$CALLS"
 echo "backing up $1 -> {dump}"
@@ -68,6 +74,11 @@ set -u
 echo "docker $*" >> "$CALLS"
 case "$1 ${2:-}" in
   "secret ls") echo "probe_pg_password" ;;
+  # The org's blob keys: present unless a test says this org has no bucket yet.
+  "secret inspect") [[ "${FAKE_BLOB_SECRET:-1}" == "1" ]] || exit 1 ;;
+  "ps -q") echo "${FAKE_FLEETBOT:-}" ;;
+  "cp "*) exit "${FAKE_CP_RC:-0}" ;;
+  "exec -e") exit "${FAKE_ENSURE_RC:-0}" ;;
   "service inspect")
       [[ "${FAKE_SERVICE_EXISTS:-1}" == "1" ]] || exit 1
       # deploy.sh asks this twice with different formats: once for the image, once for
@@ -103,7 +114,9 @@ exit 0
         done = subprocess.run(
             ["bash", str(repo / "bin" / "deploy.sh"), "probe", "ghcr.io/x/hidden-layer:probe-new"],
             cwd=repo, capture_output=True, text=True,
-            env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}",
+            # No operator's CONTABO_* may leak in from the shell running the tests.
+            env={**{k: v for k, v in os.environ.items() if not k.startswith("CONTABO_")},
+                 "PATH": f"{bindir}:{os.environ['PATH']}",
                  "CALLS": str(calls), **{k: str(v) for k, v in env.items()}},
         )
         return done, calls.read_text(encoding="utf-8")
@@ -290,3 +303,51 @@ def test_a_missing_embedder_pin_stops_the_deploy_rather_than_guessing(rig, tmp_p
     assert done.returncode != 0
     assert "embedder_image" in done.stderr
     assert "stack deploy" not in log
+
+
+# --- The artifact blob store. An org provisioned before it existed only ever comes back
+# through deploy.sh, so this is where it gets its bucket — on BOTH deploy paths (fleet bot
+# with CONTABO_* in env; CD over SSH on the host, which has neither creds nor boto3), and
+# fail-closed: an org that cannot get its bucket stops before anything moves.
+
+def test_an_org_with_blob_keys_never_calls_contabo(rig):
+    done, log = rig(CONTABO_CLIENT_ID="cid")
+    assert done.returncode == 0, done.stderr
+    assert "blobstore ensure" not in log
+    assert "docker exec" not in log
+
+
+def test_the_fleet_bot_path_ensures_the_bucket_before_render_and_roll(rig):
+    done, log = rig(FAKE_BLOB_SECRET=0, CONTABO_CLIENT_ID="cid")
+    assert done.returncode == 0, done.stderr
+    ensure, listed, render, roll = _order(log, "blobstore ensure probe", "docker secret ls",
+                                          "bin/render.py", "docker stack deploy")
+    assert -1 < ensure < listed < render < roll, "render must see the keys just created"
+    assert "docker exec" not in log
+
+
+def test_the_cd_path_runs_the_ensure_inside_the_fleet_bot(rig):
+    done, log = rig(FAKE_BLOB_SECRET=0, FAKE_FLEETBOT="bot123")
+    assert done.returncode == 0, done.stderr
+    assert "blobstore ensure" not in log, "the host's python must never run blobstore.py"
+    exec_line = next(ln for ln in log.splitlines() if ln.startswith("docker exec"))
+    assert "CONTABO_ENV_FILE=/run/secrets/fleetbot_contabo_env" in exec_line
+    assert exec_line.endswith("bot123 python3 /tmp/hl-blobstore.py ensure probe")
+    # The deploy's own copy of the script, not whatever the bot's checkout holds.
+    cp_at, exec_at, roll = _order(log, "/bin/blobstore.py bot123:/tmp/hl-blobstore.py",
+                                  "docker exec", "docker stack deploy")
+    assert -1 < cp_at < exec_at < roll
+
+
+@pytest.mark.parametrize("env", [
+    {"CONTABO_CLIENT_ID": "cid", "FAKE_ENSURE_RC": 1},
+    {"FAKE_FLEETBOT": "bot123", "FAKE_ENSURE_RC": 1},
+    {"FAKE_FLEETBOT": "bot123", "FAKE_CP_RC": 1},
+    {},
+], ids=["contabo-fails", "ensure-via-bot-fails", "copy-into-bot-fails", "nowhere-to-run-it"])
+def test_no_bucket_stops_the_deploy_before_anything_moves(rig, env):
+    done, log = rig(FAKE_BLOB_SECRET=0, FAKE_PENDING=1, **env)
+    assert done.returncode != 0
+    assert "blob store for probe" in done.stderr
+    for untouched in ("db-plan", "db-upgrade", "service scale", "stack deploy", "backup "):
+        assert untouched not in log, untouched

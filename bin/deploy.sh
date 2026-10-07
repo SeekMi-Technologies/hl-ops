@@ -44,6 +44,8 @@ SOPS_DEC="sops --decrypt --input-type dotenv --output-type dotenv"
 # HL_PG_* derivation + the pg client image, shared with db-backup/restore/rehearse/survey.
 # shellcheck source=bin/_pgenv.sh
 source "$HERE/bin/_pgenv.sh"
+# shellcheck source=bin/_blob.sh
+source "$HERE/bin/_blob.sh"
 # The box's system python is too old for tomllib (3.11+); read the one scalar we need with sed
 # instead. render.py itself runs under the app image's Python 3.12 (below).
 DOMAIN="$(sed -n 's/^[[:space:]]*domain[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$HERE/base.toml" | head -1)"
@@ -68,6 +70,12 @@ fi
 
 # Refresh secrets (a config/secret edit may have changed them; no-op if unchanged in effect).
 "$HERE/bin/secrets.sh" org "$ORG"
+
+# The org's artifact blob store, BEFORE render: render.py sets HL_BLOB_BUCKET only for an
+# org whose keys exist, so the keys have to be there when PRESENT_SECRETS is read. A no-op
+# once they are; for an org provisioned before the blob store existed, this is where it
+# gets one. Fail-closed, and nothing has been migrated or rolled yet (see bin/_blob.sh).
+hl_blob_ensure "$ORG" || exit 1
 
 echo "deploying $ORG @ $IMAGE_TAG"
 # Tell render.py which secrets actually exist so it never references a skipped (blank/optional)
