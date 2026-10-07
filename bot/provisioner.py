@@ -6,6 +6,7 @@ markers are parsed from the scripts' existing stdout lines (no script changes ne
 
     "ensuring role + database"  → db
     "  secret " / "rotated"     → secrets      (secrets.sh output)
+    "blob store for "           → blob         (bin/blobstore.py ensure, via bin/_blob.sh)
     "init schema in"            → schema
     "planning "                 → plan         (deploy.sh: what will this migration do?)
     "quiescing "                → quiesce      (deploy.sh: a downtime release)
@@ -41,6 +42,7 @@ BACKUP_DIR = os.environ.get("FLEETBOT_BACKUP_DIR", "/opt/hl-fleet/backups")
 _MARKERS: list[tuple[str, str]] = [
     ("ensuring role + database", "db"),
     ("ensuring pgvector extension", "db"),
+    ("blob store for ", "blob"),
     ("secret ", "secrets"),
     ("rotated ", "secrets"),
     ("kept ", "secrets"),

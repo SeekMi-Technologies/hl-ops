@@ -25,6 +25,10 @@ Operator-side ONLY. The env carries the Contabo management API credentials, whic
 the whole account (servers included) — never an app container:
     CONTABO_CLIENT_ID, CONTABO_CLIENT_SECRET, CONTABO_API_USER, CONTABO_API_PASSWORD
     CONTABO_OBJECT_STORAGE_ID   which object storage (default: the only one)
+    CONTABO_ENV_FILE            a dotenv to read the CONTABO_* above from (the fleet bot's
+                                /run/secrets/fleetbot_contabo_env, when bin/_blob.sh runs
+                                this in the bot's container for a CD deploy); the
+                                environment wins over the file
     BLOB_USER_EMAIL             per-org user email template, default
                                 <api-user-local>+hl-{org}@<api-user-domain>
 Runs in the fleet bot image (python 3.12 + boto3); the manager's own python is too old.
@@ -193,11 +197,13 @@ def _docker_secret(name: str, value: str) -> None:
     if exists:
         if subprocess.run(["docker", "secret", "rm", name],
                           capture_output=True).returncode != 0:
-            print(f"  kept {name} (in use — unchanged)")
+            # Not "kept"/"secret …": the bot's stage markers would read those as secrets.sh
+            # and move its card back a stage (bot/provisioner.py _MARKERS).
+            print(f"  blob key {name} in use — unchanged")
             return
     subprocess.run(["docker", "secret", "create", name, "-"], input=value.encode(),
                    capture_output=True, check=True)
-    print(f"  secret {name}")
+    print(f"  blob key {name} stored")
 
 
 def _docker_secret_exists(name: str) -> bool:
@@ -297,6 +303,24 @@ def _orgs() -> list[str]:
     return sorted(p.parent.name for p in (ROOT / "orgs").glob("*/config.toml"))
 
 
+def load_env(environ: dict[str, str]) -> dict[str, str]:
+    """The environment, under the CONTABO_* lines of $CONTABO_ENV_FILE if one is named.
+
+    Only CONTABO_ keys pass (bot/config.py's _dotenv filter), so the file can never smuggle
+    PATH or anything else in; a key already in the environment is never overridden."""
+    env = dict(environ)
+    path = env.get("CONTABO_ENV_FILE", "")
+    if not path:
+        return env
+    for line in Path(path).read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = (part.strip() for part in line.split("=", 1))
+            if key.startswith("CONTABO_") and not env.get(key):
+                env[key] = value.strip("\"'")
+    return env
+
+
 def configured(env: dict[str, str]) -> bool:
     return all(env.get(k) for k in ("CONTABO_CLIENT_ID", "CONTABO_CLIENT_SECRET",
                                     "CONTABO_API_USER", "CONTABO_API_PASSWORD"))
@@ -307,7 +331,7 @@ def main(argv: list[str]) -> int:
     if not argv:
         print(usage, file=sys.stderr)
         return 2
-    env = dict(os.environ)
+    env = load_env(dict(os.environ))
     if argv[0] == "configured":
         return 0 if configured(env) else 1
     if not configured(env):

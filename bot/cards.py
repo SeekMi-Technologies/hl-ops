@@ -31,6 +31,7 @@ STAGES: list[tuple[str, str]] = [
     ("queued", "queued"),
     ("db", "database + role"),
     ("secrets", "docker secrets"),
+    ("blob", "artifact bucket"),
     ("schema", "schema init"),
     ("deploy", "stack deploy"),
     ("smoke", "health smoke"),
