@@ -23,6 +23,8 @@ HL_PHONE_LIVE_ADMIT_SECONDS = "60"
 HL_PHONE_PUBLIC_ORIGIN = "https://larry2.hl.olatech.ai"
 
 HL_WEB_LIVE_ENABLED = "true"
+# Browser Live runs on gpt-live-1 (Live API over WebRTC); phone Live stays on gpt-realtime.
+HL_WEB_LIVE_PROTOCOL = "live"
 HL_REALTIME_TRACE_MODE = "redacted"
 HL_REALTIME_AUDIO_RECORDING_ENABLED = "true"
 HL_REALTIME_VOICE = "cedar"
