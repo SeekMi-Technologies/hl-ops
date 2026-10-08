@@ -217,9 +217,51 @@ if (( pending > 0 )); then
   migrated=1
 fi
 
-printf '%s' "$SPEC" \
-  | docker stack deploy --with-registry-auth --detach=false --prune -c - "$ORG"
-rolled=1
+# A roll can come back green without having rolled. Swarm pulls the image on the node the
+# task lands on; when that pull dies mid-layer (ghcr over IPv6: `failed to copy: read tcp`)
+# the new task is rejected, failure_action=rollback reverts the service, and
+# `stack deploy --detach=false` still exits 0 with the PREVIOUS task converged — which then
+# passes the smoke below. So ask swarm what it ended up running, and roll again when the
+# only thing that went wrong is that the image never reached the node.
+running_image() {
+  docker service inspect "${ORG}_core" \
+    --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}|{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}'
+}
+pull_failed() {
+  local image error
+  while IFS='|' read -r image error; do
+    [[ "$image" == "$IMAGE_TAG" || "$image" == "$IMAGE_TAG@"* ]] || continue
+    [[ "$error" =~ failed\ to\ copy|No\ such\ image|i/o\ timeout|connection\ reset|TLS\ handshake\ timeout|unexpected\ EOF ]] \
+      && return 0
+  done < <(docker service ps "${ORG}_core" --no-trunc --format '{{.Image}}|{{.Error}}' 2>/dev/null)
+  return 1
+}
+attempts="${HL_DEPLOY_ROLL_ATTEMPTS:-3}"
+for attempt in $(seq 1 "$attempts"); do
+  printf '%s' "$SPEC" \
+    | docker stack deploy --with-registry-auth --detach=false --prune -c - "$ORG"
+  rolled=1
+  IFS='|' read -r image state < <(running_image) || true
+  if [[ "$image" == "$IMAGE_TAG" || "$image" == "$IMAGE_TAG@"* ]] \
+      && [[ "$state" != rollback_* && "$state" != paused ]]; then
+    break
+  fi
+  # Only a reverted roll is retried. A paused one (the downtime path renders with rollback
+  # off) still has the new spec and needs a human, and re-applying it would not resume it.
+  if (( attempt < attempts )) && [[ "$state" == rollback_* ]] && pull_failed; then
+    echo "roll $attempt/$attempts: $IMAGE_TAG never reached the node, swarm reverted; rolling again" >&2
+    sleep 20
+    continue
+  fi
+  echo "FAILED: ${ORG}_core is on ${image:-<none>} (update ${state:-unknown}), not $IMAGE_TAG" >&2
+  docker service ps "${ORG}_core" --no-trunc --format '  {{.Image}} {{.CurrentState}} {{.Error}}' \
+    2>/dev/null | head -5 >&2 || true
+  if (( downtime == 1 )); then
+    echo "Auto-rollback is off for this release and the schema has moved: roll FORWARD." >&2
+    [[ -n "$dump" ]] && echo "pre-migration dump: bin/db-restore.sh $ORG $dump" >&2
+  fi
+  exit 1
+done
 
 # Smoke: readiness must include the org's operational Postgres connection. /healthz is
 # dependency-free liveness and can stay green while every authenticated route is blocked.

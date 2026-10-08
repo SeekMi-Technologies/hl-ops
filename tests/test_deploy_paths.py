@@ -68,7 +68,7 @@ echo "backed up $1: {dump} (1MiB, head abc123)"
     _exe(bindir / "sops", '#!/usr/bin/env bash\nprintf "pg_password=hunter2\\n"\n')
     # The smoke loop is 30 tries five seconds apart. Real time is not what is under test.
     _exe(bindir / "sleep", "#!/usr/bin/env bash\nexit 0\n")
-    _exe(bindir / "curl", '#!/usr/bin/env bash\nexit "${FAKE_SMOKE_RC:-0}"\n')
+    _exe(bindir / "curl", '#!/usr/bin/env bash\necho "curl $*" >> "$CALLS"\nexit "${FAKE_SMOKE_RC:-0}"\n')
     _exe(bindir / "docker", '''#!/usr/bin/env bash
 set -u
 echo "docker $*" >> "$CALLS"
@@ -84,9 +84,24 @@ case "$1 ${2:-}" in
       # deploy.sh asks this twice with different formats: once for the image, once for
       # the replica count it has to put back.
       if [[ "$*" == *Replicas* ]]; then echo "${FAKE_REPLICAS:-1}"
+      elif [[ "$*" == *ContainerSpec.Image* ]]; then
+        cat "$ROLL_STATE" 2>/dev/null || echo "ghcr.io/x/hidden-layer:probe-old|"
       else echo "ghcr.io/x/hidden-layer:probe-old"; fi ;;
+  "service ps")
+      [[ -s "$ROLL_STATE" && "$(cat "$ROLL_STATE")" != *"|completed" ]] \
+        && echo "ghcr.io/x/hidden-layer:probe-new@sha256:abc|${FAKE_TASK_ERROR:-failed to copy: read tcp [::1]:1->[::2]:443: read: connection reset by peer}" ;;
   "service scale") ;;
-  "stack deploy") cat > /dev/null; exit "${FAKE_STACK_RC:-0}" ;;
+  "stack deploy")
+      cat > /dev/null
+      # FAKE_ROLLS: what swarm does with each successive roll — ok, rollback or paused.
+      n=$(( $(cat "$ROLL_COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$ROLL_COUNT"
+      IFS=, read -ra rolls <<< "${FAKE_ROLLS:-ok}"
+      case "${rolls[$(( n <= ${#rolls[@]} ? n - 1 : ${#rolls[@]} - 1 ))]}" in
+        ok) echo "ghcr.io/x/hidden-layer:probe-new@sha256:abc|completed" > "$ROLL_STATE" ;;
+        rollback) echo "ghcr.io/x/hidden-layer:probe-old@sha256:def|rollback_completed" > "$ROLL_STATE" ;;
+        paused) echo "ghcr.io/x/hidden-layer:probe-new@sha256:abc|paused" > "$ROLL_STATE" ;;
+      esac
+      exit "${FAKE_STACK_RC:-0}" ;;
   "run --rm")
       if [[ "$*" == *"bin/render.py"* ]]; then
         printf '%s' '{"services":{"core":{"environment":{"HL_PG_HOST":"pg","HL_PG_PORT":"5432","HL_PG_DBNAME":"hl_probe","HL_PG_USER":"probe"}}}}'
@@ -117,7 +132,9 @@ exit 0
             # No operator's CONTABO_* may leak in from the shell running the tests.
             env={**{k: v for k, v in os.environ.items() if not k.startswith("CONTABO_")},
                  "PATH": f"{bindir}:{os.environ['PATH']}",
-                 "CALLS": str(calls), **{k: str(v) for k, v in env.items()}},
+                 "CALLS": str(calls), "ROLL_STATE": str(tmp_path / "roll.state"),
+                 "ROLL_COUNT": str(tmp_path / "roll.count"),
+                 **{k: str(v) for k, v in env.items()}},
         )
         return done, calls.read_text(encoding="utf-8")
 
@@ -351,3 +368,40 @@ def test_no_bucket_stops_the_deploy_before_anything_moves(rig, env):
     assert "blob store for probe" in done.stderr
     for untouched in ("db-plan", "db-upgrade", "service scale", "stack deploy", "backup "):
         assert untouched not in log, untouched
+
+
+def test_a_roll_swarm_reverted_over_a_failed_pull_is_rolled_again(rig):
+    """2026-10-08: the node's ghcr pull dropped mid-layer, swarm rolled back to the previous
+    task, `stack deploy` exited 0 and the smoke passed against the OLD image. A pull that
+    never landed is not a verdict on the image, so the roll is retried."""
+    done, log = rig(FAKE_ROLLS="rollback,ok")
+    assert done.returncode == 0, done.stderr
+    assert log.count("stack deploy") == 2, log
+    assert "rolling again" in done.stderr
+    assert "curl " in log
+
+
+def test_a_roll_that_never_lands_fails_instead_of_smoking_the_old_image(rig):
+    done, log = rig(FAKE_ROLLS="rollback")
+    assert done.returncode != 0
+    assert log.count("stack deploy") == 3, log
+    assert "not ghcr.io/x/hidden-layer:probe-new" in done.stderr
+    assert "curl " not in log, "the smoke ran against the image swarm reverted to"
+
+
+def test_a_roll_reverted_by_the_image_itself_is_not_retried(rig):
+    """The new task started and failed its health check: rolling again would only repeat it."""
+    done, log = rig(FAKE_ROLLS="rollback", FAKE_TASK_ERROR="task: non-zero exit (1)")
+    assert done.returncode != 0
+    assert log.count("stack deploy") == 1, log
+    assert "curl " not in log
+
+
+def test_a_paused_downtime_roll_fails_with_the_roll_forward_hint(rig):
+    """Rollback is off on the downtime path, so a failed pull PAUSES the update with the new
+    spec still in place. That is a human's call, not a retry."""
+    done, log = rig(FAKE_PENDING=8, FAKE_DOWNTIME=1, FAKE_ROLLS="paused")
+    assert done.returncode != 0
+    assert log.count("stack deploy") == 1, log
+    assert "roll FORWARD" in done.stderr
+    assert "bin/db-restore.sh probe" in done.stderr
