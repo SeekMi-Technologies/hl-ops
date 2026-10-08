@@ -8,6 +8,7 @@
 
 # Shown by /version (`deployment`), the get_version tool and the console rail.
 HL_DEPLOYMENT_LABEL = "Larry-1.2"
+HL_ACTIVITY_TIMEZONE = "Asia/Shanghai"
 
 # Inbound phone identity verification. The app fails closed at boot when this is "true"
 # and any of the Twilio settings below or the twilio_auth_token secret is missing.
@@ -41,7 +42,7 @@ HL_PHONE_LIVE_ADMIT_SECONDS = "60"
 # to Langfuse as media. Fails closed at boot without Langfuse credentials.
 HL_REALTIME_TRACE_MODE = "redacted"
 HL_REALTIME_AUDIO_RECORDING_ENABLED = "true"
-# GPT Live model for the phone and browser Live bridge (code default is gpt-realtime).
+# Realtime model for phone and browser Live (A/B baseline against Larry-2's gpt-live-1 web Live).
 HL_REALTIME_MODEL = "gpt-realtime-2.1"
 # Male voice; the assistant introduces itself as Larry on calls.
 HL_REALTIME_VOICE = "cedar"
