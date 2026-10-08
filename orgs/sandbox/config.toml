@@ -18,8 +18,6 @@ HL_CORS_ORIGINS = "https://sandbox.hl.olatech.ai"
 # are fleet-wide in base.toml [env] since 2026-09-14 — this org no longer needs its own copy.
 # An org that must NOT have CodeAct overrides here, e.g. HL_CODE_EXEC_ENABLED = "false".
 
-HL_SKILLS_BRANCH = "feat/install-package-skills"
-
 [deploy]
 # image_channel: "main" (default — follows the shared fleet image via `upgrade all`)
 # or "org" (this org runs a custom org/<org> code branch; upgrades are manual).
