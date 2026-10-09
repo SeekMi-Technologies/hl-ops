@@ -4,9 +4,41 @@
 
 [env]
 
+# LARRY-BYYD — Yuandong's GPT-Live experiment org (staging for org/larrybyyd).
+# Mirrors orgs/larry2 [env] so the A/B against larry2 differs only in the org/larrybyyd code.
+HL_DEPLOYMENT_LABEL = "Larry-byyd"
+HL_FEISHU_APP_NAME = "Larry-byyd"
+HL_ACTIVITY_TIMEZONE = "Asia/Shanghai"
+
+# Browser Live admission shares the phone verification configuration; the Twilio number's
+# inbound Voice webhook stays on larry1 (not changed by this org).
+HL_PHONE_VERIFICATION_ENABLED = "true"
+HL_PHONE_NUMBER = "+18583844047"
+HL_TWILIO_ACCOUNT_SID = "AC538ef247b3cd370fe3bfeae7c50d6b45"
+HL_TWILIO_VERIFY_SERVICE_SID = "VA8710925955eef595bba85a8436770998"
+HL_PHONE_ALLOWED_PREFIXES = '["+1"]'
+HL_PHONE_SMS_DAILY_LIMIT = "200"
+HL_PHONE_TRUST_ATTESTED_CALLER_ID = "true"
+HL_PHONE_LIVE_ENABLED = "true"
+HL_PHONE_LIVE_MAX_SECONDS = "0"
+HL_PHONE_LIVE_ADMIT_SECONDS = "60"
+HL_PHONE_PUBLIC_ORIGIN = "https://larrybyyd.hl.olatech.ai"
+
+HL_WEB_LIVE_ENABLED = "true"
+# Browser Live runs on gpt-live-1 (Live API over WebRTC); phone Live uses HL_REALTIME_MODEL.
+HL_WEB_LIVE_PROTOCOL = "live"
+HL_REALTIME_MODEL = "gpt-realtime-2.1"
+HL_REALTIME_TRACE_MODE = "redacted"
+HL_REALTIME_AUDIO_RECORDING_ENABLED = "true"
+HL_REALTIME_VOICE = "cedar"
+HL_PHONE_ASSISTANT_NAME = "Larry"
+HL_REALTIME_NAME_PRONUNCIATIONS = '{"王梓珩": "Wáng Zǐhéng", "梓珩": "Zǐhéng"}'
+
+HL_GITHUB_AUTHORS = '{}'
+
 # Feishu is connected AFTER deploy from the web console ("Connect Feishu").
 # GitHub action target + ingest scope for this org.
-HL_GITHUB_TARGET_REPO = ""
+HL_GITHUB_TARGET_REPO = "https://github.com/SeekMi-Technologies/Hidden_Layer_Internal"
 HL_INGEST_REPO = ""            # blank → HL_GITHUB_TARGET_REPO
 HL_INGEST_ROOT = ""            # "" = whole repo; a subtree to scope
 HL_INGEST_BRANCH = "main"
@@ -17,7 +49,10 @@ HL_CORS_ORIGINS = "https://larrybyyd.hl.olatech.ai"
 [deploy]
 # image_channel: "main" (default — follows the shared fleet image via `upgrade all`)
 # or "org" (this org runs a custom org/<org> code branch; upgrades are manual).
-image_channel = "main"
+# Custom org/larrybyyd code branch; upgrades are manual.
+image_channel = "org"
+# The runtime lease requires the old task to stop before replacement starts.
+update_order = "stop-first"
 # No node pin: swarm places by memory reservation (render.py). Add node_hostname
 # here only if this org must live on a specific box, or node_labels to require a
 # node CAPABILITY instead (e.g. node_labels = ["landlock=true"]).
