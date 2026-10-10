@@ -1,10 +1,10 @@
-# LARRY-2 — isolated org for the Larry-2 browser Live (chat transcript + task islands).
+# LARRY-2.1 — browser Live with direct HL client delegation and private web results.
 # Built on the Larry-1.2 Live baseline; Larry-1.2/1.3/1.4 are untouched by this org.
 # Own database, database role, JWT and administrator; secrets only in secrets.enc beside this file.
 
 [env]
 
-HL_DEPLOYMENT_LABEL = "Larry-2"
+HL_DEPLOYMENT_LABEL = "Larry-2.1"
 HL_FEISHU_APP_NAME = "Larry-2"
 HL_ACTIVITY_TIMEZONE = "Asia/Shanghai"
 
@@ -25,6 +25,7 @@ HL_PHONE_PUBLIC_ORIGIN = "https://larry2.hl.olatech.ai"
 HL_WEB_LIVE_ENABLED = "true"
 # Browser Live runs on gpt-live-1 (Live API over WebRTC); phone Live uses HL_REALTIME_MODEL.
 HL_WEB_LIVE_PROTOCOL = "live"
+HL_WEB_LIVE_DELEGATION = "client"
 # Same Realtime model as Larry-1.2, so the A/B differs only in the web Live model.
 HL_REALTIME_MODEL = "gpt-realtime-2.1"
 HL_REALTIME_TRACE_MODE = "redacted"
