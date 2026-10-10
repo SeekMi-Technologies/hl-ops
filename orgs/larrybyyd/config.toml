@@ -27,6 +27,8 @@ HL_PHONE_PUBLIC_ORIGIN = "https://larrybyyd.hl.olatech.ai"
 HL_WEB_LIVE_ENABLED = "true"
 # Browser Live runs on gpt-live-1 (Live API over WebRTC); phone Live uses HL_REALTIME_MODEL.
 HL_WEB_LIVE_PROTOCOL = "live"
+# Client delegation: gpt-live-1 hands each task to the HL commander (org/larrybyyd #837).
+HL_WEB_LIVE_DELEGATION = "client"
 # Browser audio goes straight to OpenAI over WebRTC; the server keeps the sideband. "relay" rolls back.
 HL_WEB_LIVE_MEDIA = "direct"
 HL_REALTIME_MODEL = "gpt-realtime-2.1"
