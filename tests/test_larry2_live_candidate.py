@@ -18,7 +18,7 @@ def test_larry2_client_delegation_keeps_phone_and_org_isolation() -> None:
     )
     core = json.loads(rendered.stdout)["services"]["core"]
     env = core["environment"]
-    assert env["HL_DEPLOYMENT_LABEL"] == "Larry-2.1"
+    assert env["HL_DEPLOYMENT_LABEL"] == "Larry-2.2"
     assert env["HL_WEB_LIVE_PROTOCOL"] == "live"
     assert env["HL_WEB_LIVE_DELEGATION"] == "client"
     assert env["HL_REALTIME_MODEL"] == "gpt-realtime-2.1"

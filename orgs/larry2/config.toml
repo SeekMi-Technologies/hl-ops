@@ -4,7 +4,7 @@
 
 [env]
 
-HL_DEPLOYMENT_LABEL = "Larry-2.1"
+HL_DEPLOYMENT_LABEL = "Larry-2.2"
 HL_FEISHU_APP_NAME = "Larry-2"
 HL_ACTIVITY_TIMEZONE = "Asia/Shanghai"
 
