@@ -26,6 +26,7 @@ HL_WEB_LIVE_ENABLED = "true"
 # Browser Live runs on gpt-live-1 (Live API over WebRTC); phone Live uses HL_REALTIME_MODEL.
 HL_WEB_LIVE_PROTOCOL = "live"
 HL_WEB_LIVE_DELEGATION = "client"
+HL_WEB_LIVE_CONTROL_CAPTURE_ENABLED = "true"
 # Same Realtime model as Larry-1.2, so the A/B differs only in the web Live model.
 HL_REALTIME_MODEL = "gpt-realtime-2.1"
 HL_REALTIME_TRACE_MODE = "redacted"
