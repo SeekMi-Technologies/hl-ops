@@ -72,6 +72,12 @@ ORG_SECRETS = {
     # Contabo API (never in secrets.enc); absent → no blob store, no HL_BLOB_BUCKET.
     "blob_access_key": "blob_access_key",
     "blob_secret_key": "blob_secret_key",
+    # Slack workspace binding — PER ORG: the workspace an admin connected via the
+    # Ola Slack app install (team_id pins sign-in to it; bot_token/edge_key come
+    # from that install and gate Slack channel messaging with it).
+    "slack_team_id": "slack_team_id",
+    "slack_bot_token": "slack_bot_token",
+    "slack_edge_key": "slack_edge_key",
 }
 # SHARED secrets (one value fleet-wide) — same target name, source is the shared secret.
 SHARED_SECRETS = {
@@ -84,6 +90,20 @@ SHARED_SECRETS = {
     # Absent → the app simply never mounts the transcribe_audio tool (the key IS the
     # feature flag: Settings.transcription_configured is bool(elevenlabs_api_key)).
     "elevenlabs_api_key": "elevenlabs_api_key",
+    # One Google OAuth client for the whole fleet: the shared SSO broker on hl-edge
+    # is its only registered redirect URI, so a single client serves every org.
+    "google_client_id": "google_client_id",
+    "google_client_secret": "google_client_secret",
+    # Sign in with Slack — the shared Ola Slack app proves identity for any
+    # workspace (the per-org team_id decides which workspace this org accepts).
+    "slack_client_id": "slack_client_id",
+    "slack_client_secret": "slack_client_secret",
+    # Fleet SMTP (Zoho) for passwordless sign-in codes. HL_MAIL_BACKEND=smtp per org
+    # turns delivery on; absent secrets keep mail_backend=log with no mount to make.
+    "smtp_host": "smtp_host",
+    "smtp_port": "smtp_port",
+    "smtp_username": "smtp_username",
+    "smtp_password": "smtp_password",
 }
 
 
