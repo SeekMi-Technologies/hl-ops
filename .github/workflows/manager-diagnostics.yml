@@ -1,34 +1,65 @@
-name: manager diagnostics
+name: Larry2 read-only container image proof
 
 on:
   workflow_dispatch:
     inputs:
-      prune_unused_images:
-        description: "Remove Docker images not referenced by any container"
+      expected_image:
+        description: "Reviewed Larry2 tag@sha256 image"
         required: true
-        default: false
-        type: boolean
+        type: string
+      expected_config_digest:
+        description: "Build-produced linux-amd64 config/image ID"
+        required: true
+        type: string
 
 jobs:
   inspect:
     runs-on: ubuntu-latest
     environment: production
     steps:
-      - name: Inspect manager disk usage
+      - name: Verify Larry2 running task and actual container image ID
         env:
           SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          EXPECTED_IMAGE: ${{ inputs.expected_image }}
+          EXPECTED_CONFIG: ${{ inputs.expected_config_digest }}
         run: |
+          set -euo pipefail
+          [[ "$EXPECTED_IMAGE" =~ ^ghcr\.io/seekmi-technologies/hidden-layer:devin-[a-zA-Z0-9_.-]+@sha256:[a-f0-9]{64}$ ]]
+          [[ "$EXPECTED_CONFIG" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$SSH_USER" =~ ^[a-zA-Z0-9_.-]+$ ]]
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9.:-]+$ ]]
           install -m600 /dev/stdin key <<< "$SSH_KEY"
-          ssh -i key -o StrictHostKeyChecking=accept-new \
-            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
-            'df -h / "$HOME"; docker system df; docker service ls; docker node ls'
+          trap 'rm -f key' EXIT
+          snapshot=$(ssh -i key -o StrictHostKeyChecking=accept-new \
+            -o BatchMode=yes -o ConnectTimeout=20 "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          task=$(docker service ps --no-trunc --filter desired-state=running \
+            --format '{{.ID}}' larry2_core | sed -n '1p')
+          [[ "$task" =~ ^[a-z0-9]+$ ]]
+          fields=$(docker inspect --type task --format \
+            '{{.Spec.ContainerSpec.Image}}|{{.Status.State}}|{{.Status.ContainerStatus.ContainerID}}|{{.NodeID}}' "$task")
+          IFS='|' read -r image state container node <<< "$fields"
+          [[ "$state" == running ]]
+          [[ "$container" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$node" =~ ^[a-z0-9]+$ ]]
+          address=$(docker node inspect --format '{{.Status.Addr}}' "$node")
+          printf '%s|%s|%s|%s\n' "$image" "$state" "$container" "$address"
+          REMOTE
+          )
+          IFS='|' read -r task_image task_state container address <<< "$snapshot"
+          [[ "$task_image" == "$EXPECTED_IMAGE" && "$task_state" == running ]]
+          [[ "$container" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$address" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
 
-      - name: Prune unused images and verify free space
-        if: ${{ inputs.prune_unused_images }}
-        env:
-          SSH_KEY: ${{ secrets.SSH_KEY }}
-        run: |
-          install -m600 /dev/stdin key <<< "$SSH_KEY"
-          ssh -i key -o StrictHostKeyChecking=accept-new \
-            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
-            'docker image prune -a -f; df -h / "$HOME"; docker system df'
+          proxy="ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=20 -W %h:%p $SSH_USER@$SSH_HOST"
+          actual=$(ssh -i key -o StrictHostKeyChecking=accept-new \
+            -o BatchMode=yes -o ConnectTimeout=20 -o "ProxyCommand=$proxy" \
+            "$SSH_USER@$address" \
+            "docker inspect --format '{{.Image}}|{{.Config.Image}}|{{.State.Status}}' $container")
+          IFS='|' read -r actual_config actual_image actual_state <<< "$actual"
+          [[ "$actual_config" == "$EXPECTED_CONFIG" ]]
+          [[ "$actual_image" == "$EXPECTED_IMAGE" && "$actual_state" == running ]]
+          printf 'Larry2 task image: %s\nActual running container config ID: %s\nContainer state: %s\n' \
+            "$task_image" "$actual_config" "$actual_state"
