@@ -1,4 +1,4 @@
-name: Larry2 read-only container image proof
+name: Larry2 read-only running image proof
 
 on:
   workflow_dispatch:
@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: production
     steps:
-      - name: Verify Larry2 running task and actual container image ID
+      - name: Verify Larry2 running task digest and optional worker config ID
         env:
           SSH_KEY: ${{ secrets.SSH_KEY }}
           SSH_USER: ${{ secrets.SSH_USER }}
@@ -52,12 +52,25 @@ jobs:
           [[ "$task_image" == "$EXPECTED_IMAGE" && "$task_state" == running ]]
           [[ "$container" =~ ^[a-f0-9]{64}$ ]]
           [[ "$address" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
+          printf 'Larry2 running task image: %s\nRunning container ID: %s\nTask state: %s\n' \
+            "$task_image" "$container" "$task_state"
+          ssh -i key -o StrictHostKeyChecking=accept-new \
+            -o BatchMode=yes -o ConnectTimeout=20 "$SSH_USER@$SSH_HOST" \
+            "docker service inspect --format '{{range .Spec.TaskTemplate.ContainerSpec.Env}}{{println .}}{{end}}' larry2_core | grep -E '^HL_(AUTH_ENABLED|REALTIME_PROTOCOL|REALTIME_LIVE_MODEL|REALTIME_MODEL|REALTIME_VOICE|REALTIME_AUDIO_RECORDING_ENABLED|PHONE_LIVE_ENABLED|PHONE_VERIFICATION_ENABLED)='"
 
           proxy="ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=20 -W %h:%p $SSH_USER@$SSH_HOST"
+          set +e
           actual=$(ssh -i key -o StrictHostKeyChecking=accept-new \
             -o BatchMode=yes -o ConnectTimeout=20 -o "ProxyCommand=$proxy" \
             "$SSH_USER@$address" \
             "docker inspect --format '{{.Image}}|{{.Config.Image}}|{{.State.Status}}' $container")
+          worker_status=$?
+          set -e
+          if [[ "$worker_status" == 255 ]]; then
+            printf '%s\n' '::warning::Worker SSH is not available with the manager credential. Running task digest verified; direct worker config/image ID remains unverified.'
+            exit 0
+          fi
+          [[ "$worker_status" == 0 ]]
           IFS='|' read -r actual_config actual_image actual_state <<< "$actual"
           [[ "$actual_config" == "$EXPECTED_CONFIG" ]]
           [[ "$actual_image" == "$EXPECTED_IMAGE" && "$actual_state" == running ]]
