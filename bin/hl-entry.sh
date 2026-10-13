@@ -29,6 +29,17 @@ stripe_secret_key:HL_STRIPE_SECRET_KEY
 elevenlabs_api_key:HL_ELEVENLABS_API_KEY
 blob_access_key:HL_BLOB_ACCESS_KEY
 blob_secret_key:HL_BLOB_SECRET_KEY
+google_client_id:HL_GOOGLE_CLIENT_ID
+google_client_secret:HL_GOOGLE_CLIENT_SECRET
+slack_client_id:HL_SLACK_CLIENT_ID
+slack_client_secret:HL_SLACK_CLIENT_SECRET
+slack_team_id:HL_SLACK_TEAM_ID
+slack_bot_token:HL_SLACK_BOT_TOKEN
+slack_edge_key:HL_SLACK_EDGE_KEY
+smtp_host:HL_SMTP_HOST
+smtp_port:HL_SMTP_PORT
+smtp_username:HL_SMTP_USERNAME
+smtp_password:HL_SMTP_PASSWORD
 '
 
 for pair in $map; do

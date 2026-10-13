@@ -14,10 +14,14 @@ HL_INGEST_BRANCH = "main"
 # Browser origin allowed to call the API (the org's own console).
 HL_CORS_ORIGINS = "https://login.hl.olatech.ai"
 
+# Unified-login staging: sign-in codes + Feishu link-email go out over the fleet Zoho SMTP
+# (smtp_* shared secrets). HL_MAIL_FROM keeps the app default "Ola <ola@olatech.ai>".
+HL_MAIL_BACKEND = "smtp"
+
 [deploy]
 # image_channel: "main" (default — follows the shared fleet image via `upgrade all`)
 # or "org" (this org runs a custom org/<org> code branch; upgrades are manual).
-image_channel = "main"
+image_channel = "org"
 # No node pin: swarm places by memory reservation (render.py). Add node_hostname
 # here only if this org must live on a specific box, or node_labels to require a
 # node CAPABILITY instead (e.g. node_labels = ["landlock=true"]).
