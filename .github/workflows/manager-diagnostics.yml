@@ -37,3 +37,117 @@ jobs:
             awk '/Phone live: Realtime connect failed:/ || /Phone live bridge failed:/ {print; count++}
                  END {printf "Matching phone connection failures: %d\n", count}'
           REMOTE
+      - name: Inspect provider connectivity inside the current Larry2 container
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+        run: |
+          set -euo pipefail
+          [[ "$SSH_USER" =~ ^[a-zA-Z0-9_.-]+$ ]]
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9.:-]+$ ]]
+          install -m600 /dev/stdin key <<< "$SSH_KEY"
+          trap 'rm -f key' EXIT
+          ssh -i key -o StrictHostKeyChecking=accept-new \
+            -o BatchMode=yes -o ConnectTimeout=20 "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          task=$(docker service ps --no-trunc --filter desired-state=running --format '{{.ID}}' larry2_core | head -1)
+          [[ "$task" =~ ^[a-z0-9]+$ ]]
+          container=$(docker inspect --type task --format '{{.Status.ContainerStatus.ContainerID}}' "$task")
+          node=$(docker inspect --type task --format '{{.NodeID}}' "$task")
+          [[ "$container" =~ ^[a-f0-9]{64}$ && "$node" =~ ^[a-z0-9]+$ ]]
+          address=$(docker node inspect --format '{{.Status.Addr}}' "$node")
+          bot=$(docker ps --filter label=com.docker.swarm.service.name=fleetbot_bot --format '{{.ID}}' | head -1)
+          [[ "$bot" =~ ^[a-f0-9]{12,64}$ ]]
+          docker exec -i "$bot" python - "$address" "$container" <<'PY'
+          import ipaddress, json, os, re, subprocess, sys
+          from pathlib import Path
+          address, container = sys.argv[1:]
+          ipaddress.ip_address(address)
+          assert re.fullmatch(r"[a-f0-9]{64}", container)
+          key = Path(os.environ.get("FLEETBOT_SECRETS_DIR", "/run/secrets")) / "fleetbot_node_ssh_key"
+          hosts = Path(os.environ.get("FLEETBOT_NODE_KNOWN_HOSTS", "/opt/hl-fleet/node_known_hosts"))
+          user = os.environ.get("FLEETBOT_NODE_SSH_USER", "hlops")
+          assert re.fullmatch(r"[a-zA-Z0-9_.-]+", user)
+          if not key.is_file() or not hosts.is_file():
+              print(json.dumps({"worker_probe": "existing_credential_or_pinned_host_unavailable"}))
+              sys.exit(1)
+          probe = r'''
+          import asyncio, json, os, socket, ssl, time, urllib.request
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          import httpx, websockets
+          from hidden_layer.models.live import REALTIME_URL
+          def emit(**data):
+              print(json.dumps(data), flush=True)
+          url = os.environ.get("HL_REALTIME_URL", REALTIME_URL)
+          parts = urlsplit(url)
+          assert parts.scheme == "wss" and parts.hostname == "api.openai.com" and parts.path == "/v1/realtime"
+          target = url + "?model=" + os.environ.get("HL_REALTIME_MODEL", "gpt-realtime-2.1")
+          emit(probe="proxy_presence", schemes=sorted(urllib.request.getproxies()))
+          async def upgrade(label, **options):
+              started = time.monotonic()
+              try:
+                  connection = await asyncio.wait_for(websockets.connect(target, max_size=2**22, **options), 10)
+              except Exception as exc:
+                  response = getattr(exc, "response", None)
+                  emit(probe=label, error=type(exc).__name__, http_status=getattr(response, "status_code", None),
+                       elapsed_s=round(time.monotonic()-started, 3))
+              else:
+                  emit(probe=label, unexpected_unauthenticated_upgrade=True)
+                  await connection.close()
+          def family_probe(addresses):
+              seen = set()
+              for family, kind, protocol, _, address in addresses:
+                  if family in seen or family not in {socket.AF_INET, socket.AF_INET6}:
+                      continue
+                  seen.add(family)
+                  started = time.monotonic()
+                  try:
+                      with socket.socket(family, kind, protocol) as raw:
+                          raw.settimeout(3)
+                          raw.connect(address)
+                          with ssl.create_default_context().wrap_socket(raw, server_hostname=parts.hostname):
+                              emit(probe="direct_tls", family="ipv6" if family==socket.AF_INET6 else "ipv4",
+                                   elapsed_s=round(time.monotonic()-started, 3), connected=True)
+                  except Exception as exc:
+                      emit(probe="direct_tls", family="ipv6" if family==socket.AF_INET6 else "ipv4",
+                           error=type(exc).__name__, elapsed_s=round(time.monotonic()-started, 3))
+          async def main():
+              loop = asyncio.get_running_loop()
+              try:
+                  addresses = await asyncio.wait_for(loop.getaddrinfo(parts.hostname, 443, type=socket.SOCK_STREAM), 5)
+                  emit(probe="dns", family_order=["ipv6" if a[0]==socket.AF_INET6 else "ipv4" for a in addresses])
+                  await asyncio.to_thread(family_probe, addresses)
+              except Exception as exc:
+                  emit(probe="dns", error=type(exc).__name__)
+              await upgrade("unauthenticated_default_upgrade")
+              await upgrade("unauthenticated_happy_eyeballs_upgrade", happy_eyeballs_delay=0.25)
+              key_path = Path("/run/secrets/realtime_api_key")
+              if key_path.is_file():
+                  try:
+                      async with httpx.AsyncClient(timeout=5) as client:
+                          response = await client.get("https://api.openai.com/v1/models/" + os.environ.get("HL_REALTIME_MODEL", "gpt-realtime-2.1"),
+                              headers={"Authorization": "Bearer " + key_path.read_text().strip()})
+                      emit(probe="authenticated_model_metadata_only", http_status=response.status_code)
+                  except Exception as exc:
+                      emit(probe="authenticated_model_metadata_only", error=type(exc).__name__)
+              else:
+                  emit(probe="authenticated_model_metadata_only", credential_present=False)
+          asyncio.run(main())
+          '''
+          argv = ["ssh", "-i", str(key), "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+                  "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + str(hosts),
+                  user + "@" + address, "docker exec -i " + container + " python -"]
+          result = subprocess.run(argv, input=probe, text=True, capture_output=True, timeout=80)
+          for line in result.stdout.splitlines():
+              try:
+                  data = json.loads(line)
+              except ValueError:
+                  continue
+              if isinstance(data, dict) and "probe" in data:
+                  print(json.dumps(data))
+          print(json.dumps({"worker_probe_exit": result.returncode}))
+          sys.exit(result.returncode)
+          PY
+          REMOTE
