@@ -1,0 +1,313 @@
+"""Guarded Larry2-only SIP rollout; manager Python 3.6, no migrations or shared rollout."""
+import base64
+import copy
+import hashlib
+import hmac
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+
+SERVICE = "larry2_core"
+PROJECT = "proj_KEPpFD4Biei5tZ850B0rwsNb"
+ORIGIN = "https://larry2.hl.olatech.ai"
+ENTRY_TARGET = "/usr/local/bin/hl-entry.sh"
+SECRET_TARGET = "phone_sip_webhook_secret"
+IMAGE_RE = r"ghcr\.io/seekmi-technologies/hidden-layer@sha256:[a-f0-9]{64}"
+SETTINGS = {
+    "HL_PHONE_SIP_ENABLED": "true",
+    "HL_PHONE_SIP_URI": "sip:" + PROJECT + "@sip.api.openai.com;transport=tls;secure=true",
+    "HL_LIVE_MODEL": "gpt-live-1",
+}
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def run(argv, data=None, env=None, timeout=30):
+    result = subprocess.run(  # noqa: UP022 - fleet manager runs Python 3.6
+        argv, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        env=env, timeout=timeout, check=False)
+    require(result.returncode == 0, "Command failed: " + " ".join(argv[:2]))
+    return result.stdout
+
+
+def docker(*args, **kwargs):
+    return run(["docker"] + list(args), **kwargs)
+
+
+def inspect_service():
+    return json.loads(docker("service", "inspect", SERVICE))[0]
+
+
+def other_versions():
+    ids = docker("service", "ls", "-q").decode().split()
+    services = json.loads(docker("service", "inspect", *ids))
+    return {s["Spec"]["Name"]: s["Version"]["Index"]
+            for s in services if s["Spec"]["Name"] != SERVICE}
+
+
+def env_map(container):
+    values = {}
+    for item in container.get("Env") or []:
+        key, sep, value = item.partition("=")
+        require(sep and key not in values, "Malformed or duplicate service environment")
+        values[key] = value
+    return values
+
+
+def patch_spec(before, image, secret_id, config_id, config_name):
+    spec = copy.deepcopy(before)
+    require(spec["Name"] == SERVICE, "Wrong service")
+    container = spec["TaskTemplate"]["ContainerSpec"]
+    require(container.get("Command") == [ENTRY_TARGET], "Unexpected secret entrypoint")
+    values = env_map(container)
+    require(values.get("HL_PG_DBNAME") == "hl_larry2" and
+            values.get("HL_PG_USER") == "larry2", "Wrong database scope")
+    require(values.get("HL_PHONE_LIVE_ENABLED") == "true", "Phone admission is disabled")
+    require("HL_PHONE_SIP_WEBHOOK_SECRET" not in values,
+            "A plaintext signing secret is present in the service spec")
+    container["Env"] = [item for item in container.get("Env") or []
+                        if item.partition("=")[0] not in SETTINGS]
+    container["Env"] += [key + "=" + SETTINGS[key] for key in sorted(SETTINGS)]
+    container["Image"] = image
+    configs = container.get("Configs") or []
+    entries = [item for item in configs if (item.get("File") or {}).get("Name") == ENTRY_TARGET]
+    require(len(entries) == 1, "Expected exactly one secret shim config")
+    entry = copy.deepcopy(entries[0])
+    entry.update(ConfigID=config_id, ConfigName=config_name)
+    container["Configs"] = [item for item in configs if item not in entries] + [entry]
+    secrets = container.get("Secrets") or []
+    require(not any((item.get("File") or {}).get("Name") == SECRET_TARGET
+                    for item in secrets), "SIP secret is already attached; reconcile before rollout")
+    container["Secrets"] = secrets + [{
+        "SecretID": secret_id, "SecretName": "larry2_" + SECRET_TARGET,
+        "File": {"Name": SECRET_TARGET, "UID": "0", "GID": "0", "Mode": 0o444},
+    }]
+    return spec
+
+
+def parse_state(raw):
+    values = {}
+    for line in raw.decode().splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            require(key not in values, "Duplicate database state field")
+            values[key] = value
+    require(values.get("pending") == "0" and values.get("downtime") == "0"
+            and values.get("ahead") == "" and values.get("head") not in (None, "", "?", "none")
+            and values.get("applied") == values.get("head"),
+            "Candidate schema differs: migration or reconciliation requires separate review")
+    return {key: values[key] for key in ("applied", "head", "pending", "downtime", "ahead")}
+
+
+def request(path, data=None, headers=None):
+    values = {"User-Agent": "curl/8.0"}
+    values.update(headers or {})
+    req = urllib.request.Request(ORIGIN + path, data=data, headers=values)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read()
+
+
+def healthy(build):
+    try:
+        ready, _ = request("/readyz")
+        status, raw = request("/version")
+        return ready == 200 and status == 200 and json.loads(raw).get("build") == build
+    except (OSError, ValueError):
+        return False
+
+
+def update(service, spec):
+    api = docker("version", "--format", "{{.Server.APIVersion}}").decode().strip()
+    require(re.fullmatch(r"[0-9]+\.[0-9]+", api), "Invalid Docker API version")
+    endpoint = "http://localhost/v" + api + "/services/" + service["ID"] + "/update?version="
+    endpoint += str(service["Version"]["Index"]) + "&registryAuthFrom=spec"
+    run(["curl", "--fail", "--silent", "--max-time", "30", "--unix-socket",
+         "/var/run/docker.sock", "-X", "POST", "-H", "Content-Type: application/json",
+         "--data-binary", "@-", endpoint], data=json.dumps(spec).encode(), timeout=35)
+
+
+def wait_ready(spec, build, others, timeout=360):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        service = inspect_service()
+        state = (service.get("UpdateStatus") or {}).get("State", "")
+        if state in ("paused", "rollback_started", "rollback_paused", "rollback_completed"):
+            return False
+        if state == "completed" and service["Spec"] == spec and healthy(build):
+            return others is None or other_versions() == others
+        time.sleep(5)
+    return False
+
+
+def tasks_ready(service):
+    replicas = (service["Spec"].get("Mode", {}).get("Replicated") or {}).get("Replicas")
+    if not isinstance(replicas, int) or replicas < 1:
+        return False
+    ids = docker("service", "ps", "--filter", "desired-state=running", "-q", SERVICE).decode().split()
+    if len(ids) != replicas:
+        return False
+    tasks = json.loads(docker("inspect", "--type", "task", *ids))
+    container = service["Spec"]["TaskTemplate"]["ContainerSpec"]
+    return all(task.get("ServiceID") == service["ID"] and
+               task.get("DesiredState") == "running" and
+               task.get("Status", {}).get("State") == "running" and
+               task.get("Spec", {}).get("ContainerSpec") == container for task in tasks)
+
+
+def recover(before, candidate, old_build, others):
+    deadline = time.monotonic() + 360
+    while time.monotonic() < deadline:
+        current = inspect_service()
+        state = (current.get("UpdateStatus") or {}).get("State", "")
+        require(current["Spec"] in (before["Spec"], candidate),
+                "External service change; refusing to overwrite it during recovery")
+        if (current["Spec"] == before["Spec"] and
+                current["Version"]["Index"] > before["Version"]["Index"] and
+                state in ("", "completed", "rollback_completed") and
+                tasks_ready(current) and healthy(old_build)):
+            print("RECOVERED: original Larry2 image, environment, mounts and health")
+            return
+        if (state == "rollback_started" or
+                (current["Spec"] == before["Spec"] and
+                 current["Version"]["Index"] > before["Version"]["Index"] and
+                 state in ("", "updating", "completed", "rollback_completed"))):
+            # Let an accepted recovery converge instead of resetting its monitor.
+            time.sleep(5)
+            continue
+        try:
+            # Also CAS a no-op baseline: it prevents a delayed original write winning later.
+            update(current, before["Spec"])
+        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+            pass
+        time.sleep(5)
+    raise RuntimeError("Larry2 recovery could not be verified; operator inspection required")
+
+
+def materialize(kind, name, value, digest):
+    names = docker(kind, "ls", "--filter", "name=" + name, "--format", "{{.Name}}")
+    if name in names.decode().splitlines():
+        rows = json.loads(docker(kind, "inspect", name))
+        require(len(rows) == 1 and rows[0]["Spec"]["Name"] == name,
+                "Unexpected named resource")
+        labels = rows[0]["Spec"].get("Labels") or {}
+        require(labels.get("hl.larry2.sip.sha256") == digest, "Existing resource differs")
+        if kind == "config":
+            require(base64.b64decode(rows[0]["Spec"]["Data"]) == value, "Shim content differs")
+        return rows[0]["ID"]
+    return docker(kind, "create", "--label", "hl.org=larry2", "--label",
+                  "hl.larry2.sip.sha256=" + digest, name, "-", data=value).decode().strip()
+
+
+def main(payload_path):
+    os.environ["DOCKER_HOST"] = "unix:///var/run/docker.sock"
+    for key in ("DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"):
+        os.environ.pop(key, None)
+    payload = json.loads(Path(payload_path).read_text())
+    required = {"candidate", "expected", "build_sha", "sops_age_key", "shim_sha", "mode"}
+    require(isinstance(payload, dict) and set(payload) == required, "Invalid payload keys")
+    require(all(isinstance(value, str) for value in payload.values()), "Invalid payload types")
+    require(payload["mode"] in ("preflight", "deploy"), "Invalid rollout mode")
+    require(all(re.fullmatch(IMAGE_RE, payload[key]) for key in ("candidate", "expected")),
+            "Immutable image references required")
+    require(re.fullmatch(r"[a-f0-9]{40}", payload["build_sha"]), "Full build SHA required")
+    require(payload["sops_age_key"].startswith("AGE-SECRET-KEY-"), "Age identity required")
+    directory = Path(payload_path).parent
+    shim = (directory / "hl-entry.sh").read_bytes()
+    require(hashlib.sha256(shim).hexdigest() == payload["shim_sha"], "Shim fingerprint differs")
+    require(b"phone_sip_webhook_secret:HL_PHONE_SIP_WEBHOOK_SECRET" in shim,
+            "Shim lacks SIP secret delivery")
+    before = inspect_service()
+    container = before["Spec"]["TaskTemplate"]["ContainerSpec"]
+    require(container["Image"] == payload["expected"], "Larry2 image changed")
+    others = other_versions()
+    for image in (payload["expected"], payload["candidate"]):
+        docker("pull", image, timeout=180)
+    def image_build(image):
+        rows = json.loads(docker("image", "inspect", image))
+        values = env_map(rows[0]["Config"])
+        return values.get("HL_BUILD_SHA", "")
+    old_build = image_build(payload["expected"])
+    require(re.fullmatch(r"[a-f0-9]{40}", old_build), "Baseline provenance unavailable")
+    require(image_build(payload["candidate"]) == payload["build_sha"], "Candidate provenance differs")
+    require(healthy(old_build), "Baseline is not healthy")
+    secret_env = dict(os.environ, SOPS_AGE_KEY=payload["sops_age_key"])
+    plain = run(["sops", "--decrypt", "--input-type", "dotenv", "--output-type", "dotenv",
+                 str(directory / "secrets.enc")], env=secret_env)
+    secrets = {}
+    for line in plain.decode().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = line.partition("=")
+        require(sep and key not in secrets, "Invalid encrypted secret document")
+        secrets[key] = value
+    pw, signing = secrets.get("pg_password", ""), secrets.get(SECRET_TARGET, "")
+    require(pw and re.fullmatch(r"whsec_[A-Za-z0-9+/=_-]+", signing), "Required secret unavailable")
+    values = env_map(container)
+    require(values.get("HL_PG_DBNAME") == "hl_larry2" and values.get("HL_PG_USER") == "larry2",
+            "Database scope differs")
+    pgkeys = ("HL_PG_HOST", "HL_PG_PORT", "HL_PG_DBNAME", "HL_PG_USER")
+    require(all(values.get(key) for key in pgkeys), "Incomplete live database coordinates")
+    db_env = dict(os.environ, HL_PG_PASSWORD=pw,
+                  PGOPTIONS="-c default_transaction_read_only=on")
+    argv = ["run", "--rm", "--memory", "768m", "--cpus", "1", "--network", "hl-data",
+            "-e", "HL_PG_PASSWORD", "-e", "PGOPTIONS"]
+    for key in pgkeys:
+        argv += ["-e", key + "=" + values[key]]
+    state = parse_state(docker(*(argv + [payload["candidate"], "db-state"]),
+                               env=db_env, timeout=180))
+    docker(*(argv + [payload["candidate"], "db-check"]), env=db_env, timeout=180)
+    print("PREFLIGHT: " + json.dumps(state, sort_keys=True))
+    require(inspect_service() == before and other_versions() == others,
+            "Service state changed during preflight")
+    if payload["mode"] == "preflight":
+        print("PASS: Larry2 schema compatible; no service update")
+        return
+    secret_digest = hashlib.sha256(signing.encode()).hexdigest()
+    secret_id = materialize("secret", "larry2_" + SECRET_TARGET, signing.encode(), secret_digest)
+    config_name = "larry2_sip_entry_" + payload["shim_sha"][:12]
+    config_id = materialize("config", config_name, shim, payload["shim_sha"])
+    candidate = patch_spec(before["Spec"], payload["candidate"], secret_id, config_id, config_name)
+    require(inspect_service() == before and other_versions() == others, "State changed before update")
+    try:
+        update(before, candidate)
+        require(wait_ready(candidate, payload["build_sha"], others), "Candidate convergence failed")
+        require(request("/webhook/live_sip", data=b"{}")[0] == 401, "Unsigned callback was not refused")
+        event_id, stamp = "whmsg_" + uuid.uuid4().hex, str(int(time.time()))
+        key = base64.b64decode(signing[len("whsec_"):], validate=True)
+        signature = base64.b64encode(hmac.new(key, (event_id + "." + stamp + ".{}").encode(),
+                                              hashlib.sha256).digest()).decode()
+        status, _ = request("/webhook/live_sip", data=b"{}", headers={
+            "Content-Type": "application/json", "webhook-id": event_id,
+            "webhook-timestamp": stamp, "webhook-signature": "v1," + signature,
+        })
+        require(status == 422, "Signed callback did not reach schema validation")
+        require(inspect_service()["Spec"] == candidate and other_versions() == others,
+                "Final service scope differs")
+        print("PASS: Larry2 build " + payload["build_sha"] +
+              "; SIP enabled, signature gate verified, other service versions unchanged")
+    except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired):
+        recover(before, candidate, old_build, others)
+        raise
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1])
+    except Exception as exc:  # noqa: BLE001 - sanitized process boundary, never prints private values
+        # No command output, payload, service env, signatures or secret values in logs.
+        print("FAILED: " + (str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__),
+              file=sys.stderr)
+        sys.exit(1)

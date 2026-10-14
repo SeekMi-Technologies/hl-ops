@@ -29,6 +29,15 @@ on:
       expected_build_sha:
         description: "Required full candidate code SHA"
         default: ""
+      larry2_sip_candidate:
+        description: "Larry2-only verified SIP candidate; no shared-service rollout or migration"
+        type: boolean
+        default: false
+      larry2_sip_mode:
+        description: "Read-only compatibility preflight, or the explicitly authorized rollout"
+        type: choice
+        options: [preflight, deploy]
+        default: preflight
 
 # Two deploys against one org must not overlap: each now runs `hl db-upgrade` against that
 # org's database before rolling the service. The baseline takes a transaction-scoped advisory
@@ -57,7 +66,7 @@ jobs:
 
       # Resolve (org, image_tag) from whichever trigger fired.
       - id: target
-        if: ${{ !inputs.mark13_live_candidate }}
+        if: ${{ !inputs.mark13_live_candidate && !inputs.larry2_sip_candidate }}
         run: |
           if [ "${{ github.event_name }}" = "repository_dispatch" ]; then
             org="${{ github.event.client_payload.org }}"
@@ -86,7 +95,7 @@ jobs:
           echo "image_tag=$image_tag" >> "$GITHUB_OUTPUT"
 
       - name: Deploy guarded MARK13 GPT-Live A1 candidate
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mark13_live_candidate }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mark13_live_candidate && !inputs.larry2_sip_candidate }}
         timeout-minutes: 40
         env:
           ORG: ${{ inputs.org }}
@@ -178,8 +187,60 @@ jobs:
                tar -xf - -C \"\$work\"; \
                bash \"\$work/deploy-mark13-live-candidate.sh\" \"\$work/payload.json\""
 
+      - name: Guarded Larry2 SIP candidate
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.larry2_sip_candidate }}
+        timeout-minutes: 30
+        env:
+          ORG: ${{ inputs.org }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          EXPECTED_IMAGE: ${{ inputs.expected_current_image }}
+          BUILD_SHA: ${{ inputs.expected_build_sha }}
+          MODE: ${{ inputs.larry2_sip_mode }}
+          MARK13_MODE: ${{ inputs.mark13_live_candidate }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
+          GHCR_USER: ${{ secrets.GHCR_USER }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ "$ORG" == larry2 && "$MARK13_MODE" == false ]] || { echo 'Larry2-only mode required.' >&2; exit 2; }
+          [[ "$SSH_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ && "$SSH_HOST" =~ ^[a-zA-Z0-9.:-]+$ ]]
+          [[ "$GHCR_USER" =~ ^[a-zA-Z0-9_.-]+$ ]]
+          python3 -m unittest discover -s tests -p test_larry2_sip_candidate.py
+          install -m600 /dev/stdin key <<< "$SSH_KEY"
+          bundle="$(mktemp -d "$RUNNER_TEMP/larry2-sip.XXXXXX")"
+          trap 'rm -rf "$bundle" key' EXIT
+          install -m700 .github/scripts/deploy-larry2-sip-candidate.py "$bundle/deploy.py"
+          install -m600 orgs/larry2/secrets.enc "$bundle/secrets.enc"
+          install -m600 bin/hl-entry.sh "$bundle/hl-entry.sh"
+          export BUNDLE="$bundle"
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          directory = Path(os.environ['BUNDLE'])
+          payload = {
+              'candidate': os.environ['IMAGE_TAG'], 'expected': os.environ['EXPECTED_IMAGE'],
+              'build_sha': os.environ['BUILD_SHA'], 'mode': os.environ['MODE'],
+              'sops_age_key': os.environ['SOPS_AGE_KEY'],
+              'shim_sha': hashlib.sha256((directory / 'hl-entry.sh').read_bytes()).hexdigest(),
+          }
+          target = directory / 'payload.json'
+          target.write_text(json.dumps(payload))
+          target.chmod(0o600)
+          PY
+          printf '%s' "$GHCR_TOKEN" | timeout 45 ssh -i key -o StrictHostKeyChecking=accept-new \
+            -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
+            "docker login ghcr.io -u '$GHCR_USER' --password-stdin"
+          tar -C "$bundle" -cf - deploy.py payload.json secrets.enc hl-entry.sh \
+            | timeout 1680 ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+              -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
+              'work=$(mktemp -d /tmp/larry2-sip.XXXXXX); trap '\''rm -rf "$work"'\'' EXIT; \
+               tar -xf - -C "$work"; python3 "$work/deploy.py" "$work/payload.json"'
+
       - name: Deploy over SSH
-        if: ${{ !inputs.mark13_live_candidate && steps.target.outputs.org != '' }}
+        if: ${{ !inputs.mark13_live_candidate && !inputs.larry2_sip_candidate && steps.target.outputs.org != '' }}
         env:
           ORG: ${{ steps.target.outputs.org }}
           IMAGE_TAG: ${{ steps.target.outputs.image_tag }}
