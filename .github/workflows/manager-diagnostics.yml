@@ -1,34 +1,48 @@
-name: manager diagnostics
+name: Larry2 read-only phone startup logs
 
 on:
   workflow_dispatch:
-    inputs:
-      prune_unused_images:
-        description: "Remove Docker images not referenced by any container"
-        required: true
-        default: false
-        type: boolean
 
 jobs:
   inspect:
     runs-on: ubuntu-latest
     environment: production
     steps:
-      - name: Inspect manager disk usage
+      - name: Read only Larry2 startup failures without caller content
         env:
           SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
         run: |
+          set -euo pipefail
+          [[ "$SSH_USER" =~ ^[a-zA-Z0-9_.-]+$ ]]
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9.:-]+$ ]]
           install -m600 /dev/stdin key <<< "$SSH_KEY"
-          ssh -i key -o StrictHostKeyChecking=accept-new \
-            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
-            'df -h / "$HOME"; docker system df; docker service ls; docker node ls'
-
-      - name: Prune unused images and verify free space
-        if: ${{ inputs.prune_unused_images }}
-        env:
-          SSH_KEY: ${{ secrets.SSH_KEY }}
-        run: |
-          install -m600 /dev/stdin key <<< "$SSH_KEY"
-          ssh -i key -o StrictHostKeyChecking=accept-new \
-            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
-            'docker image prune -a -f; df -h / "$HOME"; docker system df'
+          trap 'rm -f key' EXIT
+          ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+            -o ConnectTimeout=20 "$SSH_USER@$SSH_HOST" "bash -s" <<'REMOTE'
+          set -euo pipefail
+          spec=$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' larry2_core)
+          [[ "$spec" == "ghcr.io/seekmi-technologies/hidden-layer@sha256:5918ed8cf352e18acc799bc5c6c5f5a4328a476a33d62d3e0fa559037edcbbe0" ]]
+          python3 - <<'PY'
+          import json, re, subprocess
+          command = ["docker", "service", "logs", "--since", "2026-10-14T02:50:00Z",
+                     "--tail", "3000", "--raw", "--timestamps", "larry2_core"]
+          result = subprocess.run(command, text=True, capture_output=True, timeout=45)
+          allowed = ("Phone GPT Live connect failed:", "Web live failure:",
+                     "Phone GPT Live final audit incomplete:", "Phone live closed:",
+                     "Phone live error:", "Phone live failed:")
+          kept = []
+          for line in (result.stdout + result.stderr).splitlines():
+              if not any(value in line for value in allowed):
+                  continue
+              line = re.sub(r"\b(?:CA|AC|MZ)[0-9a-fA-F]{32}\b", "[twilio-id]", line)
+              line = re.sub(r"\b[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\b", "[id]", line)
+              kept.append(line)
+          print(json.dumps({"probe": "larry2_phone_startup_logs", "log_exit": result.returncode,
+                            "selected_count": len(kept)}))
+          for line in kept:
+              print(line)
+          assert result.returncode == 0
+          PY
+          REMOTE
