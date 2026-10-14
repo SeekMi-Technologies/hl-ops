@@ -7,6 +7,11 @@ on:
         description: "UTC log start (YYYY-MM-DDTHH:MM:SSZ)"
         required: true
         type: string
+      live_handshake:
+        description: "GPT Live session-start/close smoke (no audio, tools, or carrier call)"
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   inspect:
@@ -42,14 +47,16 @@ jobs:
           SSH_KEY: ${{ secrets.SSH_KEY }}
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_HOST: ${{ secrets.SSH_HOST }}
+          LIVE_HANDSHAKE: ${{ inputs.live_handshake }}
         run: |
           set -euo pipefail
           [[ "$SSH_USER" =~ ^[a-zA-Z0-9_.-]+$ ]]
           [[ "$SSH_HOST" =~ ^[a-zA-Z0-9.:-]+$ ]]
+          [[ "$LIVE_HANDSHAKE" == "true" || "$LIVE_HANDSHAKE" == "false" ]]
           install -m600 /dev/stdin key <<< "$SSH_KEY"
           trap 'rm -f key' EXIT
           ssh -i key -o StrictHostKeyChecking=accept-new \
-            -o BatchMode=yes -o ConnectTimeout=20 "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
+            -o BatchMode=yes -o ConnectTimeout=20 "$SSH_USER@$SSH_HOST" "bash -s -- $LIVE_HANDSHAKE" <<'REMOTE'
           set -euo pipefail
           task=$(docker service ps --no-trunc --filter desired-state=running --format '{{.ID}}' larry2_core | head -1)
           [[ "$task" =~ ^[a-z0-9]+$ ]]
@@ -59,10 +66,11 @@ jobs:
           address=$(docker node inspect --format '{{.Status.Addr}}' "$node")
           bot=$(docker ps --filter label=com.docker.swarm.service.name=fleetbot_bot --format '{{.ID}}' | head -1)
           [[ "$bot" =~ ^[a-f0-9]{12,64}$ ]]
-          docker exec -i "$bot" python - "$address" "$container" <<'PY'
+          docker exec -i "$bot" python - "$address" "$container" "$1" <<'PY'
           import ipaddress, json, os, re, subprocess, sys
           from pathlib import Path
-          address, container = sys.argv[1:]
+          address, container, handshake = sys.argv[1:]
+          assert handshake in {"true", "false"}
           ipaddress.ip_address(address)
           assert re.fullmatch(r"[a-f0-9]{64}", container)
           key = Path(os.environ.get("FLEETBOT_SECRETS_DIR", "/run/secrets")) / "fleetbot_node_ssh_key"
@@ -134,8 +142,51 @@ jobs:
                       emit(probe="authenticated_model_metadata_only", error=type(exc).__name__)
               else:
                   emit(probe="authenticated_model_metadata_only", credential_present=False)
+              if RUN_LIVE_HANDSHAKE and key_path.is_file():
+                  connection = None
+                  try:
+                      async with asyncio.timeout(20):
+                          connection = await websockets.connect("wss://api.openai.com/v1/live/sessions",
+                              additional_headers={"Authorization": "Bearer " + key_path.read_text().strip()},
+                              max_size=2**22)
+                          await connection.send(json.dumps({
+                              "type": "session.start", "event_id": "diagnostic-start",
+                              "session": {
+                                  "model": "gpt-live-1", "store": False,
+                                  "instructions": "This is a transport handshake only. Remain silent. Do not delegate.",
+                                  "audio": {"format": {"type": "audio/pcmu", "rate": 8000},
+                                            "output": {"voice": "cedar"}},
+                                  "delegation": {"type": "client"},
+                              },
+                          }))
+                          event = json.loads(await connection.recv())
+                          if event.get("type") == "session.started":
+                              session = event.get("session") or {}
+                              audio = session.get("audio") or {}
+                              emit(probe="live_primary_handshake", started=True,
+                                   model=session.get("model"), format=audio.get("format"),
+                                   voice=(audio.get("output") or {}).get("voice"),
+                                   delegation=(session.get("delegation") or {}).get("type"))
+                              await connection.send(json.dumps({"type": "session.close"}))
+                              while True:
+                                  event = json.loads(await connection.recv())
+                                  if event.get("type") == "session.closed":
+                                      emit(probe="live_primary_handshake", finalized=True)
+                                      break
+                          else:
+                              error = event.get("error") or {}
+                              emit(probe="live_primary_handshake", started=False,
+                                   event_type=event.get("type"), error_code=error.get("code"),
+                                   error_type=error.get("type"))
+                  except Exception as exc:
+                      emit(probe="live_primary_handshake", error=type(exc).__name__,
+                           http_status=getattr(getattr(exc, "response", None), "status_code", None))
+                  finally:
+                      if connection is not None:
+                          await connection.close()
           asyncio.run(main())
           '''
+          probe = "RUN_LIVE_HANDSHAKE = " + repr(handshake == "true") + "\n" + probe
           argv = ["ssh", "-i", str(key), "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
                   "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + str(hosts),
                   user + "@" + address, "docker exec -i " + container + " python -"]
