@@ -2,6 +2,7 @@
 import copy
 import importlib.util
 import json
+import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -41,6 +42,14 @@ def baseline():
 class RolloutContracts(unittest.TestCase):
     def candidate(self, spec):
         return rollout.patch_spec(spec, "candidate-image", "new-secret", "new-shim", "new-shim")
+
+    def test_failure_classification_never_prints_command_output_or_secret(self):
+        result = subprocess.CompletedProcess([], 1, stdout=b"private-secret error=OperationalError",
+                                             stderr=b"password authentication failed for private-user")
+        with patch.object(rollout.subprocess, "run", return_value=result), \
+                self.assertRaisesRegex(RuntimeError, r"exit=1, reason=database_authentication") as error:
+            rollout.run(["docker", "run", "private-argument"])
+        self.assertNotIn("private", str(error.exception))
 
     def test_only_approved_container_fields_change(self):
         old = baseline()["Spec"]

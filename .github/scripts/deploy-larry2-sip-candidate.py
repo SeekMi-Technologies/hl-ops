@@ -36,7 +36,25 @@ def run(argv, data=None, env=None, timeout=30):
     result = subprocess.run(  # noqa: UP022 - fleet manager runs Python 3.6
         argv, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         env=env, timeout=timeout, check=False)
-    require(result.returncode == 0, "Command failed: " + " ".join(argv[:2]))
+    if result.returncode:
+        output = (result.stdout + result.stderr).lower()
+        reasons = (
+            (b"read-only transaction", "read_only_write_attempt"),
+            (b"password authentication failed", "database_authentication"),
+            (b"could not translate host name", "database_dns"),
+            (b"connection refused", "connection_refused"),
+            (b"no space left on device", "disk_space"),
+            (b"no such command", "cli_command"),
+            (b"modulenotfounderror", "module_missing"),
+            (b"validationerror", "configuration_validation"),
+            (b"keyerror", "schema_revision_unknown"),
+            (b"operationalerror", "database_connection"),
+        )
+        reason = next((label for pattern, label in reasons if pattern in output), "unclassified")
+        if result.returncode == 137:
+            reason = "process_killed_137"
+        raise RuntimeError("Command failed: " + " ".join(argv[:2]) +
+                           " (exit=" + str(result.returncode) + ", reason=" + reason + ")")
     return result.stdout
 
 
@@ -266,8 +284,10 @@ def main(payload_path):
             "-e", "HL_PG_PASSWORD", "-e", "PGOPTIONS"]
     for key in pgkeys:
         argv += ["-e", key + "=" + values[key]]
+    print("PHASE: read-only candidate db-state", flush=True)
     state = parse_state(docker(*(argv + [payload["candidate"], "db-state"]),
                                env=db_env, timeout=180))
+    print("PHASE: read-only candidate db-check", flush=True)
     docker(*(argv + [payload["candidate"], "db-check"]), env=db_env, timeout=180)
     print("PREFLIGHT: " + json.dumps(state, sort_keys=True))
     require(inspect_service() == before and other_versions() == others,
