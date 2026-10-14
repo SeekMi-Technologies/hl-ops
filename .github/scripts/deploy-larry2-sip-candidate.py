@@ -48,11 +48,20 @@ def run(argv, data=None, env=None, timeout=30):
             (b"modulenotfounderror", "module_missing"),
             (b"validationerror", "configuration_validation"),
             (b"keyerror", "schema_revision_unknown"),
+            (b"can't locate revision", "schema_revision_unknown"),
+            (b"no such revision", "schema_revision_unknown"),
+            (b"resolutionerror", "schema_revision_unknown"),
+            (b"commanderror", "migration_command_error"),
             (b"operationalerror", "database_connection"),
         )
         reason = next((label for pattern, label in reasons if pattern in output), "unclassified")
         if result.returncode == 137:
             reason = "process_killed_137"
+        if reason == "schema_revision_unknown":
+            match = re.search(rb"(?:revision identified by |no such revision )['\"]([a-f0-9]{12})['\"]",
+                              output)
+            if match:
+                reason += "_" + match.group(1).decode("ascii")
         raise RuntimeError("Command failed: " + " ".join(argv[:2]) +
                            " (exit=" + str(result.returncode) + ", reason=" + reason + ")")
     return result.stdout
