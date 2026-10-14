@@ -16,6 +16,7 @@ feishu_verification_token:HL_FEISHU_VERIFICATION_TOKEN
 realtime_api_key:HL_REALTIME_API_KEY
 participation_api_key:HL_PARTICIPATION_API_KEY
 twilio_auth_token:HL_TWILIO_AUTH_TOKEN
+phone_sip_webhook_secret:HL_PHONE_SIP_WEBHOOK_SECRET
 jwt_secret:HL_JWT_SECRET
 pg_password:HL_PG_PASSWORD
 admin_password:HL_ADMIN_PASSWORD

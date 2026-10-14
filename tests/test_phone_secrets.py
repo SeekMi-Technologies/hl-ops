@@ -64,3 +64,33 @@ def test_new_org_keeps_phone_disabled_until_an_operator_adds_a_token():
         jwt_secret="jwt", pg_password="pg", admin_email="owner@example.com", admin_password="admin"
     )
     assert "twilio_auth_token=\n" in plaintext
+
+
+def test_sip_signing_secret_is_per_org_and_excluded_from_maintenance():
+    defs, mounts = render._secret_defs("larry2")
+    assert defs["larry2_phone_sip_webhook_secret"] == {"external": True}
+    assert {"source": "larry2_phone_sip_webhook_secret",
+            "target": "phone_sip_webhook_secret"} in mounts
+    assert "phone_sip_webhook_secret:HL_PHONE_SIP_WEBHOOK_SECRET" in (
+        ROOT / "bin" / "hl-entry.sh").read_text()
+    defs, mounts = render._secret_defs("larry2", only_targets={"pg_password"})
+    assert defs == {"larry2_pg_password": {"external": True}}
+    assert mounts == [{"source": "larry2_pg_password", "target": "pg_password"}]
+
+
+def test_sip_secret_mount_never_exposes_the_value_in_stack_environment():
+    stack = _render("larry2", "larry2_pg_password,larry2_phone_sip_webhook_secret")
+    core = stack["services"]["core"]
+    assert "HL_PHONE_SIP_WEBHOOK_SECRET" not in core["environment"]
+    assert {"source": "larry2_phone_sip_webhook_secret",
+            "target": "phone_sip_webhook_secret"} in core["secrets"]
+    # Adding the delivery slot does not enable SIP or redirect the shared number.
+    assert core["environment"].get("HL_PHONE_SIP_ENABLED", "false") == "false"
+
+
+def test_absent_sip_secret_never_mounts_another_orgs_key():
+    stack = _render("larry2", "larry2_pg_password,larrybyyd_phone_sip_webhook_secret")
+    assert "larry2_phone_sip_webhook_secret" not in stack["secrets"]
+    assert "larrybyyd_phone_sip_webhook_secret" not in stack["secrets"]
+    assert all(m["target"] != "phone_sip_webhook_secret"
+               for m in stack["services"]["core"]["secrets"])
