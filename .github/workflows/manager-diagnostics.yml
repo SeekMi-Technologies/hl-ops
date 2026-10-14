@@ -1,34 +1,198 @@
-name: manager diagnostics
+name: Larry2 read-only phone Live startup timing
 
 on:
   workflow_dispatch:
-    inputs:
-      prune_unused_images:
-        description: "Remove Docker images not referenced by any container"
-        required: true
-        default: false
-        type: boolean
 
 jobs:
   inspect:
     runs-on: ubuntu-latest
     environment: production
     steps:
-      - name: Inspect manager disk usage
+      - name: Read-only Larry2 phone Live startup timing; no audio, tools, carrier or caller data
         env:
           SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          EXPECTED_CODE: cedeaa257877eff9ae6809af58d9c16b0e6edefe
+          EXPECTED_MANIFEST: sha256:5918ed8cf352e18acc799bc5c6c5f5a4328a476a33d62d3e0fa559037edcbbe0
+          EXPECTED_IMAGE_ID: sha256:5918ed8cf352e18acc799bc5c6c5f5a4328a476a33d62d3e0fa559037edcbbe0
         run: |
+          set -euo pipefail
+          [[ "$EXPECTED_CODE" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$EXPECTED_MANIFEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$EXPECTED_IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$SSH_USER" =~ ^[a-zA-Z0-9_.-]+$ ]]
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9.:-]+$ ]]
           install -m600 /dev/stdin key <<< "$SSH_KEY"
-          ssh -i key -o StrictHostKeyChecking=accept-new \
-            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
-            'df -h / "$HOME"; docker system df; docker service ls; docker node ls'
-
-      - name: Prune unused images and verify free space
-        if: ${{ inputs.prune_unused_images }}
-        env:
-          SSH_KEY: ${{ secrets.SSH_KEY }}
-        run: |
-          install -m600 /dev/stdin key <<< "$SSH_KEY"
-          ssh -i key -o StrictHostKeyChecking=accept-new \
-            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
-            'docker image prune -a -f; df -h / "$HOME"; docker system df'
+          trap 'rm -f key' EXIT
+          ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+            -o ConnectTimeout=20 "$SSH_USER@$SSH_HOST" \
+            "bash -s -- '$EXPECTED_CODE' '$EXPECTED_MANIFEST' '$EXPECTED_IMAGE_ID'" <<'REMOTE'
+          set -euo pipefail
+          spec=$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' larry2_core)
+          [[ "$spec" == "ghcr.io/seekmi-technologies/hidden-layer@$2" ]]
+          printf 'verified_service_image=%s\n' "$spec"
+          task=$(docker service ps --no-trunc --filter desired-state=running --format '{{.ID}}' larry2_core | head -1)
+          [[ "$task" =~ ^[a-z0-9]+$ ]]
+          container=$(docker inspect --type task --format '{{.Status.ContainerStatus.ContainerID}}' "$task")
+          node=$(docker inspect --type task --format '{{.NodeID}}' "$task")
+          [[ "$container" =~ ^[a-f0-9]{64}$ && "$node" =~ ^[a-z0-9]+$ ]]
+          address=$(docker node inspect --format '{{.Status.Addr}}' "$node")
+          bot=$(docker ps --filter label=com.docker.swarm.service.name=fleetbot_bot --format '{{.ID}}' | head -1)
+          [[ "$bot" =~ ^[a-f0-9]{12,64}$ ]]
+          docker exec -i "$bot" python - "$address" "$container" "$1" "$3" <<'PY'
+          import ipaddress, json, os, re, subprocess, sys
+          from pathlib import Path
+          address, container, code, expected_image = sys.argv[1:]
+          ipaddress.ip_address(address)
+          assert re.fullmatch(r"[a-f0-9]{64}", container)
+          assert re.fullmatch(r"[a-f0-9]{40}", code)
+          assert re.fullmatch(r"sha256:[a-f0-9]{64}", expected_image)
+          key = Path(os.environ.get("FLEETBOT_SECRETS_DIR", "/run/secrets")) / "fleetbot_node_ssh_key"
+          hosts = Path(os.environ.get("FLEETBOT_NODE_KNOWN_HOSTS", "/opt/hl-fleet/node_known_hosts"))
+          user = os.environ.get("FLEETBOT_NODE_SSH_USER", "hlops")
+          assert re.fullmatch(r"[a-zA-Z0-9_.-]+", user)
+          assert key.is_file() and hosts.is_file()
+          ssh = ["ssh", "-i", str(key), "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                 "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + str(hosts),
+                 user + "@" + address]
+          engine = subprocess.run(ssh + ["docker inspect --format '{{.Image}}' " + container],
+                                  text=True, capture_output=True, timeout=20)
+          observed = engine.stdout.strip()
+          valid_image = engine.returncode == 0 and observed == expected_image
+          print(json.dumps({"probe": "worker_engine_image", "verified": valid_image,
+                            "image_id": observed if re.fullmatch(r"sha256:[a-f0-9]{64}", observed) else None}))
+          assert valid_image, "Worker engine image ID not verified"
+          probe = r'''
+          import asyncio, hashlib, json, os, time
+          from pathlib import Path
+          from types import SimpleNamespace
+          import websockets
+          from urllib.parse import urlsplit, urlunsplit
+          from hidden_layer.channels.voice.live_phone import PhoneLiveBridge
+          from hidden_layer.channels.voice.live_webrtc import CONNECT_TIMEOUT_S
+          from hidden_layer.channels.voice.live_phone import CODECS
+          def emit(**data):
+              print(json.dumps(data), flush=True)
+          settings = SimpleNamespace(
+              live_model=os.environ.get("HL_LIVE_MODEL", "gpt-live-1"),
+              live_url=os.environ.get("HL_LIVE_URL", "https://api.openai.com/v1/live/sessions"),
+              realtime_voice=os.environ.get("HL_REALTIME_VOICE", "cedar"),
+              phone_assistant_name=os.environ.get("HL_PHONE_ASSISTANT_NAME", "Larry"),
+              realtime_name_pronunciations={},
+              realtime_api_key=Path("/run/secrets/realtime_api_key").read_text().strip(),
+          )
+          assert settings.live_model == "gpt-live-1"
+          bridge = object.__new__(PhoneLiveBridge)
+          for name, value in {"root": SimpleNamespace(settings=settings), "channel": "phone", "_delegation_mode": "client",
+                              "caller_name": "", "caller_role": "", "brief": "", "_caller_script": None}.items():
+              object.__setattr__(bridge, name, value)
+          phone = {**bridge._live_session(), "audio": {"format": {**CODECS["pcmu"].format, "rate": CODECS["pcmu"].rate},
+                                                        "output": {"voice": settings.realtime_voice}}}
+          minimal = {"model": phone["model"], "store": False, "audio": phone["audio"],
+                     "instructions": "Transport verification only. Remain silent. Do not delegate.",
+                     "delegation": {"type": "client"}}
+          url = urlsplit(settings.live_url)
+          endpoint = urlunsplit(("wss", url.netloc, url.path, "", ""))
+          emit(probe="payload", connect_timeout_s=CONNECT_TIMEOUT_S, phone_keys=sorted(phone),
+               phone_instructions_chars=len(phone["instructions"]), phone_json_bytes=len(json.dumps(phone)),
+               minimal_json_bytes=len(json.dumps(minimal)))
+          import psycopg
+          from psycopg.rows import dict_row
+          with psycopg.connect(
+              host=os.environ.get("HL_PG_HOST", "localhost"),
+              port=int(os.environ.get("HL_PG_PORT", "5433")),
+              dbname=os.environ.get("HL_PG_DBNAME", "hidden_layer"),
+              user=os.environ.get("HL_PG_USER", "hl"),
+              password=Path("/run/secrets/pg_password").read_text().strip(),
+              row_factory=dict_row, connect_timeout=5,
+              options="-c default_transaction_read_only=on -c statement_timeout=5000",
+          ) as conn:
+              requests = conn.execute(
+                  "SELECT created,octet_length((payload->'session')::text) AS json_bytes,"
+                  "length(payload->'session'->>'instructions') AS instruction_chars "
+                  "FROM interaction_events WHERE kind='session.requested' "
+                  "AND payload->>'transport'='phone_websocket' ORDER BY id DESC LIMIT 2"
+              ).fetchall()
+              for request in requests:
+                  emit(probe="real_request_size", created=request["created"].isoformat(),
+                       json_bytes=request["json_bytes"], instruction_chars=request["instruction_chars"])
+              admission = conn.execute(
+                  "SELECT c.call_sid,c.person_id,c.phone,p.role FROM phone_live_calls c "
+                  "JOIN person p ON p.id=c.person_id ORDER BY c.created DESC LIMIT 1"
+              ).fetchone()
+              measurements = []
+              if admission:
+                  for _ in range(30):
+                      started = time.monotonic()
+                      conn.execute(
+                          "SELECT c.person_id,c.stream_sid,c.phone,c.state,p.role,p.status,p.password_hash "
+                          "FROM phone_live_calls c JOIN person p ON p.id=c.person_id WHERE c.call_sid=%s",
+                          (admission["call_sid"],),
+                      ).fetchone()
+                      conn.execute(
+                          "SELECT 1 FROM user_identities i WHERE i.provider='phone' AND i.kind='e164' "
+                          "AND i.external_id=%s AND i.person_id=%s AND EXISTS ("
+                          "SELECT 1 FROM phone_challenges c WHERE c.person_id=i.person_id "
+                          "AND c.phone=i.external_id AND c.purpose='binding' AND c.state='approved')",
+                          (admission["phone"], admission["person_id"]),
+                      ).fetchone()
+                      conn.execute(
+                          "SELECT permission,value FROM role_permission WHERE role=%s", (admission["role"],),
+                      ).fetchall()
+                      measurements.append((time.monotonic() - started) * 1000)
+                  emit(probe="authority_read_latency", iterations=len(measurements),
+                       mean_ms=round(sum(measurements) / len(measurements), 2),
+                       max_ms=round(max(measurements), 2))
+          async def trial(label, session, safety):
+              headers = {"Authorization": "Bearer " + settings.realtime_api_key}
+              if safety:
+                  headers["OpenAI-Safety-Identifier"] = hashlib.sha256(b"larry2-startup-diagnostic").hexdigest()
+              t0 = time.monotonic()
+              out = {"probe": "trial", "label": label, "safety_header": safety}
+              try:
+                  async with asyncio.timeout(40):
+                      async with websockets.connect(endpoint, additional_headers=headers, max_size=2**22) as ws:
+                          out["open_ms"] = round((time.monotonic() - t0) * 1000)
+                          await ws.send(json.dumps({"type": "session.start", "event_id": "diag", "session": session}))
+                          t1 = time.monotonic()
+                          event = json.loads(await ws.recv())
+                          out["first_event"] = event.get("type")
+                          out["first_event_ms"] = round((time.monotonic() - t1) * 1000)
+                          if event.get("type") == "error":
+                              err = event.get("error") or {}
+                              out["error_type"], out["error_code"] = err.get("type"), err.get("code")
+                              out["error_param"] = err.get("param")
+                          if event.get("type") == "session.started":
+                              await ws.send(json.dumps({"type": "session.close"}))
+                              while json.loads(await ws.recv()).get("type") != "session.closed":
+                                  pass
+                              out["closed"] = True
+              except Exception as exc:
+                  out["exception"] = type(exc).__name__
+              out["total_ms"] = round((time.monotonic() - t0) * 1000)
+              emit(**out)
+          async def main():
+              for label, session, safety in [("minimal", minimal, True), ("phone", phone, True)]:
+                  await trial(label, session, safety)
+          asyncio.run(main())
+          '''
+          probe = probe
+          result = subprocess.run(ssh + ["docker exec -i " + container + " python -"],
+                                  input=probe, text=True, capture_output=True, timeout=240)
+          for line in result.stdout.splitlines():
+              try:
+                  data = json.loads(line)
+              except ValueError:
+                  continue
+              if isinstance(data, dict) and "probe" in data:
+                  print(json.dumps(data))
+          frames = [l.strip() for l in result.stderr.splitlines() if l.strip().startswith('File "')][-6:]
+          kinds = [m.group(1) for m in (re.match(r"^([A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt))\b", l) for l in result.stderr.splitlines()) if m][-3:]
+          print(json.dumps({"probe": "worker_stderr", "frames": frames, "exception_types": kinds}))
+          print(json.dumps({"worker_probe_exit": result.returncode}))
+          sys.exit(result.returncode)
+          PY
+          after=$(docker service ps --no-trunc --filter desired-state=running --format '{{.ID}}' larry2_core | head -1)
+          [[ "$after" == "$task" ]]
+          REMOTE
