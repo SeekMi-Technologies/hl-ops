@@ -1,34 +1,140 @@
-name: manager diagnostics
+name: Larry2 immutable image and native Live verification
 
 on:
   workflow_dispatch:
     inputs:
-      prune_unused_images:
-        description: "Remove Docker images not referenced by any container"
+      expected_code:
+        description: "Full reviewed code SHA"
         required: true
-        default: false
-        type: boolean
+        type: string
+      expected_manifest:
+        description: "Immutable registry digest"
+        required: true
+        type: string
+      expected_image_id:
+        description: "Image config SHA from the successful build"
+        required: true
+        type: string
 
 jobs:
   inspect:
     runs-on: ubuntu-latest
     environment: production
     steps:
-      - name: Inspect manager disk usage
+      - name: Verify only Larry2, read-only; provider start/close with no audio or tools
         env:
           SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          EXPECTED_CODE: ${{ inputs.expected_code }}
+          EXPECTED_MANIFEST: ${{ inputs.expected_manifest }}
+          EXPECTED_IMAGE_ID: ${{ inputs.expected_image_id }}
         run: |
+          set -euo pipefail
+          [[ "$EXPECTED_CODE" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$EXPECTED_MANIFEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$EXPECTED_IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$SSH_USER" =~ ^[a-zA-Z0-9_.-]+$ ]]
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9.:-]+$ ]]
           install -m600 /dev/stdin key <<< "$SSH_KEY"
-          ssh -i key -o StrictHostKeyChecking=accept-new \
-            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
-            'df -h / "$HOME"; docker system df; docker service ls; docker node ls'
-
-      - name: Prune unused images and verify free space
-        if: ${{ inputs.prune_unused_images }}
-        env:
-          SSH_KEY: ${{ secrets.SSH_KEY }}
-        run: |
-          install -m600 /dev/stdin key <<< "$SSH_KEY"
-          ssh -i key -o StrictHostKeyChecking=accept-new \
-            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
-            'docker image prune -a -f; df -h / "$HOME"; docker system df'
+          trap 'rm -f key' EXIT
+          ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+            -o ConnectTimeout=20 "$SSH_USER@$SSH_HOST" \
+            "bash -s -- '$EXPECTED_CODE' '$EXPECTED_MANIFEST' '$EXPECTED_IMAGE_ID'" <<'REMOTE'
+          set -euo pipefail
+          spec=$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' larry2_core)
+          [[ "$spec" == "ghcr.io/seekmi-technologies/hidden-layer@$2" ]]
+          printf 'verified_service_image=%s\n' "$spec"
+          task=$(docker service ps --no-trunc --filter desired-state=running --format '{{.ID}}' larry2_core | head -1)
+          [[ "$task" =~ ^[a-z0-9]+$ ]]
+          container=$(docker inspect --type task --format '{{.Status.ContainerStatus.ContainerID}}' "$task")
+          node=$(docker inspect --type task --format '{{.NodeID}}' "$task")
+          [[ "$container" =~ ^[a-f0-9]{64}$ && "$node" =~ ^[a-z0-9]+$ ]]
+          address=$(docker node inspect --format '{{.Status.Addr}}' "$node")
+          bot=$(docker ps --filter label=com.docker.swarm.service.name=fleetbot_bot --format '{{.ID}}' | head -1)
+          [[ "$bot" =~ ^[a-f0-9]{12,64}$ ]]
+          docker exec -i "$bot" python - "$address" "$container" "$1" "$3" <<'PY'
+          import ipaddress, json, os, re, subprocess, sys
+          from pathlib import Path
+          address, container, code, expected_image = sys.argv[1:]
+          ipaddress.ip_address(address)
+          assert re.fullmatch(r"[a-f0-9]{64}", container)
+          assert re.fullmatch(r"[a-f0-9]{40}", code)
+          assert re.fullmatch(r"sha256:[a-f0-9]{64}", expected_image)
+          key = Path(os.environ.get("FLEETBOT_SECRETS_DIR", "/run/secrets")) / "fleetbot_node_ssh_key"
+          hosts = Path(os.environ.get("FLEETBOT_NODE_KNOWN_HOSTS", "/opt/hl-fleet/node_known_hosts"))
+          user = os.environ.get("FLEETBOT_NODE_SSH_USER", "hlops")
+          assert re.fullmatch(r"[a-zA-Z0-9_.-]+", user)
+          assert key.is_file() and hosts.is_file()
+          ssh = ["ssh", "-i", str(key), "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                 "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + str(hosts),
+                 user + "@" + address]
+          engine = subprocess.run(ssh + ["docker inspect --format '{{.Image}}' " + container],
+                                  text=True, capture_output=True, timeout=20)
+          observed = engine.stdout.strip()
+          valid_image = engine.returncode == 0 and observed == expected_image
+          print(json.dumps({"probe": "worker_engine_image", "verified": valid_image,
+                            "image_id": observed if re.fullmatch(r"sha256:[a-f0-9]{64}", observed) else None}))
+          assert valid_image, "Worker engine image ID not verified"
+          probe = r'''
+          import asyncio, json, os
+          from pathlib import Path
+          from urllib.parse import urlsplit, urlunsplit
+          import websockets
+          from hidden_layer.models.live import LIVE_URL, LIVE_MODEL
+          def emit(**data):
+              print(json.dumps(data), flush=True)
+          phone = os.environ.get("HL_PHONE_LIVE_PROTOCOL", "realtime")
+          web = os.environ.get("HL_WEB_LIVE_PROTOCOL", "realtime")
+          model = os.environ.get("HL_LIVE_MODEL", LIVE_MODEL)
+          voice = os.environ.get("HL_REALTIME_VOICE", "marin")
+          actual_code = os.environ.get("HL_BUILD_SHA", "")
+          emit(probe="worker_runtime", phone_protocol=phone, web_protocol=web,
+               model=model, voice=voice, build=actual_code)
+          assert phone == web == "live" and model == "gpt-live-1" and voice == "cedar"
+          assert actual_code == EXPECTED_CODE
+          url = urlsplit(os.environ.get("HL_LIVE_URL", LIVE_URL))
+          assert url.hostname == "api.openai.com" and url.path == "/v1/live/sessions"
+          endpoint = urlunsplit(("wss", url.netloc, url.path, "", ""))
+          async def main():
+              key = Path("/run/secrets/realtime_api_key").read_text().strip()
+              async with asyncio.timeout(25):
+                  async with websockets.connect(endpoint, additional_headers={"Authorization": "Bearer " + key}, max_size=2**22) as ws:
+                      await ws.send(json.dumps({"type": "session.start", "event_id": "release-verification",
+                          "session": {"model": model, "store": False,
+                              "instructions": "Transport verification only. Remain silent. Do not delegate.",
+                              "audio": {"format": {"type": "audio/pcmu", "rate": 8000}, "output": {"voice": voice}},
+                              "delegation": {"type": "client"}}}))
+                      event = json.loads(await ws.recv())
+                      assert event.get("type") == "session.started"
+                      session = event.get("session") or {}
+                      audio = session.get("audio") or {}
+                      assert session.get("model") == model
+                      assert audio.get("format") == {"type": "audio/pcmu", "rate": 8000}
+                      assert (audio.get("output") or {}).get("voice") == voice
+                      assert (session.get("delegation") or {}).get("type") == "client"
+                      emit(probe="live_primary_handshake", started=True, model=model,
+                           format=audio["format"], voice=voice, delegation="client", audio_sent=False, tools_sent=False)
+                      await ws.send(json.dumps({"type": "session.close"}))
+                      while True:
+                          if json.loads(await ws.recv()).get("type") == "session.closed":
+                              emit(probe="live_primary_handshake", finalized=True)
+                              break
+          asyncio.run(main())
+          '''
+          probe = "EXPECTED_CODE = " + repr(code) + "\n" + probe
+          result = subprocess.run(ssh + ["docker exec -i " + container + " python -"],
+                                  input=probe, text=True, capture_output=True, timeout=40)
+          for line in result.stdout.splitlines():
+              try:
+                  data = json.loads(line)
+              except ValueError:
+                  continue
+              if isinstance(data, dict) and "probe" in data:
+                  print(json.dumps(data))
+          print(json.dumps({"worker_probe_exit": result.returncode}))
+          sys.exit(result.returncode)
+          PY
+          after=$(docker service ps --no-trunc --filter desired-state=running --format '{{.ID}}' larry2_core | head -1)
+          [[ "$after" == "$task" ]]
+          REMOTE
