@@ -25,8 +25,6 @@ HL_PHONE_LIVE_ADMIT_SECONDS = "60"
 HL_PHONE_PUBLIC_ORIGIN = "https://larrybyyd.hl.olatech.ai"
 
 HL_WEB_LIVE_ENABLED = "true"
-# Browser Live runs on gpt-live-1 (Live API over WebRTC); phone Live uses HL_REALTIME_MODEL.
-HL_WEB_LIVE_PROTOCOL = "live"
 # Browser audio goes straight to OpenAI over WebRTC; the server keeps the sideband. "relay" rolls back.
 HL_WEB_LIVE_MEDIA = "direct"
 HL_REALTIME_MODEL = "gpt-realtime-2.1"
