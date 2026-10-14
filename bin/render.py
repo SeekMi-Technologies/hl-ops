@@ -60,6 +60,8 @@ ORG_SECRETS = {
     # Twilio Auth Token signs inbound-call callbacks and Verify OTP calls. An absent
     # secret leaves Settings.twilio_auth_token empty, so phone verification stays off.
     "twilio_auth_token": "twilio_auth_token",
+    # Signed Live SIP admission belongs to one org, never the shared fleet.
+    "phone_sip_webhook_secret": "phone_sip_webhook_secret",
     "jwt_secret": "jwt_secret",
     "pg_password": "pg_password",
     "admin_password": "admin_password",

@@ -105,6 +105,17 @@ def test_adds_a_new_slot_and_writes_ciphertext_only(tmp_path: Path):
     assert "admin_email=a@example.com" in ciphertext
 
 
+def test_adds_the_larry2_sip_signing_slot_without_changing_bootstrap_secrets(tmp_path: Path):
+    result = _run(tmp_path, org="larry2", key="phone_sip_webhook_secret")
+    assert result.returncode == 0, result.stderr
+    ciphertext = (tmp_path / "out.enc").read_text()
+    assert "phone_sip_webhook_secret=[encrypted]" in ciphertext
+    assert "sk-test-provider" not in ciphertext
+    assert "jwt_secret=[encrypted]" in ciphertext
+    assert "pg_password=[encrypted]" in ciphertext
+    assert "admin_password=[encrypted]" in ciphertext
+
+
 def test_refuses_a_different_existing_value_without_overwrite(tmp_path: Path):
     result = _run(tmp_path, existing="sk-other-provider-123456789")
     assert result.returncode == 2

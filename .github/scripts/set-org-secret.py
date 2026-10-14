@@ -27,6 +27,7 @@ ORG_RE = re.compile(r"^[a-z][a-z0-9]{1,31}$")
 SETTABLE = (
     "realtime_api_key",
     "twilio_auth_token",
+    "phone_sip_webhook_secret",
     "participation_api_key",
     "feishu_app_secret",
     "feishu_encrypt_key",
