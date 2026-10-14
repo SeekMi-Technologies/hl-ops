@@ -16,6 +16,16 @@ environment keys, the shim mount, and the new signing-secret mount. Existing ser
 settings, placement, resources, labels, ports, other mounts and other secrets are kept.
 All other service versions are compared before/after the rollout.
 
+Before any update, read-only aggregate queries require zero open tasks, pending approvals
+and retryable outbox rows, plus enabled consent-bound automations. Larry2 then scales to
+zero; actual task snapshots must establish termination before these queries repeat.
+Node version/state continuity excludes lost-worker orphaning; normal terminal-task
+reaping is accepted without requiring removed task IDs to remain inspectable. This
+closes the old-writer race before the new
+runtime can recover historical work with changed semantics. Only then is the candidate
+started at the original replica count. No record is settled, rewritten or discarded by
+this check. Nonzero counts restore/retain the original service for ordinary resolution.
+
 Failures and uncertain acknowledgements reconcile the actual spec and restore the
 original Larry2 spec with another CAS. A concurrent external spec change is never
 overwritten. Baseline recovery also advances the version to prevent a delayed original

@@ -25,6 +25,20 @@ SETTINGS = {
     "HL_PHONE_SIP_URI": "sip:" + PROJECT + "@sip.api.openai.com;transport=tls;secure=true",
     "HL_LIVE_MODEL": "gpt-live-1",
 }
+WORK_PROBE = """
+import json
+import psycopg
+from hidden_layer.config import load_settings
+from hidden_layer.db import pg_conninfo
+with psycopg.connect(pg_conninfo(load_settings())) as conn:
+    counts = {
+        'open_tasks': conn.execute("SELECT count(*) FROM tasks WHERE status IN ('queued', 'in_progress', 'ready_for_review')").fetchone()[0],
+        'pending_approvals': conn.execute("SELECT count(*) FROM pending_approvals WHERE status='pending'").fetchone()[0],
+        'retryable_outbox': conn.execute("SELECT count(*) FROM outbox WHERE status='pending' OR (status='failed' AND attempts < 5)").fetchone()[0],
+        'consent_automations': conn.execute("SELECT count(*) FROM automations WHERE enabled=1 AND COALESCE(consent_scope_id,'')<>''").fetchone()[0],
+    }
+print(json.dumps(counts, sort_keys=True))
+"""
 
 
 def require(condition, message):
@@ -166,14 +180,16 @@ def update(service, spec):
          "--data-binary", "@-", endpoint], data=json.dumps(spec).encode(), timeout=35)
 
 
-def wait_ready(spec, build, others, timeout=360):
+def wait_ready(spec, build, others, version_floor, timeout=360):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         service = inspect_service()
         state = (service.get("UpdateStatus") or {}).get("State", "")
         if state in ("paused", "rollback_started", "rollback_paused", "rollback_completed"):
             return False
-        if state == "completed" and service["Spec"] == spec and healthy(build):
+        if (state in ("", "completed") and service["Spec"] == spec and
+                service["Version"]["Index"] > version_floor and
+                tasks_ready(service) and healthy(build)):
             return others is None or other_versions() == others
         time.sleep(5)
     return False
@@ -194,12 +210,72 @@ def tasks_ready(service):
                task.get("Spec", {}).get("ContainerSpec") == container for task in tasks)
 
 
-def recover(before, candidate, old_build, others):
+def node_snapshot():
+    ids = docker("node", "ls", "-q").decode().split()
+    require(ids, "Fleet node snapshot unavailable")
+    rows = json.loads(docker("node", "inspect", *ids))
+    return {node["ID"]: (node["Version"]["Index"], node["Status"]["State"]) for node in rows}
+
+
+def service_tasks(service):
+    api = docker("version", "--format", "{{.Server.APIVersion}}").decode().strip()
+    require(re.fullmatch(r"[0-9]+\.[0-9]+", api), "Invalid Docker API version")
+    endpoint = "http://localhost/v" + api + "/tasks"
+    filters = json.dumps({"service": [service["ID"]]})
+    rows = json.loads(run(["curl", "--fail", "--silent", "--max-time", "30", "--unix-socket",
+                           "/var/run/docker.sock", "--get", "--data-urlencode",
+                           "filters=" + filters, endpoint], timeout=35))
+    require(isinstance(rows, list) and all(task.get("ServiceID") == service["ID"] for task in rows),
+            "Unexpected service task snapshot")
+    return rows
+
+
+def quiescent_spec(before):
+    spec = copy.deepcopy(before["Spec"])
+    require(spec.get("Mode") == {"Replicated": {"Replicas": 1}},
+            "Larry2 must have exactly one replicated task")
+    spec["Mode"]["Replicated"]["Replicas"] = 0
+    return spec
+
+
+def wait_stopped(spec, nodes, others, timeout=120):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        current = inspect_service()
+        require(current["Spec"] == spec, "External change during Larry2 quiescence")
+        require(node_snapshot() == nodes, "Fleet node state changed during Larry2 shutdown")
+        # A single daemon task-list snapshot includes replacements and avoids an
+        # inspect race with the reaper. Missing tasks imply normal cleanup only
+        # while node versions prove no Down/Orphaned/Ready transition occurred.
+        tasks = service_tasks(current)
+        stopped = all(task.get("Status", {}).get("State") in
+                      ("shutdown", "complete", "failed", "rejected", "remove") for task in tasks)
+        running = any(task.get("DesiredState") == "running" for task in tasks)
+        require(node_snapshot() == nodes, "Fleet node state changed during Larry2 shutdown")
+        if stopped and not running:
+            require(other_versions() == others, "Other services changed during quiescence")
+            return current
+        time.sleep(3)
+    raise RuntimeError("Larry2 old task did not confirm shutdown")
+
+
+def require_idle(raw):
+    counts = json.loads(raw)
+    require(isinstance(counts, dict) and set(counts) ==
+            {"open_tasks", "pending_approvals", "retryable_outbox", "consent_automations"},
+            "Invalid work counts")
+    require(all(type(value) is int and value >= 0 for value in counts.values()),
+            "Invalid work count values")
+    print("WORK: " + json.dumps(counts, sort_keys=True), flush=True)
+    require(not any(counts.values()), "Unfinished Larry2 work requires settling on the original version")
+
+
+def recover(before, candidate, old_build, others, quiescent=None):
     deadline = time.monotonic() + 360
     while time.monotonic() < deadline:
         current = inspect_service()
         state = (current.get("UpdateStatus") or {}).get("State", "")
-        require(current["Spec"] in (before["Spec"], candidate),
+        require(current["Spec"] in (before["Spec"], candidate, quiescent),
                 "External service change; refusing to overwrite it during recovery")
         if (current["Spec"] == before["Spec"] and
                 current["Version"]["Index"] > before["Version"]["Index"] and
@@ -288,7 +364,7 @@ def main(payload_path):
     pgkeys = ("HL_PG_HOST", "HL_PG_PORT", "HL_PG_DBNAME", "HL_PG_USER")
     require(all(values.get(key) for key in pgkeys), "Incomplete live database coordinates")
     db_env = dict(os.environ, HL_PG_PASSWORD=pw,
-                  PGOPTIONS="-c default_transaction_read_only=on")
+                  PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=10000")
     argv = ["run", "--rm", "--memory", "768m", "--cpus", "1", "--network", "hl-data",
             "-e", "HL_PG_PASSWORD", "-e", "PGOPTIONS"]
     for key in pgkeys:
@@ -299,6 +375,8 @@ def main(payload_path):
     print("PHASE: read-only candidate db-check", flush=True)
     docker(*(argv + [payload["candidate"], "db-check"]), env=db_env, timeout=180)
     print("PREFLIGHT: " + json.dumps(state, sort_keys=True))
+    probe = argv + ["--entrypoint", "python", payload["candidate"], "-c", WORK_PROBE]
+    require_idle(docker(*probe, env=db_env, timeout=180))
     require(inspect_service() == before and other_versions() == others,
             "Service state changed during preflight")
     if payload["mode"] == "preflight":
@@ -309,10 +387,24 @@ def main(payload_path):
     config_name = "larry2_sip_entry_" + payload["shim_sha"][:12]
     config_id = materialize("config", config_name, shim, payload["shim_sha"])
     candidate = patch_spec(before["Spec"], payload["candidate"], secret_id, config_id, config_name)
+    quiescent = quiescent_spec(before)
+    nodes = node_snapshot()
+    running = [task for task in service_tasks(before) if task.get("DesiredState") == "running"]
+    require(len(running) == 1 and tasks_ready(before), "Baseline task is not converged")
+    require(all(nodes.get(task.get("NodeID"), (None, None))[1] == "ready" for task in running),
+            "Baseline task node is not ready")
     require(inspect_service() == before and other_versions() == others, "State changed before update")
     try:
-        update(before, candidate)
-        require(wait_ready(candidate, payload["build_sha"], others), "Candidate convergence failed")
+        update(before, quiescent)
+        stopped = wait_stopped(quiescent, nodes, others)
+        print("PHASE: Larry2 stopped; repeat read-only unfinished-work check", flush=True)
+        require_idle(docker(*probe, env=db_env, timeout=180))
+        stopped = wait_stopped(quiescent, nodes, others)
+        require(inspect_service() == stopped and other_versions() == others,
+                "Service state changed before candidate start")
+        update(stopped, candidate)
+        require(wait_ready(candidate, payload["build_sha"], others, stopped["Version"]["Index"]),
+                "Candidate convergence failed")
         require(request("/webhook/live_sip", data=b"{}")[0] == 401, "Unsigned callback was not refused")
         event_id, stamp = "whmsg_" + uuid.uuid4().hex, str(int(time.time()))
         key = base64.b64decode(signing[len("whsec_"):], validate=True)
@@ -328,7 +420,7 @@ def main(payload_path):
         print("PASS: Larry2 build " + payload["build_sha"] +
               "; SIP enabled, signature gate verified, other service versions unchanged")
     except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired):
-        recover(before, candidate, old_build, others)
+        recover(before, candidate, old_build, others, quiescent)
         raise
 
 

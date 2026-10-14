@@ -104,6 +104,68 @@ class RolloutContracts(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 rollout.parse_state(bad)
 
+    def test_unfinished_work_refuses_new_runtime_without_exposing_rows(self):
+        good = {"open_tasks": 0, "pending_approvals": 0, "retryable_outbox": 0,
+                "consent_automations": 0}
+        rollout.require_idle(json.dumps(good).encode())
+        for key in good:
+            bad = dict(good, **{key: 1})
+            with self.assertRaises(RuntimeError):
+                rollout.require_idle(json.dumps(bad).encode())
+        with self.assertRaises(RuntimeError):
+            rollout.require_idle(b'{"open_tasks": 0}')
+
+    def test_quiescence_changes_only_replica_count(self):
+        before = baseline()
+        stopped = rollout.quiescent_spec(before)
+        self.assertEqual(stopped["Mode"], {"Replicated": {"Replicas": 0}})
+        stopped["Mode"] = before["Spec"]["Mode"]
+        self.assertEqual(stopped, before["Spec"])
+
+    def test_quiescence_waits_for_old_task_acknowledged_shutdown(self):
+        before = baseline()
+        stopped = copy.deepcopy(before)
+        stopped["Spec"] = rollout.quiescent_spec(before)
+        rows = [[{"Status": {"State": "failed"}, "DesiredState": "remove"},
+                 {"Status": {"State": "running"}, "DesiredState": "remove"}],
+                [{"Status": {"State": "failed"}, "DesiredState": "remove"},
+                 {"Status": {"State": "shutdown"}, "DesiredState": "remove"}]]
+        with patch.object(rollout, "inspect_service", return_value=stopped), \
+                patch.object(rollout, "service_tasks", side_effect=rows), \
+                patch.object(rollout, "node_snapshot", return_value={}), \
+                patch.object(rollout, "other_versions", return_value={}), \
+                patch.object(rollout.time, "sleep"):
+            self.assertEqual(rollout.wait_stopped(stopped["Spec"], {}, {}), stopped)
+
+    def test_reaped_tasks_are_accepted_only_with_unchanged_node_versions(self):
+        before = baseline()
+        stopped = copy.deepcopy(before)
+        stopped["Spec"] = rollout.quiescent_spec(before)
+        nodes = {"node-id": (17, "ready")}
+        with patch.object(rollout, "inspect_service", return_value=stopped), \
+                patch.object(rollout, "service_tasks", return_value=[]), \
+                patch.object(rollout, "node_snapshot", return_value=nodes), \
+                patch.object(rollout, "other_versions", return_value={}):
+            self.assertEqual(rollout.wait_stopped(stopped["Spec"], nodes, {}), stopped)
+        with patch.object(rollout, "inspect_service", return_value=stopped), \
+                patch.object(rollout, "service_tasks", return_value=[]), \
+                patch.object(rollout, "node_snapshot", return_value={"node-id": (19, "ready")}), \
+                self.assertRaises(RuntimeError):
+            rollout.wait_stopped(stopped["Spec"], nodes, {})
+
+    def test_candidate_scaled_from_zero_accepts_nil_status_only_after_real_convergence(self):
+        before = baseline()
+        current = copy.deepcopy(before)
+        current["Version"]["Index"] += 1
+        current["Spec"] = self.candidate(before["Spec"])
+        current.pop("UpdateStatus")
+        with patch.object(rollout, "inspect_service", return_value=current), \
+                patch.object(rollout, "tasks_ready", side_effect=[False, True]), \
+                patch.object(rollout, "healthy", return_value=True), \
+                patch.object(rollout, "other_versions", return_value={}), \
+                patch.object(rollout.time, "sleep"):
+            self.assertTrue(rollout.wait_ready(current["Spec"], "new-build", {}, 10))
+
     def test_uncertain_uncommitted_write_is_neutralized_with_baseline_cas(self):
         before = baseline()
         recovered = copy.deepcopy(before)
