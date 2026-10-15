@@ -117,18 +117,23 @@ func TestSnapshotRequiresInitializedOrderedEvidence(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
 	defer cancel()
 	c := fakeControl{tasks: []*api.Task{task("old", api.TaskStateShutdown)}}
-	if r := snapshot(ctx, c, e, true, 20); r.Stopped {
+	if r := awaitFence(ctx, e, 20); r.Stopped {
 		t.Fatal("initial snapshot omitted")
 	}
-	if r := snapshot(context.Background(), c, e, false, 0); !r.OK {
+	if r := snapshot(context.Background(), c, e); !r.OK {
 		t.Fatal("initial snapshot failed")
 	}
-	if r := snapshot(context.Background(), c, e, true, 20); !r.Stopped {
+	if r := awaitFence(context.Background(), e, 20); !r.Stopped {
 		t.Fatal("terminal snapshot not accepted")
 	}
 	c.tasks[0].DesiredState = api.TaskStateRunning
-	if r := snapshot(context.Background(), c, e, true, 20); r.Stopped {
-		t.Fatal("desired-running snapshot accepted")
+	if r := snapshot(context.Background(), c, e); !r.OK {
+		t.Fatal("snapshot failed")
+	}
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Millisecond)
+	defer cancel2()
+	if r := awaitFence(ctx2, e, 20); r.Stopped {
+		t.Fatal("desired-running task accepted")
 	}
 }
 

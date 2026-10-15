@@ -142,7 +142,7 @@ class RolloutContracts(unittest.TestCase):
     def test_reaped_tasks_require_positive_continuous_watch_proof(self):
         stopped = baseline()
         stopped["Spec"] = rollout.quiescent_spec(stopped)
-        observer = Mock(query=Mock(side_effect=[{"ok":True}, {"ok":True,"stopped":True}]))
+        observer = Mock(query=Mock(side_effect=[{"ok":True}, {"ok":True}, {"ok":True}, {"ok":True,"stopped":True}]))
         def advance(service, spec):
             stopped["Version"]["Index"] += 1
         with patch.object(rollout, "inspect_service", side_effect=lambda:copy.deepcopy(stopped)), \

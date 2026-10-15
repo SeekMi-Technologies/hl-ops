@@ -349,6 +349,7 @@ def wait_stopped(spec, observer, others, timeout=120):
             # A zero-spec no-op CAS is an ordered store fence after this snapshot.
             # It proves delivery of earlier GC and node transitions even when
             # Swarm batch/follower Watch messages have no commit version.
+            observer.query("snapshot", 0)
             update(current, spec)
             fenced = inspect_service()
             require(fenced["Spec"] == spec and

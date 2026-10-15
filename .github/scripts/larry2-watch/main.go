@@ -55,7 +55,7 @@ func (e *evidence) noteTask(t *api.Task, version uint64, removed bool) {
 		e.bad = "unconfirmed_removal"
 	}
 	if old, ok := e.tasks[t.ID]; !ok || version >= old.version {
-		e.tasks[t.ID] = record{version, terminal(t)}
+		e.tasks[t.ID] = record{version, terminal(t) && t.DesiredState != api.TaskStateRunning}
 	}
 	if len(e.tasks) > 10000 {
 		e.bad = "observer_limit"
@@ -132,55 +132,36 @@ type response struct {
 	Error   string `json:"error,omitempty"`
 }
 
-func snapshot(ctx context.Context, client api.ControlClient, e *evidence, stop bool, floor uint64) response {
+func snapshot(ctx context.Context, client api.ControlClient, e *evidence) response {
 	tasks, err := client.ListTasks(ctx, &api.ListTasksRequest{Filters: &api.ListTasksRequest_Filters{ServiceIDs: []string{e.service}}})
 	if err != nil {
 		return response{Error: "snapshot_unavailable"}
 	}
 	nodes, err := client.ListNodes(ctx, &api.ListNodesRequest{})
-	if err != nil {
+	if err != nil || len(nodes.Nodes) == 0 {
 		return response{Error: "snapshot_unavailable"}
 	}
 	service, err := client.GetService(ctx, &api.GetServiceRequest{ServiceID: e.service})
 	if err != nil || service.Service == nil || service.Service.Spec.Annotations.Name != "larry2_core" {
 		return response{Error: "wrong_service"}
 	}
-	maximum := floor
-	if service.Service.Meta.Version.Index > maximum {
-		maximum = service.Service.Meta.Version.Index
-	}
-	if len(nodes.Nodes) == 0 {
-		return response{Error: "snapshot_unavailable"}
-	}
 	e.mu.Lock()
+	defer e.mu.Unlock()
 	for _, task := range tasks.Tasks {
 		e.noteTask(task, task.Meta.Version.Index, false)
 	}
-	bad := e.bad
-	if !stop && bad == "" {
-		e.initialized = true
+	if e.bad != "" {
+		return response{Error: e.bad}
 	}
-	e.mu.Unlock()
-	if bad != "" {
-		return response{Error: bad}
-	}
-	if !stop {
-		return response{OK: true}
-	}
-	mode := service.Service.Spec.GetReplicated()
-	if mode == nil || mode.Replicas != 0 {
-		return response{Error: "service_not_stopped"}
-	}
-	for _, task := range tasks.Tasks {
-		if task.DesiredState == api.TaskStateRunning {
-			return response{OK: true}
-		}
-	}
-	// A no-op zero-replica service CAS after task/node snapshots is the fence.
-	// Its exact Service.Meta.Version must arrive through the ordered receiver.
-	// Batch/follower messages legitimately omit their commit Version.
+	e.initialized = true
+	return response{OK: true}
+}
+
+func awaitFence(ctx context.Context, e *evidence, floor uint64) response {
+	// Event-only: snapshots were completed BEFORE the Python zero-spec CAS.
+	// Receiving its Service.Meta.Version drains all earlier task/node batches.
 	for {
-		ready, failure := e.status(maximum)
+		ready, failure := e.status(floor)
 		if failure != "" {
 			return response{Error: failure}
 		}
@@ -252,7 +233,12 @@ func observe(socket, serviceID string) error {
 			return errors.New("invalid request")
 		}
 		queryCtx, queryCancel := context.WithTimeout(ctx, 8*time.Second)
-		result := snapshot(queryCtx, api.NewControlClient(conn), e, req.Command == "stopped", req.Version)
+		var result response
+		if req.Command == "snapshot" {
+			result = snapshot(queryCtx, api.NewControlClient(conn), e)
+		} else {
+			result = awaitFence(queryCtx, e, req.Version)
+		}
 		queryCancel()
 		if err := encoder.Encode(result); err != nil {
 			return err
