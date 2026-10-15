@@ -122,6 +122,40 @@ def test_participation_secret_is_optional_and_scoped_to_its_org(monkeypatch):
     assert render._secret_defs("probe") == ({}, [])
 
 
+def test_web_live_defaults_on_without_enabling_phone_for_new_or_existing_orgs():
+    for org in ("neworgprobe", "acme"):
+        env = render._merge_env(org, "example.test")
+        assert env["HL_WEB_LIVE_ENABLED"] == "true"
+        assert env["HL_AUTH_ENABLED"] == "true"
+        assert env["HL_PUBLIC_URL"] == f"https://{org}.hl.example.test"
+        assert env.get("HL_PHONE_LIVE_ENABLED", "false") == "false"
+        assert env.get("HL_PHONE_VERIFICATION_ENABLED", "false") == "false"
+
+
+def test_web_live_org_opt_out_and_public_url_override_are_preserved(monkeypatch):
+    real = render._load_toml
+
+    def load(path):
+        data = real(path)
+        if path.name == "config.toml" and path.parent.name == "neworgprobe":
+            return {"env": {"HL_WEB_LIVE_ENABLED": "false", "HL_PUBLIC_URL": "https://console.example.test"}}
+        return data
+
+    monkeypatch.setattr(render, "_load_toml", load)
+    env = render._merge_env("neworgprobe", "example.test")
+    assert env["HL_WEB_LIVE_ENABLED"] == "false"
+    assert env["HL_PUBLIC_URL"] == "https://console.example.test"
+    assert render._merge_env("acme", "example.test")["HL_WEB_LIVE_ENABLED"] == "true"
+
+
+def test_legacy_org_voice_provider_secret_is_not_selected(monkeypatch):
+    monkeypatch.setattr(render, "PRESENT", {"probe_realtime_api_key"})
+    definitions, mounts = render._secret_defs("probe")
+    assert definitions == {}
+    assert mounts == []
+    assert render._secret_defs("other") == ({}, [])
+
+
 def test_every_org_inherits_the_fleet_responses_pin():
     """The main-loop model is a FLEET decision, so no org may drift off it silently. It is
     also the image feature's whole on switch ("vision" in the name), which is why the

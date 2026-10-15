@@ -5,7 +5,7 @@ import pytest
 from bot import orggen
 
 
-def test_new_org_keeps_realtime_disabled_until_an_operator_adds_a_key():
+def test_new_org_never_copies_the_shared_voice_value_into_org_secrets():
     plaintext = orggen.SECRETS_TEMPLATE.format(
         jwt_secret="jwt",
         pg_password="pg",

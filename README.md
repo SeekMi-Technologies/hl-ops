@@ -148,20 +148,26 @@ push, then `repository_dispatch` → this repo).
    Audio transcription refuses without it and says so with a console link; images just quietly
    stay text handles, so this is the step that keeps "the bot ignores my screenshots" from
    being a mystery later.
-5. **Optional Realtime voice** — use a project-scoped OpenAI API key that belongs only to
-   this org. Never send it through the fleet-bot chat or put it in `config.toml`:
-   ```
-   SOPS_AGE_KEY_FILE=/secure/path/age.key sops orgs/<org>/secrets.enc
-   # Add inside the decrypted editor buffer:
-   realtime_api_key=sk-...
-   ```
-   Save and commit only the SOPS ciphertext. The next deploy creates
-   `<org>_realtime_api_key`, mounts it only into the core, and exports it there as
-   `HL_REALTIME_API_KEY`. Leaving the field empty keeps session creation disabled.
+5. **Browser Live** — enabled by default for compatible application releases, independently
+   of phone Live and Twilio. First deploy the application that supports independent browser
+   Live (see [rollout prerequisite](docs/web-live-default.md)). One provider key is shared
+   by all current and future orgs, like the DeepSeek key. For initial fleet setup:
+   - Save the provider key as the GitHub **Repository Secret** `REALTIME_API_KEY`.
+   - Manually run **shared Live secret** (`shared-live-secret.yml`) on main, leaving
+     `overwrite=false`. It updates only `realtime_api_key` in `shared/secrets.enc` and
+     commits ciphertext; the provider value and age key stay in memory over SSH stdin.
+   - Deploy the selected org with a compatible image. Normal deploys create the shared
+     Docker secret `realtime_api_key` only if absent, mount it only into core at the same
+     target, and the entrypoint exports `HL_REALTIME_API_KEY`. New provisioning uses
+     the same create-only policy for Live. Subsequent orgs need no manual key setup.
+   No credential means the Live page shows setup guidance and refuses voice admission.
+   Existing org-specific Live values remain stored but are ignored and are not rotated.
+   The shared workflow never deploys or restarts the fleet. Saving the GitHub secret
+   alone does not put it in containers. See [the full sequence](docs/shared-live-key-plan.md).
 6. **Optional inbound phone verification** (Twilio) — set the non-secret wiring in
    `config.toml` (`HL_PHONE_VERIFICATION_ENABLED`, `HL_PHONE_PUBLIC_ORIGIN`, `HL_PHONE_NUMBER`,
    `HL_TWILIO_ACCOUNT_SID`, `HL_TWILIO_VERIFY_SERVICE_SID`; reference: `orgs/larry1`) and add
-   `twilio_auth_token=...` inside the `sops` editor, exactly like `realtime_api_key`. The app
+   `twilio_auth_token=...` inside the org's `sops` editor. The app
    fails closed at boot when the flag is on and the token is missing, so add the secret in the
    same commit as the flag. Then point the Twilio number's Voice webhook (HTTP POST) at
    `https://<org>.hl.<domain>/api/phone/incoming`.
@@ -256,7 +262,7 @@ two-rollout rotation:
 
 1. Put the replacement value in `orgs/<org>/secrets.enc` with `sops`, then commit it.
    Without a local age key, use the **org secret** workflow instead: store the value as the
-   repo Actions secret `<ORG>_<KEY>` (e.g. `gh secret set LARRY1_REALTIME_API_KEY`), then
+   repo Actions secret `<ORG>_<KEY>` (e.g. `LARRY1_TWILIO_AUTH_TOKEN`), then
    dispatch `org-secret.yml` with `org`, `key`, `source=<ORG>_<KEY>` (and `overwrite` for a
    rotation). It re-encrypts on the manager and commits ciphertext only; run `deploy` for the
    org afterwards (a bot-token push does not trigger it) so `secrets.sh` materializes the
@@ -266,9 +272,17 @@ two-rollout rotation:
 3. Run `bin/deploy.sh <org> <current-image>`. The script can now remove and recreate the
    Docker secret, then remount it during the stack update.
 
-For a compromised Realtime key, revoke it in the OpenAI project first. To remove Realtime
-entirely, leave `realtime_api_key=` empty in the encrypted file, detach it as above, remove
-the now-unused Docker secret with `docker secret rm <org>_realtime_api_key`, then redeploy.
+Shared Live is an exception: both provisioning and normal deploys are **create-only** for
+`realtime_api_key`, even when the existing Docker secret is unused. To save a replacement,
+update GitHub Repository Secret `REALTIME_API_KEY` and manually run **shared Live secret**
+with `overwrite=true`. This updates ciphertext only; it does **not** rotate the Docker
+secret or any running container. Rotation requires a separate explicitly coordinated
+fleet operation that releases every consumer before replacing the immutable secret.
+The legacy org-secret workflow can still store org Live values, but they are ignored.
+
+For a compromised shared Live key, revoke it at the provider first. To disable browser
+Live for an org, set `HL_WEB_LIVE_ENABLED = "false"` and deploy that org. Telephone Live
+has its own switch. Deleting or blanking ciphertext does not detach an existing secret.
 Rotating `jwt_secret` invalidates live sessions (expected).
 
 ## F. Day-2
@@ -392,10 +406,11 @@ manager-local — capacity + task placement for every node still show without it
 | **Config** | `base.toml [env]` | `orgs/<org>/config.toml` (or Tier-A console) |
 | **Secret** | `shared/secrets.enc` → bare docker secret | `orgs/<org>/secrets.enc` → `<org>_*` docker secret |
 
-`jwt_secret`, `pg_password`, and `realtime_api_key` **must be unique per org**. A shared JWT
-secret makes tokens forgeable across orgs; a shared Realtime key couples spend, rate limits,
-and revocation across customers. Platform API keys (DeepSeek/Composio/Langfuse) are shared by
-decision — Composio isolates by per-tenant MCP URL, not by key.
+`jwt_secret` and `pg_password` **must be unique per org**. A shared JWT secret makes
+tokens forgeable across orgs. Provider API keys (Live/DeepSeek/Composio/Langfuse) are
+shared by decision; Live spend, provider rate limits and revocation are fleet-wide.
+Live rendering selects only the bare `realtime_api_key`; legacy org values are retained
+and ignored. Composio isolates by per-tenant MCP URL, not by key.
 Langfuse organization slicing is not a secret: render.py injects `LANGFUSE_TRACING_ENVIRONMENT=<org>` into every org service so Langfuse `environment` is the org dimension.
 
 

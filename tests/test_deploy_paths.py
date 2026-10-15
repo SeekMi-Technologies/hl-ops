@@ -50,7 +50,8 @@ def rig(tmp_path):
     # Stubs for the neighbours deploy.sh shells out to. Each logs, none does any work:
     # this test is about deploy.sh's decisions, not about what its neighbours do.
     for name in ("embedder.sh", "secrets.sh"):
-        _exe(repo / "bin" / name, '#!/usr/bin/env bash\necho "stub $0 $*" >> "$CALLS"\n')
+        _exe(repo / "bin" / name, '#!/usr/bin/env bash\necho "stub $0 $*" >> "$CALLS"\n'
+             'if [[ "${1:-}" == shared-live ]]; then exit "${FAKE_SHARED_LIVE_RC:-0}"; fi\n')
     # Run by `python3` on the fleet-bot path, so the stub is Python too.
     _exe(repo / "bin" / "blobstore.py", '''import os, sys
 with open(os.environ["CALLS"], "a") as fh:
@@ -158,6 +159,23 @@ def test_nothing_pending_takes_the_old_path_untouched(rig):
     assert "service scale" not in log
     assert "db-check" not in log
     assert "stack deploy" in log
+
+
+def test_existing_org_adopts_shared_live_before_enumeration_and_render(rig):
+    done, log = rig()
+    assert done.returncode == 0, done.stderr
+    ensure, listing, render = _order(
+        log, "secrets.sh shared-live", "docker secret ls", "bin/render.py")
+    assert 0 <= ensure < listing < render, log
+    assert "secrets.sh shared\n" not in log
+
+
+def test_shared_live_materialization_failure_stops_before_schema_and_roll(rig):
+    done, log = rig(FAKE_SHARED_LIVE_RC=2)
+    assert done.returncode == 2
+    assert "secret ls" not in log
+    assert "db-plan" not in log
+    assert "stack deploy" not in log
 
 
 def test_a_compatible_migration_dumps_but_does_not_take_the_org_down(rig):

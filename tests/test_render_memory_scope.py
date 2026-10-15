@@ -16,6 +16,7 @@ def _render(mode: str) -> dict:
             [
                 "acme_pg_password",
                 "acme_realtime_api_key",
+                "realtime_api_key",
                 "deepseek_api_key",
             ]
         ),

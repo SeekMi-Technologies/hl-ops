@@ -34,7 +34,9 @@ ENTRY_NAME = f"hl_entry_{hashlib.sha256((ROOT / 'bin' / 'hl-entry.sh').read_byte
 # secret would make `docker stack deploy` fail with "secret not found". Unset (e.g. unit tests) →
 # include every defined secret, preserving the original behavior.
 _present_env = os.environ.get("HL_PRESENT_SECRETS")
-PRESENT: set[str] | None = set(filter(None, _present_env.split(","))) if _present_env else None
+PRESENT: set[str] | None = (
+    set(filter(None, _present_env.split(","))) if _present_env is not None else None
+)
 
 # deploy.sh sets this for a release carrying a migration the OLD code cannot survive (a
 # revision declaring requires_downtime; see `hl db-plan`). It turns off swarm's automatic
@@ -53,8 +55,8 @@ ORG_SECRETS = {
     "feishu_app_secret": "feishu_app_secret",
     "feishu_encrypt_key": "feishu_encrypt_key",
     "feishu_verification_token": "feishu_verification_token",
-    # Realtime usage and revocation are isolated per org. An absent secret leaves
-    # Settings.realtime_api_key empty, so the voice session route stays disabled.
+    # Legacy storage slot, retained for existing secret tooling. Rendering ignores
+    # this org source: all cores select the shared provider credential below.
     "realtime_api_key": "realtime_api_key",
     "participation_api_key": "participation_api_key",
     # Twilio Auth Token signs inbound-call callbacks and Verify OTP calls. An absent
@@ -78,6 +80,7 @@ ORG_SECRETS = {
 # SHARED secrets (one value fleet-wide) — same target name, source is the shared secret.
 SHARED_SECRETS = {
     "deepseek_api_key": "deepseek_api_key",
+    "realtime_api_key": "realtime_api_key",
     "composio_api_key": "composio_api_key",
     "composio_webhook_secret": "composio_webhook_secret",
     "langfuse_public_key": "langfuse_public_key",
@@ -135,6 +138,8 @@ def _secret_defs(
     defs: dict = {}
     mounts: list = []
     for key, target in ORG_SECRETS.items():
+        if key == "realtime_api_key":
+            continue
         if only_targets is not None and target not in only_targets:
             continue
         name = f"{org}_{key}"
