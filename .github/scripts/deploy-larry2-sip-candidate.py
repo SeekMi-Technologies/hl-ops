@@ -201,13 +201,30 @@ def tasks_ready(service):
         return False
     ids = docker("service", "ps", "--filter", "desired-state=running", "-q", SERVICE).decode().split()
     if len(ids) != replicas:
+        print("TASK-CHECK: " + json.dumps({"desired_count": len(ids), "expected_count": replicas}),
+              flush=True)
         return False
     tasks = json.loads(docker("inspect", "--type", "task", *ids))
     container = service["Spec"]["TaskTemplate"]["ContainerSpec"]
-    return all(task.get("ServiceID") == service["ID"] and
+    matches = all(task.get("ServiceID") == service["ID"] and
                task.get("DesiredState") == "running" and
                task.get("Status", {}).get("State") == "running" and
                task.get("Spec", {}).get("ContainerSpec") == container for task in tasks)
+    if not matches:
+        for task in tasks:
+            actual = task.get("Spec", {}).get("ContainerSpec") or {}
+            keys = sorted(key for key in set(container) | set(actual)
+                          if container.get(key) != actual.get(key))
+            image_digests = {}
+            if "Image" in keys:
+                for name, values in (("service", container), ("task", actual)):
+                    match = re.search(r"@?(sha256:[a-f0-9]{64})$", values.get("Image", ""))
+                    image_digests[name] = match.group(1) if match else "not_immutable"
+            print("TASK-CHECK: " + json.dumps({"different_fields": keys,
+                  "state": task.get("Status", {}).get("State"),
+                  "desired": task.get("DesiredState"), "image_digests": image_digests},
+                  sort_keys=True), flush=True)
+    return matches
 
 
 def node_snapshot():
@@ -346,6 +363,7 @@ def main(payload_path):
     require(re.fullmatch(r"[a-f0-9]{40}", old_build), "Baseline provenance unavailable")
     require(image_build(payload["candidate"]) == payload["build_sha"], "Candidate provenance differs")
     require(healthy(old_build), "Baseline is not healthy")
+    require(tasks_ready(before), "Baseline task is not converged")
     secret_env = dict(os.environ, SOPS_AGE_KEY=payload["sops_age_key"])
     plain = run(["sops", "--decrypt", "--input-type", "dotenv", "--output-type", "dotenv",
                  str(directory / "secrets.enc")], env=secret_env)
