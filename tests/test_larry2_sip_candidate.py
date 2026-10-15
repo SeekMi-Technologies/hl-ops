@@ -130,7 +130,10 @@ class RolloutContracts(unittest.TestCase):
                  {"Status": {"State": "running"}, "DesiredState": "remove"}],
                 [{"Status": {"State": "failed"}, "DesiredState": "remove"},
                  {"Status": {"State": "shutdown"}, "DesiredState": "remove"}]]
-        with patch.object(rollout, "inspect_service", return_value=stopped), \
+        def advance(service, spec):
+            stopped["Version"]["Index"] += 1
+        with patch.object(rollout, "inspect_service", side_effect=lambda:copy.deepcopy(stopped)), \
+                patch.object(rollout, "update", side_effect=advance), \
                 patch.object(rollout, "service_tasks", side_effect=rows), \
                 patch.object(rollout, "other_versions", return_value={}), \
                 patch.object(rollout.time, "sleep"):
@@ -140,14 +143,19 @@ class RolloutContracts(unittest.TestCase):
         stopped = baseline()
         stopped["Spec"] = rollout.quiescent_spec(stopped)
         observer = Mock(query=Mock(side_effect=[{"ok":True}, {"ok":True,"stopped":True}]))
-        with patch.object(rollout, "inspect_service", return_value=stopped), \
+        def advance(service, spec):
+            stopped["Version"]["Index"] += 1
+        with patch.object(rollout, "inspect_service", side_effect=lambda:copy.deepcopy(stopped)), \
+                patch.object(rollout, "update", side_effect=advance), \
                 patch.object(rollout, "service_tasks", return_value=[]), \
                 patch.object(rollout, "other_versions", return_value={}), \
                 patch.object(rollout.time, "sleep") as sleep:
             self.assertEqual(rollout.wait_stopped(stopped["Spec"], observer, {}), stopped)
             sleep.assert_called_once()
         observer.query.side_effect = RuntimeError("Swarm watch disconnected")
-        with patch.object(rollout, "inspect_service", return_value=stopped), \
+        with patch.object(rollout, "inspect_service", side_effect=lambda:copy.deepcopy(stopped)), \
+                patch.object(rollout, "update", side_effect=advance), \
+                patch.object(rollout, "service_tasks", return_value=[]), \
                 self.assertRaisesRegex(RuntimeError,"disconnected"):
             rollout.wait_stopped(stopped["Spec"], observer, {})
 

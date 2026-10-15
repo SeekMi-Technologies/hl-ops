@@ -10,7 +10,7 @@ import (
 )
 
 func task(id string, state api.TaskState) *api.Task {
-	return &api.Task{ID: id, ServiceID: "larry2", Status: api.TaskStatus{State: state}, DesiredState: api.TaskStateRemove}
+	return &api.Task{ID: id, Meta: api.Meta{Version: api.Version{Index: 100}}, ServiceID: "larry2", Status: api.TaskStatus{State: state}, DesiredState: api.TaskStateRemove}
 }
 func TestTerminalProof(t *testing.T) {
 	for _, state := range []api.TaskState{api.TaskStateRunning, api.TaskStateStarting, api.TaskStateOrphaned} {
@@ -68,7 +68,7 @@ func TestVersionBarrierAndStreamFailure(t *testing.T) {
 }
 
 func TestOrderedWatchRetainsReapedTerminalTask(t *testing.T) {
-	e := &evidence{tasks: map[string]record{}, service: "larry2", initialized: true}
+	e := &evidence{tasks: map[string]record{}, service: "larry2", initialized: true, version: 100}
 	e.noteTask(task("old", api.TaskStateRunning), 10, false)
 	e.apply(&api.WatchMessage{Version: &api.Version{Index: 100}, Events: []*api.WatchMessage_Event{{Action: api.WatchActionKindRemove, Object: &api.Object{Object: &api.Object_Task{Task: task("old", api.TaskStateShutdown)}}}}})
 	if ready, bad := e.status(100); !ready || bad != "" {
@@ -107,7 +107,7 @@ func (c fakeControl) ListTasks(context.Context, *api.ListTasksRequest, ...grpc.C
 	return &api.ListTasksResponse{Tasks: c.tasks}, nil
 }
 func (c fakeControl) ListNodes(context.Context, *api.ListNodesRequest, ...grpc.CallOption) (*api.ListNodesResponse, error) {
-	return &api.ListNodesResponse{}, nil
+	return &api.ListNodesResponse{Nodes: []*api.Node{{ID: "node", Status: api.NodeStatus{State: api.NodeStatus_READY}}}}, nil
 }
 func (c fakeControl) GetService(context.Context, *api.GetServiceRequest, ...grpc.CallOption) (*api.GetServiceResponse, error) {
 	return &api.GetServiceResponse{Service: &api.Service{ID: "larry2", Meta: api.Meta{Version: api.Version{Index: 20}}, Spec: api.ServiceSpec{Annotations: api.Annotations{Name: "larry2_core"}, Mode: &api.ServiceSpec_Replicated{Replicated: &api.ReplicatedService{Replicas: c.replicas}}}}}, nil
@@ -129,5 +129,18 @@ func TestSnapshotRequiresInitializedOrderedEvidence(t *testing.T) {
 	c.tasks[0].DesiredState = api.TaskStateRunning
 	if r := snapshot(context.Background(), c, e, true, 20); r.Stopped {
 		t.Fatal("desired-running snapshot accepted")
+	}
+}
+
+func TestNilBatchWaitsForExactServiceFence(t *testing.T) {
+	e := &evidence{tasks: map[string]record{}, service: "larry2", initialized: true}
+	e.noteTask(task("old", api.TaskStateRunning), 10, false)
+	e.apply(&api.WatchMessage{Events: []*api.WatchMessage_Event{{Action: api.WatchActionKindRemove, Object: &api.Object{Object: &api.Object_Task{Task: task("old", api.TaskStateShutdown)}}}}})
+	if ready, bad := e.status(30); ready || bad != "" {
+		t.Fatal("nil batch rejected or fence skipped")
+	}
+	e.apply(&api.WatchMessage{Events: []*api.WatchMessage_Event{{Action: api.WatchActionKindUpdate, Object: &api.Object{Object: &api.Object_Service{Service: &api.Service{ID: "larry2", Meta: api.Meta{Version: api.Version{Index: 30}}}}}}}})
+	if ready, bad := e.status(30); !ready || bad != "" {
+		t.Fatal("exact service fence not accepted")
 	}
 }

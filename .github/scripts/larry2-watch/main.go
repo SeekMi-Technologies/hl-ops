@@ -76,7 +76,7 @@ func allocatorOnly(old, current *api.Node) bool {
 func (e *evidence) apply(msg *api.WatchMessage) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if msg.Version == nil || msg.Version.Index <= e.version || len(msg.Events) == 0 {
+	if msg == nil || len(msg.Events) == 0 {
 		e.bad = "invalid_stream_version"
 		return
 	}
@@ -86,21 +86,22 @@ func (e *evidence) apply(msg *api.WatchMessage) {
 			continue
 		}
 		if task := event.Object.GetTask(); task != nil {
-			e.noteTask(task, msg.Version.Index, event.Action == api.WatchActionKindRemove)
+			e.noteTask(task, task.Meta.Version.Index, event.Action == api.WatchActionKindRemove)
 		} else if node := event.Object.GetNode(); node != nil {
 			if event.Action != api.WatchActionKindUpdate || event.OldObject == nil ||
 				!allocatorOnly(event.OldObject.GetNode(), node) {
 				e.bad = "node_change"
 			}
 		} else if service := event.Object.GetService(); service != nil {
-			if service.ID != e.service || event.Action != api.WatchActionKindUpdate {
+			if service.ID != e.service || event.Action != api.WatchActionKindUpdate || service.Meta.Version.Index == 0 {
 				e.bad = "service_change"
+			} else if service.Meta.Version.Index > e.version {
+				e.version = service.Meta.Version.Index
 			}
 		} else {
 			e.bad = "unexpected_object"
 		}
 	}
-	e.version = msg.Version.Index
 }
 
 func (e *evidence) status(floor uint64) (bool, string) {
@@ -148,17 +149,12 @@ func snapshot(ctx context.Context, client api.ControlClient, e *evidence, stop b
 	if service.Service.Meta.Version.Index > maximum {
 		maximum = service.Service.Meta.Version.Index
 	}
-	for _, node := range nodes.Nodes {
-		if node.Meta.Version.Index > maximum {
-			maximum = node.Meta.Version.Index
-		}
+	if len(nodes.Nodes) == 0 {
+		return response{Error: "snapshot_unavailable"}
 	}
 	e.mu.Lock()
 	for _, task := range tasks.Tasks {
 		e.noteTask(task, task.Meta.Version.Index, false)
-		if task.Meta.Version.Index > maximum {
-			maximum = task.Meta.Version.Index
-		}
 	}
 	bad := e.bad
 	if !stop && bad == "" {
@@ -180,8 +176,9 @@ func snapshot(ctx context.Context, client api.ControlClient, e *evidence, stop b
 			return response{OK: true}
 		}
 	}
-	// The exact service update is subscribed too. Its commit and any snapshot
-	// versions must have reached the ordered receiver before accepting evidence.
+	// A no-op zero-replica service CAS after task/node snapshots is the fence.
+	// Its exact Service.Meta.Version must arrive through the ordered receiver.
+	// Batch/follower messages legitimately omit their commit Version.
 	for {
 		ready, failure := e.status(maximum)
 		if failure != "" {
@@ -212,7 +209,7 @@ func observe(socket, serviceID string) error {
 			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 		}))
 	if err != nil {
-		return errors.New("unavailable")
+		return errors.New("dial_unavailable")
 	}
 	defer conn.Close()
 	mask := api.WatchActionKindCreate | api.WatchActionKindUpdate | api.WatchActionKindRemove
@@ -224,11 +221,11 @@ func observe(socket, serviceID string) error {
 		}, IncludeOldObject: true,
 	})
 	if err != nil {
-		return errors.New("unavailable")
+		return errors.New("watch_unavailable")
 	}
 	ack, err := stream.Recv()
 	if err != nil || ack == nil || len(ack.Events) != 0 || ack.Version != nil {
-		return errors.New("missing acknowledgement")
+		return errors.New("ack_unavailable")
 	}
 	e := &evidence{tasks: map[string]record{}, service: serviceID}
 	go func() {
@@ -265,8 +262,18 @@ func observe(socket, serviceID string) error {
 }
 
 func main() {
-	if len(os.Args) != 3 || observe(os.Args[1], os.Args[2]) != nil {
-		fmt.Fprintln(os.Stderr, "observer unavailable")
-		os.Exit(1)
+	failure := "observer_unavailable"
+	if len(os.Args) == 3 {
+		if err := observe(os.Args[1], os.Args[2]); err == nil {
+			return
+		} else {
+			switch err.Error() {
+			case "dial_unavailable", "watch_unavailable", "ack_unavailable":
+				failure = err.Error()
+			}
+		}
 	}
+	_ = json.NewEncoder(os.Stdout).Encode(response{Error: failure})
+	fmt.Fprintln(os.Stderr, "observer unavailable")
+	os.Exit(1)
 }

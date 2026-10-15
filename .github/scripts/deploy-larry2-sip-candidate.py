@@ -7,6 +7,7 @@ import json
 import os
 import re
 import select
+import stat
 import subprocess
 import sys
 import time
@@ -276,8 +277,15 @@ def quiescent_spec(before):
 class Observer:
     """Manager-local read-only gRPC subscription, established before any CAS."""
     def __init__(self, binary, service_id):
+        root = docker("info", "--format", "{{.DockerRootDir}}").decode().strip()
+        require(root.startswith("/") and "\x00" not in root, "Docker root unavailable")
+        sockets = {path.resolve() for path in (
+            Path("/var/run/docker/swarm/control.sock"),
+            Path("/run/docker/swarm/control.sock"),
+            Path(root) / "swarm/control.sock") if path.exists() and stat.S_ISSOCK(path.stat().st_mode)}
+        require(len(sockets) == 1, "Swarm local control socket unavailable or ambiguous")
         self.process = subprocess.Popen(
-            [str(binary), "/var/run/docker/swarm/control.sock", service_id],
+            [str(binary), str(next(iter(sockets))), service_id],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             bufsize=0)
         try:
@@ -299,7 +307,13 @@ class Observer:
             raise RuntimeError("Swarm watch response invalid")
         require(isinstance(result, dict) and set(result) <= {"ok", "ready", "stopped", "error"},
                 "Swarm watch response invalid")
-        require(result.get("ok") is True, "Swarm watch cannot prove task termination")
+        failure = result.get("error", "unclassified")
+        allowed = {"dial_unavailable", "watch_unavailable", "ack_unavailable", "observer_unavailable",
+                   "snapshot_unavailable", "wrong_service", "unexpected_task", "orphaned_task",
+                   "unconfirmed_removal", "observer_limit", "invalid_stream_version", "missing_object",
+                   "node_change", "service_change", "unexpected_object", "stream_lost", "service_not_stopped"}
+        require(result.get("ok") is True,
+                "Swarm watch refused: " + (failure if failure in allowed else "unclassified"))
         return result
 
     def query(self, command, version):
@@ -327,14 +341,23 @@ def wait_stopped(spec, observer, others, timeout=120):
         require(current["Spec"] == spec, "External change during Larry2 quiescence")
         # Ordered Watch events retain terminal evidence even after task reaping,
         # and reject node liveness transitions throughout the subscribed window.
-        proof = observer.query("stopped", current["Version"]["Index"])
         tasks = service_tasks(current)
         stopped = all(task.get("Status", {}).get("State") in
                       ("shutdown", "complete", "failed", "rejected", "remove") for task in tasks)
         running = any(task.get("DesiredState") == "running" for task in tasks)
-        if proof.get("stopped") is True and stopped and not running:
-            require(other_versions() == others, "Other services changed during quiescence")
-            return current
+        if stopped and not running:
+            # A zero-spec no-op CAS is an ordered store fence after this snapshot.
+            # It proves delivery of earlier GC and node transitions even when
+            # Swarm batch/follower Watch messages have no commit version.
+            update(current, spec)
+            fenced = inspect_service()
+            require(fenced["Spec"] == spec and
+                    fenced["Version"]["Index"] > current["Version"]["Index"],
+                    "Shutdown fence was not acknowledged")
+            proof = observer.query("stopped", fenced["Version"]["Index"])
+            if proof.get("stopped") is True:
+                require(other_versions() == others, "Other services changed during quiescence")
+                return fenced
         time.sleep(3)
     raise RuntimeError("Larry2 old task did not confirm shutdown")
 

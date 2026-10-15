@@ -23,7 +23,10 @@ A manager-local read-only SwarmKit Watch stream acknowledges its subscription be
 any update, retains terminal task evidence through reaping, and observes all node
 transitions. Only allocator attachment/version/timestamp changes are tolerated;
 node liveness, identity/spec changes, orphaning, stream loss and unconfirmed removals
-refuse candidate start. Snapshot versions must catch up through the ordered stream.
+refuse candidate start. After task snapshots, a CAS of the unchanged zero-replica spec supplies an ordered
+service-event fence. The observer must receive that exact Service.Meta.Version
+before accepting termination. Batch and follower Watch messages may omit their
+commit Version; their task/node events are still processed.
 The static Linux observer is built/tested without production secrets and fingerprinted
 before execution; no manager package, service, port or worker access is added. This
 closes the old-writer race before the new
