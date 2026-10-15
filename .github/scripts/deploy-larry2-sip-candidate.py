@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 import re
+import select
 import subprocess
 import sys
 import time
@@ -272,21 +273,66 @@ def quiescent_spec(before):
     return spec
 
 
-def wait_stopped(spec, nodes, others, timeout=120):
+class Observer:
+    """Manager-local read-only gRPC subscription, established before any CAS."""
+    def __init__(self, binary, service_id):
+        self.process = subprocess.Popen(
+            [str(binary), "/var/run/docker/swarm/control.sock", service_id],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            bufsize=0)
+        try:
+            result = self.read(15)
+            require(result == {"ok": True, "ready": True}, "Swarm watch not acknowledged")
+            self.query("snapshot", 0)
+        except Exception:
+            self.close()
+            raise
+
+    def read(self, timeout):
+        ready, _, _ = select.select([self.process.stdout], [], [], timeout)
+        require(ready, "Swarm watch timed out")
+        raw = self.process.stdout.readline(4096)
+        require(raw and len(raw) < 4096, "Swarm watch disconnected")
+        try:
+            result = json.loads(raw)
+        except ValueError:
+            raise RuntimeError("Swarm watch response invalid")
+        require(isinstance(result, dict) and set(result) <= {"ok", "ready", "stopped", "error"},
+                "Swarm watch response invalid")
+        require(result.get("ok") is True, "Swarm watch cannot prove task termination")
+        return result
+
+    def query(self, command, version):
+        require(self.process.poll() is None, "Swarm watch disconnected")
+        self.process.stdin.write(json.dumps({"command": command, "version": version}).encode() + b"\n")
+        self.process.stdin.flush()
+        return self.read(12)
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(timeout=5)
+        self.process.stdin.close()
+        self.process.stdout.close()
+
+
+def wait_stopped(spec, observer, others, timeout=120):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         current = inspect_service()
         require(current["Spec"] == spec, "External change during Larry2 quiescence")
-        require(node_snapshot() == nodes, "Fleet node state changed during Larry2 shutdown")
-        # A single daemon task-list snapshot includes replacements and avoids an
-        # inspect race with the reaper. Missing tasks imply normal cleanup only
-        # while node versions prove no Down/Orphaned/Ready transition occurred.
+        # Ordered Watch events retain terminal evidence even after task reaping,
+        # and reject node liveness transitions throughout the subscribed window.
+        proof = observer.query("stopped", current["Version"]["Index"])
         tasks = service_tasks(current)
         stopped = all(task.get("Status", {}).get("State") in
                       ("shutdown", "complete", "failed", "rejected", "remove") for task in tasks)
         running = any(task.get("DesiredState") == "running" for task in tasks)
-        require(node_snapshot() == nodes, "Fleet node state changed during Larry2 shutdown")
-        if stopped and not running:
+        if proof.get("stopped") is True and stopped and not running:
             require(other_versions() == others, "Other services changed during quiescence")
             return current
         time.sleep(3)
@@ -353,7 +399,7 @@ def main(payload_path):
     for key in ("DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"):
         os.environ.pop(key, None)
     payload = json.loads(Path(payload_path).read_text())
-    required = {"candidate", "expected", "build_sha", "sops_age_key", "shim_sha", "mode"}
+    required = {"candidate", "expected", "build_sha", "sops_age_key", "shim_sha", "observer_sha", "mode"}
     require(isinstance(payload, dict) and set(payload) == required, "Invalid payload keys")
     require(all(isinstance(value, str) for value in payload.values()), "Invalid payload types")
     require(payload["mode"] in ("preflight", "deploy"), "Invalid rollout mode")
@@ -366,6 +412,9 @@ def main(payload_path):
     require(hashlib.sha256(shim).hexdigest() == payload["shim_sha"], "Shim fingerprint differs")
     require(b"phone_sip_webhook_secret:HL_PHONE_SIP_WEBHOOK_SECRET" in shim,
             "Shim lacks SIP secret delivery")
+    binary = directory / "larry2-watch"
+    require(hashlib.sha256(binary.read_bytes()).hexdigest() == payload["observer_sha"],
+            "Observer fingerprint differs")
     before = inspect_service()
     container = before["Spec"]["TaskTemplate"]["ContainerSpec"]
     require(container["Image"] == payload["expected"], "Larry2 image changed")
@@ -414,9 +463,18 @@ def main(payload_path):
     require_idle(docker(*probe, env=db_env, timeout=180))
     require(inspect_service() == before and other_versions() == others,
             "Service state changed during preflight")
+    observer = Observer(binary, before["ID"])
     if payload["mode"] == "preflight":
+        observer.close()
         print("PASS: Larry2 schema compatible; no service update")
         return
+    try:
+        deploy(before, payload, others, old_build, signing, shim, probe, db_env, observer)
+    finally:
+        observer.close()
+
+
+def deploy(before, payload, others, old_build, signing, shim, probe, db_env, observer):
     secret_digest = hashlib.sha256(signing.encode()).hexdigest()
     secret_id = materialize("secret", "larry2_" + SECRET_TARGET, signing.encode(), secret_digest)
     config_name = "larry2_sip_entry_" + payload["shim_sha"][:12]
@@ -431,10 +489,10 @@ def main(payload_path):
     require(inspect_service() == before and other_versions() == others, "State changed before update")
     try:
         update(before, quiescent)
-        stopped = wait_stopped(quiescent, nodes, others)
+        stopped = wait_stopped(quiescent, observer, others)
         print("PHASE: Larry2 stopped; repeat read-only unfinished-work check", flush=True)
         require_idle(docker(*probe, env=db_env, timeout=180))
-        stopped = wait_stopped(quiescent, nodes, others)
+        stopped = wait_stopped(quiescent, observer, others)
         require(inspect_service() == stopped and other_versions() == others,
                 "Service state changed before candidate start")
         update(stopped, candidate)

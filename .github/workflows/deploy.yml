@@ -187,6 +187,21 @@ jobs:
                tar -xf - -C \"\$work\"; \
                bash \"\$work/deploy-mark13-live-candidate.sh\" \"\$work/payload.json\""
 
+      - name: Set up Go for read-only Larry2 observer
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.larry2_sip_candidate }}
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.2'
+          cache-dependency-path: .github/scripts/larry2-watch/go.sum
+
+      - name: Verify and build read-only Larry2 observer
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.larry2_sip_candidate }}
+        working-directory: .github/scripts/larry2-watch
+        run: |
+          set -euo pipefail
+          go test -race ./...
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$RUNNER_TEMP/larry2-watch" .
+
       - name: Guarded Larry2 SIP candidate
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.larry2_sip_candidate }}
         timeout-minutes: 30
@@ -215,6 +230,7 @@ jobs:
           install -m700 .github/scripts/deploy-larry2-sip-candidate.py "$bundle/deploy.py"
           install -m600 orgs/larry2/secrets.enc "$bundle/secrets.enc"
           install -m600 bin/hl-entry.sh "$bundle/hl-entry.sh"
+          install -m700 "$RUNNER_TEMP/larry2-watch" "$bundle/larry2-watch"
           export BUNDLE="$bundle"
           python3 - <<'PY'
           import hashlib, json, os
@@ -224,6 +240,7 @@ jobs:
               'candidate': os.environ['IMAGE_TAG'], 'expected': os.environ['EXPECTED_IMAGE'],
               'build_sha': os.environ['BUILD_SHA'], 'mode': os.environ['MODE'],
               'sops_age_key': os.environ['SOPS_AGE_KEY'],
+              'observer_sha': hashlib.sha256((directory / 'larry2-watch').read_bytes()).hexdigest(),
               'shim_sha': hashlib.sha256((directory / 'hl-entry.sh').read_bytes()).hexdigest(),
           }
           target = directory / 'payload.json'
@@ -233,7 +250,7 @@ jobs:
           printf '%s' "$GHCR_TOKEN" | timeout 45 ssh -i key -o StrictHostKeyChecking=accept-new \
             -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
             "docker login ghcr.io -u '$GHCR_USER' --password-stdin"
-          tar -C "$bundle" -cf - deploy.py payload.json secrets.enc hl-entry.sh \
+          tar -C "$bundle" -cf - deploy.py payload.json secrets.enc hl-entry.sh larry2-watch \
             | timeout 1680 ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
               -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
               'work=$(mktemp -d /tmp/larry2-sip.XXXXXX); trap '\''rm -rf "$work"'\'' EXIT; \

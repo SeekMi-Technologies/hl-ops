@@ -19,8 +19,13 @@ All other service versions are compared before/after the rollout.
 Before any update, read-only aggregate queries require zero open tasks, pending approvals
 and retryable outbox rows, plus enabled consent-bound automations. Larry2 then scales to
 zero; actual task snapshots must establish termination before these queries repeat.
-Node version/state continuity excludes lost-worker orphaning; normal terminal-task
-reaping is accepted without requiring removed task IDs to remain inspectable. This
+A manager-local read-only SwarmKit Watch stream acknowledges its subscription before
+any update, retains terminal task evidence through reaping, and observes all node
+transitions. Only allocator attachment/version/timestamp changes are tolerated;
+node liveness, identity/spec changes, orphaning, stream loss and unconfirmed removals
+refuse candidate start. Snapshot versions must catch up through the ordered stream.
+The static Linux observer is built/tested without production secrets and fingerprinted
+before execution; no manager package, service, port or worker access is added. This
 closes the old-writer race before the new
 runtime can recover historical work with changed semantics. Only then is the candidate
 started at the original replica count. No record is settled, rewritten or discarded by

@@ -5,7 +5,7 @@ import json
 import subprocess
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 _PATH = Path(__file__).resolve().parents[1] / ".github/scripts/deploy-larry2-sip-candidate.py"
 _SPEC = importlib.util.spec_from_file_location("larry2_sip_candidate", _PATH)
@@ -132,26 +132,24 @@ class RolloutContracts(unittest.TestCase):
                  {"Status": {"State": "shutdown"}, "DesiredState": "remove"}]]
         with patch.object(rollout, "inspect_service", return_value=stopped), \
                 patch.object(rollout, "service_tasks", side_effect=rows), \
-                patch.object(rollout, "node_snapshot", return_value={}), \
                 patch.object(rollout, "other_versions", return_value={}), \
                 patch.object(rollout.time, "sleep"):
-            self.assertEqual(rollout.wait_stopped(stopped["Spec"], {}, {}), stopped)
+            self.assertEqual(rollout.wait_stopped(stopped["Spec"], Mock(query=Mock(return_value={"ok":True,"stopped":True})), {}), stopped)
 
-    def test_reaped_tasks_are_accepted_only_with_unchanged_node_versions(self):
-        before = baseline()
-        stopped = copy.deepcopy(before)
-        stopped["Spec"] = rollout.quiescent_spec(before)
-        nodes = {"node-id": (17, "ready")}
+    def test_reaped_tasks_require_positive_continuous_watch_proof(self):
+        stopped = baseline()
+        stopped["Spec"] = rollout.quiescent_spec(stopped)
+        observer = Mock(query=Mock(side_effect=[{"ok":True}, {"ok":True,"stopped":True}]))
         with patch.object(rollout, "inspect_service", return_value=stopped), \
                 patch.object(rollout, "service_tasks", return_value=[]), \
-                patch.object(rollout, "node_snapshot", return_value=nodes), \
-                patch.object(rollout, "other_versions", return_value={}):
-            self.assertEqual(rollout.wait_stopped(stopped["Spec"], nodes, {}), stopped)
+                patch.object(rollout, "other_versions", return_value={}), \
+                patch.object(rollout.time, "sleep") as sleep:
+            self.assertEqual(rollout.wait_stopped(stopped["Spec"], observer, {}), stopped)
+            sleep.assert_called_once()
+        observer.query.side_effect = RuntimeError("Swarm watch disconnected")
         with patch.object(rollout, "inspect_service", return_value=stopped), \
-                patch.object(rollout, "service_tasks", return_value=[]), \
-                patch.object(rollout, "node_snapshot", return_value={"node-id": (19, "ready")}), \
-                self.assertRaises(RuntimeError):
-            rollout.wait_stopped(stopped["Spec"], nodes, {})
+                self.assertRaisesRegex(RuntimeError,"disconnected"):
+            rollout.wait_stopped(stopped["Spec"], observer, {})
 
     def test_candidate_scaled_from_zero_accepts_nil_status_only_after_real_convergence(self):
         before = baseline()
