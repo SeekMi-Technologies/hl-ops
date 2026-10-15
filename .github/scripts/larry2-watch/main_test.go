@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"math/big"
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -180,7 +181,12 @@ func TestPrivateUnixControlSocketUsesSwarmKitTLS(t *testing.T) {
 	}
 	server := grpc.NewServer(grpc.Creds(credentials.NewTLS(&tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}, MinVersion: tls.VersionTLS12})))
 	api.RegisterWatchServer(server, ackWatch{})
-	socket := filepath.Join(t.TempDir(), "control.sock")
+	directory, err := os.MkdirTemp("", "l2w-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(directory)
+	socket := filepath.Join(directory, "c.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)
