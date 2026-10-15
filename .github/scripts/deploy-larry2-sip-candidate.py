@@ -195,6 +195,22 @@ def wait_ready(spec, build, others, version_floor, timeout=360):
     return False
 
 
+def runtime_container(container):
+    value = copy.deepcopy(container)
+    # The task projection includes Swarm's 10-second default even when the
+    # service omits its pointer. Explicit zero/custom durations stay distinct.
+    if value.get("StopGracePeriod") is None:
+        value["StopGracePeriod"] = 10_000_000_000
+    dns = value.get("DNSConfig")
+    if isinstance(dns, dict):
+        dns = {key: item for key, item in dns.items() if item not in (None, [])}
+    if dns in (None, {}):
+        value.pop("DNSConfig", None)
+    else:
+        value["DNSConfig"] = dns
+    return value
+
+
 def tasks_ready(service):
     replicas = (service["Spec"].get("Mode", {}).get("Replicated") or {}).get("Replicas")
     if not isinstance(replicas, int) or replicas < 1:
@@ -209,7 +225,8 @@ def tasks_ready(service):
     matches = all(task.get("ServiceID") == service["ID"] and
                task.get("DesiredState") == "running" and
                task.get("Status", {}).get("State") == "running" and
-               task.get("Spec", {}).get("ContainerSpec") == container for task in tasks)
+               runtime_container(task.get("Spec", {}).get("ContainerSpec") or {}) ==
+               runtime_container(container) for task in tasks)
     if not matches:
         for task in tasks:
             actual = task.get("Spec", {}).get("ContainerSpec") or {}

@@ -203,6 +203,18 @@ class RolloutContracts(unittest.TestCase):
         with patch.object(rollout, "docker", side_effect=[b"task-id\n", json.dumps([task]).encode()]):
             self.assertFalse(rollout.tasks_ready(before))
 
+    def test_daemon_defaults_are_equivalent_without_ignoring_runtime_changes(self):
+        before = baseline()["Spec"]["TaskTemplate"]["ContainerSpec"]
+        actual = copy.deepcopy(before)
+        actual.update(StopGracePeriod=10_000_000_000, DNSConfig={"Nameservers": [], "Search": []})
+        self.assertEqual(rollout.runtime_container(before), rollout.runtime_container(actual))
+        for grace in (0, 20_000_000_000):
+            actual["StopGracePeriod"] = grace
+            self.assertNotEqual(rollout.runtime_container(before), rollout.runtime_container(actual))
+        actual["StopGracePeriod"] = 10_000_000_000
+        actual["DNSConfig"] = {"Nameservers": ["192.0.2.1"]}
+        self.assertNotEqual(rollout.runtime_container(before), rollout.runtime_container(actual))
+
     def test_recovery_never_clobbers_external_writer(self):
         before = baseline()
         external = copy.deepcopy(before)
