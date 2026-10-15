@@ -230,7 +230,7 @@ jobs:
           install -m700 .github/scripts/deploy-larry2-sip-candidate.py "$bundle/deploy.py"
           install -m600 orgs/larry2/secrets.enc "$bundle/secrets.enc"
           install -m600 bin/hl-entry.sh "$bundle/hl-entry.sh"
-          install -m700 "$RUNNER_TEMP/larry2-watch" "$bundle/larry2-watch"
+          install -m755 "$RUNNER_TEMP/larry2-watch" "$bundle/larry2-watch"
           export BUNDLE="$bundle"
           python3 - <<'PY'
           import hashlib, json, os
