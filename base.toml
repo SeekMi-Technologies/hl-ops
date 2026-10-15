@@ -99,6 +99,12 @@ pg_max_connections = 300
 pg_reserved_connections = 30
 
 [env]
+# Browser Live is a console capability, independent of phone verification/Twilio.
+# Roll out an app supporting independent browser Live before applying this default.
+# The existing per-org realtime_api_key is needed to start a voice session; without
+# it the console shows setup guidance and remains usable. An org can explicitly opt out.
+HL_WEB_LIVE_ENABLED = "true"
+
 # Model pins + platform defaults — same for all orgs (shared-config quadrant).
 HL_DEEPSEEK_MODEL = "deepseek/deepseek-v4-flash"
 

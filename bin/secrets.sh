@@ -5,6 +5,7 @@
 # manager. Decrypted plaintext only ever lives in a pipe — never written to disk.
 #
 #   secrets.sh shared                 # create/rotate the fleet-wide shared secrets
+#   secrets.sh shared-live            # create the shared Live secret only if absent
 #   secrets.sh org <org>              # create/rotate one org's per-org secrets
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -23,10 +24,16 @@ _apply() {  # $1 = plaintext file (dotenv)  $2 = name prefix ("" for shared, "<o
     local lower_key
     lower_key="$(printf '%s' "$key" | tr '[:upper:]' '[:lower:]')"
     local name="${prefix}${lower_key}"      # e.g. acme_jwt_secret / deepseek_api_key
+    # Shared Live always uses the create-only helper, including during provision.
+    [[ "$name" == realtime_api_key ]] && continue
     # Skip blanks: docker rejects a 0-byte secret, and optional platform keys (langfuse,
     # composio_webhook) are legitimately empty. render.py only wires secrets that exist, so a
     # skipped one is simply absent → the app falls back to its "" default (feature off).
     [[ -z "$val" ]] && { echo "  skip $name (empty — optional/unset)"; continue; }
+    if [[ "$lower_key" == realtime_api_key ]]; then
+      echo "  kept legacy $name (not selected for Live)"
+      continue
+    fi
     # Idempotent + safe when onboarding another org: a docker secret is immutable, so "rotate" =
     # rm + recreate — but swarm refuses to rm a secret a running service mounts. So: if it exists,
     # try to remove; if that fails (in use), keep the existing value. A genuine rotation of an
@@ -49,6 +56,10 @@ case "${1:-}" in
   shared)
     echo "materializing shared secrets"
     _apply <($SOPS_DEC "$HERE/shared/secrets.enc") ""
+    python3 "$HERE/bin/ensure-shared-live-secret.py"
+    ;;
+  shared-live)
+    python3 "$HERE/bin/ensure-shared-live-secret.py"
     ;;
   org)
     org="${2:?usage: secrets.sh org <org>}"
@@ -60,5 +71,5 @@ case "${1:-}" in
     echo "materializing fleet-bot secrets"
     _apply <($SOPS_DEC "$HERE/bot/secrets.enc") ""
     ;;
-  *) echo "usage: secrets.sh {shared|org <org>|bot}" >&2; exit 2 ;;
+  *) echo "usage: secrets.sh {shared|shared-live|org <org>|bot}" >&2; exit 2 ;;
 esac

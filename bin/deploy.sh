@@ -70,6 +70,9 @@ fi
 
 # Refresh secrets (a config/secret edit may have changed them; no-op if unchanged in effect).
 "$HERE/bin/secrets.sh" org "$ORG"
+# First adoption of shared Live also works for existing orgs. This narrow operation
+# only creates an absent secret; it never rotates this or any other shared key.
+"$HERE/bin/secrets.sh" shared-live
 
 # The org's artifact blob store, BEFORE render: render.py sets HL_BLOB_BUCKET only for an
 # org whose keys exist, so the keys have to be there when PRESENT_SECRETS is read. A no-op
