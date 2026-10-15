@@ -28,7 +28,11 @@ service-event fence. The observer must receive that exact Service.Meta.Version
 before accepting termination. Batch and follower Watch messages may omit their
 commit Version; their task/node events are still processed.
 The static Linux observer is built/tested without production secrets and fingerprinted
-before execution; no manager package, service, port or worker access is added. This
+before execution. A temporary root container mounts only the socket file and observer
+binary read-only; its network is disabled, capabilities dropped and resources bounded.
+This permits the Docker-authorized SSH operator to access the root-owned local socket
+without changing host permissions. No manager package, service, port or worker access
+is added; the invocation removes its own temporary container. This
 closes the old-writer race before the new
 runtime can recover historical work with changed semantics. Only then is the candidate
 started at the original replica count. No record is settled, rewritten or discarded by

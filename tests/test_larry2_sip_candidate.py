@@ -159,6 +159,29 @@ class RolloutContracts(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError,"disconnected"):
             rollout.wait_stopped(stopped["Spec"], observer, {})
 
+    def test_control_socket_is_a_narrow_readonly_mount_with_root_access(self):
+        identity = json.dumps([1,2]).encode()
+        with patch.object(rollout,"docker",side_effect=[b"/docker-root\n",identity,identity,identity]) as call:
+            socket = rollout.control_socket("pinned-baseline-image")
+        self.assertEqual(socket,"/run/docker/swarm/control.sock")
+        for args in call.call_args_list[1:]:
+            values=args.args
+            self.assertIn("none",values)
+            self.assertIn("--read-only",values)
+            self.assertIn("ALL",values)
+            self.assertIn("no-new-privileges",values)
+            self.assertIn("0:0",values)
+            self.assertIn("pinned-baseline-image",values)
+            mount=values[values.index("--mount")+1]
+            self.assertTrue(mount.endswith("/control.sock,target=/control.sock,readonly"))
+
+    def test_missing_or_ambiguous_control_sockets_refuse(self):
+        for result in ([RuntimeError("not available")]*3,
+                       [b"[1,2]",b"[2,3]",b"[1,2]"]):
+            with patch.object(rollout,"docker",side_effect=[b"/docker-root\n"]+result), \
+                    self.assertRaisesRegex(RuntimeError,"unavailable or ambiguous"):
+                rollout.control_socket("pinned-baseline-image")
+
     def test_candidate_scaled_from_zero_accepts_nil_status_only_after_real_convergence(self):
         before = baseline()
         current = copy.deepcopy(before)

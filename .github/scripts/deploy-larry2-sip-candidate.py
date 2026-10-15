@@ -7,7 +7,6 @@ import json
 import os
 import re
 import select
-import stat
 import subprocess
 import sys
 import time
@@ -274,20 +273,49 @@ def quiescent_spec(before):
     return spec
 
 
+OBSERVER_LIMITS = ["--network", "none", "--read-only", "--cap-drop", "ALL",
+                   "--security-opt", "no-new-privileges", "--user", "0:0",
+                   "--memory", "128m", "--cpus", "0.5", "--pids-limit", "64"]
+
+
+def control_socket(image):
+    # The SSH operator may use Docker but cannot stat root-owned Swarm paths.
+    # Ask the existing daemon using narrow read-only socket-file mounts only.
+    root = docker("info", "--format", "{{.DockerRootDir}}").decode().strip()
+    require(root.startswith("/") and "\x00" not in root and "," not in root,
+            "Docker root unavailable")
+    script = ("import json,os,stat; s=os.stat('/control.sock'); "
+              "assert stat.S_ISSOCK(s.st_mode); print(json.dumps([s.st_dev,s.st_ino]))")
+    found = {}
+    for socket in (root + "/swarm/control.sock", "/var/run/docker/swarm/control.sock",
+                   "/run/docker/swarm/control.sock"):
+        args = ["run", "--rm"] + OBSERVER_LIMITS + ["--mount",
+                "type=bind,source=" + socket + ",target=/control.sock,readonly",
+                "--entrypoint", "python", image, "-c", script]
+        try:
+            identity = json.loads(docker(*args, timeout=30))
+        except (RuntimeError, ValueError):
+            continue
+        require(isinstance(identity, list) and len(identity) == 2 and
+                all(type(value) is int and value >= 0 for value in identity),
+                "Invalid socket metadata")
+        found[tuple(identity)] = socket
+    require(len(found) == 1, "Swarm local control socket unavailable or ambiguous")
+    return next(iter(found.values()))
+
+
 class Observer:
-    """Manager-local read-only gRPC subscription, established before any CAS."""
-    def __init__(self, binary, service_id):
-        root = docker("info", "--format", "{{.DockerRootDir}}").decode().strip()
-        require(root.startswith("/") and "\x00" not in root, "Docker root unavailable")
-        sockets = {path.resolve() for path in (
-            Path("/var/run/docker/swarm/control.sock"),
-            Path("/run/docker/swarm/control.sock"),
-            Path(root) / "swarm/control.sock") if path.exists() and stat.S_ISSOCK(path.stat().st_mode)}
-        require(len(sockets) == 1, "Swarm local control socket unavailable or ambiguous")
-        self.process = subprocess.Popen(
-            [str(binary), str(next(iter(sockets))), service_id],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            bufsize=0)
+    """Read-only local RPC in a temporary restricted container, ACK before any CAS."""
+    def __init__(self, binary, service_id, image):
+        socket = control_socket(image)
+        require(binary.is_absolute() and "," not in str(binary), "Invalid observer path")
+        self.name = "larry2-sip-watch-" + uuid.uuid4().hex
+        args = ["docker", "run", "--rm", "-i", "--name", self.name] + OBSERVER_LIMITS + [
+            "--mount", "type=bind,source=" + socket + ",target=/control.sock,readonly",
+            "--mount", "type=bind,source=" + str(binary) + ",target=/observer,readonly",
+            "--entrypoint", "/observer", image, "/control.sock", service_id]
+        self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, bufsize=0)
         try:
             result = self.read(15)
             require(result == {"ok": True, "ready": True}, "Swarm watch not acknowledged")
@@ -332,6 +360,11 @@ class Observer:
                 self.process.wait(timeout=5)
         self.process.stdin.close()
         self.process.stdout.close()
+        # Only this invocation's named temporary observer is cleaned up.
+        try:
+            docker("rm", "-f", self.name, timeout=15)
+        except RuntimeError:
+            pass  # --rm may have already removed it.
 
 
 def wait_stopped(spec, observer, others, timeout=120):
@@ -487,7 +520,7 @@ def main(payload_path):
     require_idle(docker(*probe, env=db_env, timeout=180))
     require(inspect_service() == before and other_versions() == others,
             "Service state changed during preflight")
-    observer = Observer(binary, before["ID"])
+    observer = Observer(binary, before["ID"], payload["expected"])
     if payload["mode"] == "preflight":
         observer.close()
         print("PASS: Larry2 schema compatible; no service update")
