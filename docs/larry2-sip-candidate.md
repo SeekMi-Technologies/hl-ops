@@ -19,7 +19,7 @@ All other service versions are compared before/after the rollout.
 Before any update, read-only aggregate queries require zero open tasks, pending approvals
 and retryable outbox rows, plus enabled consent-bound automations. Larry2 then scales to
 zero; actual task snapshots must establish termination before these queries repeat.
-A manager-local read-only SwarmKit Watch stream acknowledges its subscription before
+A manager-local read-only SwarmKit Watch stream over TLS on the private Unix socket acknowledges its subscription before
 any update, retains terminal task evidence through reaping, and observes all node
 transitions. Only allocator attachment/version/timestamp changes are tolerated;
 node liveness, identity/spec changes, orphaning, stream loss and unconfirmed removals

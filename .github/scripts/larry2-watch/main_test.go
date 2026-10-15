@@ -2,9 +2,18 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"github.com/gogo/protobuf/proto"
 	"github.com/moby/swarmkit/v2/api"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+	"math/big"
+	"net"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -147,5 +156,51 @@ func TestNilBatchWaitsForExactServiceFence(t *testing.T) {
 	e.apply(&api.WatchMessage{Events: []*api.WatchMessage_Event{{Action: api.WatchActionKindUpdate, Object: &api.Object{Object: &api.Object_Service{Service: &api.Service{ID: "larry2", Meta: api.Meta{Version: api.Version{Index: 30}}}}}}}})
 	if ready, bad := e.status(30); !ready || bad != "" {
 		t.Fatal("exact service fence not accepted")
+	}
+}
+
+type ackWatch struct{}
+
+func (ackWatch) Watch(_ *api.WatchRequest, stream api.Watch_WatchServer) error {
+	if err := stream.Send(&api.WatchMessage{}); err != nil {
+		return err
+	}
+	<-stream.Context().Done()
+	return nil
+}
+func TestPrivateUnixControlSocketUsesSwarmKitTLS(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := grpc.NewServer(grpc.Creds(credentials.NewTLS(&tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}, MinVersion: tls.VersionTLS12})))
+	api.RegisterWatchServer(server, ackWatch{})
+	socket := filepath.Join(t.TempDir(), "control.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	defer server.Stop()
+	go func() { _ = server.Serve(listener) }()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	conn, err := dialLocal(ctx, socket)
+	if err != nil {
+		t.Fatal("TLS local control dial failed")
+	}
+	defer conn.Close()
+	stream, err := api.NewWatchClient(conn).Watch(ctx, &api.WatchRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack, err := stream.Recv()
+	if err != nil || ack == nil || len(ack.Events) != 0 {
+		t.Fatal("TLS watch ACK failed")
 	}
 }

@@ -4,6 +4,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +17,7 @@ import (
 	"github.com/gogo/protobuf/proto"
 	"github.com/moby/swarmkit/v2/api"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/credentials"
 )
 
 type record struct {
@@ -176,6 +177,17 @@ func awaitFence(ctx context.Context, e *evidence, floor uint64) response {
 	}
 }
 
+func dialLocal(ctx context.Context, socket string) (*grpc.ClientConn, error) {
+	// SwarmKit node.initManagerConnection uses TLS on its private Unix socket.
+	// Trust comes from the root-owned socket bind and exact service identity,
+	// matching the daemon client without reading manager certificates.
+	return grpc.DialContext(ctx, "passthrough:///local-control",
+		grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12})),
+		grpc.WithBlock(), grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		}))
+}
+
 func observe(socket, serviceID string) error {
 	if !regexp.MustCompile(`^[a-z0-9]{20,32}$`).MatchString(serviceID) {
 		return errors.New("invalid service")
@@ -184,11 +196,7 @@ func observe(socket, serviceID string) error {
 	defer cancel()
 	dialCtx, dialCancel := context.WithTimeout(ctx, 10*time.Second)
 	defer dialCancel()
-	conn, err := grpc.DialContext(dialCtx, "passthrough:///local-control",
-		grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithBlock(),
-		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-		}))
+	conn, err := dialLocal(dialCtx, socket)
 	if err != nil {
 		return errors.New("dial_unavailable")
 	}
