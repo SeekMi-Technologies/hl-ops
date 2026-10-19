@@ -44,9 +44,9 @@ HL_REALTIME_TRACE_MODE = "redacted"
 HL_REALTIME_AUDIO_RECORDING_ENABLED = "true"
 # Realtime model for phone and browser Live (A/B baseline against Larry-2's gpt-live-1 web Live).
 HL_REALTIME_MODEL = "gpt-realtime-2.1"
-# Male voice; the assistant introduces itself as Larry on calls.
+# Male voice; the assistant introduces itself as Stevin on calls.
 HL_REALTIME_VOICE = "cedar"
-HL_PHONE_ASSISTANT_NAME = "Larry"
+HL_PHONE_ASSISTANT_NAME = "Stevin"
 # Names the voice misreads (multi-reading characters): 珩 is héng, not háng/xíng.
 HL_REALTIME_NAME_PRONUNCIATIONS = '{"王梓珩": "Wáng Zǐhéng", "梓珩": "Zǐhéng"}'
 # Browser Live from the console (/live): same bridge, Realtime session, recording and

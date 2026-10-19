@@ -104,6 +104,9 @@ pg_reserved_connections = 30
 # The existing per-org realtime_api_key is needed to start a voice session; without
 # it the console shows setup guidance and remains usable. An org can explicitly opt out.
 HL_WEB_LIVE_ENABLED = "true"
+# Use the same voice and assistant name for browser and phone Live.
+HL_REALTIME_VOICE = "cedar"
+HL_PHONE_ASSISTANT_NAME = "Stevin"
 
 # Model pins + platform defaults — same for all orgs (shared-config quadrant).
 HL_DEEPSEEK_MODEL = "deepseek/deepseek-v4-flash"
