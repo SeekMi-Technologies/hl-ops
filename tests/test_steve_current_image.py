@@ -13,12 +13,17 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.mark.parametrize("org,current,requested,expected", [
     ("steve", "registry/app@sha256:abc", "CURRENT", "registry/app@sha256:abc"),
     ("steve", "registry/app:release@sha256:abc", "CURRENT", "registry/app:release@sha256:abc"),
+    ("acme", "registry/app@sha256:abc", "CURRENT", "registry/app@sha256:abc"),
+    ("acme", "registry/app:release@sha256:abc", "CURRENT", "registry/app:release@sha256:abc"),
+    ("larry1", "registry/app:release@sha256:abc", "CURRENT", "registry/app:release"),
     ("other", "registry/app:release@sha256:abc", "CURRENT", "registry/app:release"),
     ("other", "registry/app@sha256:abc", "CURRENT", "registry/app"),
     ("steve", "", "CURRENT", None),
+    ("acme", "", "CURRENT", None),
     ("steve", "registry/app:old", "registry/app:new", "registry/app:new"),
+    ("acme", "registry/app:old", "registry/app:new", "registry/app:new"),
 ])
-def test_config_deploy_keeps_steve_digest_and_other_org_behavior(tmp_path, org, current, requested, expected):
+def test_config_deploy_keeps_acme_steve_digests_and_other_org_behavior(tmp_path, org, current, requested, expected):
     workflow = yaml.safe_load((ROOT / ".github/workflows/deploy.yml").read_text())
     step = next(s for s in workflow["jobs"]["deploy"]["steps"] if s.get("name") == "Deploy over SSH")
     script = re.sub(r"\$\{\{.*?\}\}", "fixture", step["run"])
