@@ -26,6 +26,27 @@ def service_spec():
 
 
 class TransitionContracts(unittest.TestCase):
+    def test_acme_placement_repair_preserves_capability_constraints_and_other_fields(self):
+        spec=service_spec()
+        spec['Name']='acme_core'
+        spec['TaskTemplate']['Placement']={'Constraints':['node.role==worker','node.labels.landlock==true']}
+        spec['UpdateConfig']['Order']='start-first'
+        spec['RollbackConfig']={'Order':'start-first','FailureAction':'pause'}
+        before=copy.deepcopy(spec)
+        candidate=transition.pin_acme_for_repair(spec,'healthy-node')
+        self.assertEqual(spec,before)
+        self.assertEqual(candidate['TaskTemplate']['Placement']['Constraints'],[
+            'node.role==worker','node.hostname==healthy-node','node.labels.landlock==true'])
+        self.assertEqual(candidate['UpdateConfig']['Order'],'stop-first')
+        self.assertEqual(candidate['RollbackConfig']['Order'],'stop-first')
+        self.assertEqual(transition.pin_acme_for_repair(candidate,'healthy-node'),candidate)
+        candidate['TaskTemplate']['Placement']=before['TaskTemplate']['Placement']
+        candidate['UpdateConfig']=before['UpdateConfig']
+        candidate['RollbackConfig']=before['RollbackConfig']
+        self.assertEqual(candidate,before)
+        with self.assertRaises(RuntimeError):
+            transition.pin_acme_for_repair(transition.pin_acme_for_repair(spec,'healthy-node'),'other-node')
+
     def test_acme_task_guard_queries_the_acme_service_instead_of_larry2(self):
         spec=service_spec()
         spec['Name']='acme_core'
