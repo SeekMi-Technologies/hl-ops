@@ -17,7 +17,13 @@ SOPS_DEC="sops --decrypt --input-type dotenv --output-type dotenv"
 # key=value ... from a decrypted dotenv-style file → docker secret named per arg2 prefix.
 _apply() {  # $1 = plaintext file (dotenv)  $2 = name prefix ("" for shared, "<org>_" per org)
   local plain="$1" prefix="$2"
-  while IFS='=' read -r key val; do
+  local line key val
+  # Splitting with read's IFS drops a single trailing '=' (base64 padding).
+  # Read the complete line, then split only at its first equals sign.
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" == *=* ]] || continue
+    key="${line%%=*}"
+    val="${line#*=}"
     [[ -z "$key" || "$key" == \#* ]] && continue
     # macOS operator machines still ship Bash 3.2, which has no `${key,,}` case
     # expansion. Keep this hot path portable across operator macOS and manager Linux.

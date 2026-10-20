@@ -73,6 +73,39 @@ esac
     assert "new-admin" not in recorded
 
 
+@pytest.mark.parametrize("value", [
+    "whsec_c3ludGhldGljLWtleQ=",
+    "whsec_c3ludGhldGljLWtleQ==",
+    "embedded=equals=value=",
+    r"literal\backslash=",
+    "surrounding spaces = ",
+])
+@pytest.mark.parametrize("newline", ["\n", ""])
+def test_materialized_secret_preserves_exact_dotenv_value(tmp_path, value, newline):
+    output = tmp_path / "secret-bytes"
+    _executable(tmp_path / "sops", '#!/bin/bash\nprintf "%s" "$SOPS_PAYLOAD"\n')
+    _executable(tmp_path / "docker", '''#!/bin/bash
+set -eu
+case "$1 $2" in
+  "secret inspect") exit 1 ;;
+  "secret create")
+    [[ "$3" == acme_phone_sip_webhook_secret ]]
+    cat > "$SECRET_OUTPUT" ;;
+  *) exit 90 ;;
+esac
+''')
+    result = subprocess.run(
+        ["bash", "bin/secrets.sh", "org", "acme"], cwd=ROOT,
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}",
+             "SOPS_PAYLOAD": "phone_sip_webhook_secret=" + value + newline,
+             "SECRET_OUTPUT": str(output)},
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert output.read_bytes() == value.encode()
+    assert value not in result.stdout + result.stderr
+
+
 @pytest.mark.parametrize('name,variable', [
     ('realtime_api_key', 'HL_REALTIME_API_KEY'),
     ('participation_api_key', 'HL_PARTICIPATION_API_KEY'),
