@@ -98,7 +98,7 @@ print(json.dumps(out,sort_keys=True))
         require(env.get(source), "Database coordinates unavailable")
         args.extend(["-e", key + "=" + env[source]])
     args.extend([service["Spec"]["TaskTemplate"]["ContainerSpec"]["Image"], "-c", code])
-    return json.loads(control.docker(*args, env=dict(os.environ, PGPASSWORD=secrets["pg_password"]), timeout=60))
+    return json.loads(control.docker(*args, env=dict(os.environ, PGPASSWORD=secrets["pg_password"]), timeout=180))
 
 
 def patch_voice(spec):
@@ -159,6 +159,7 @@ def main(payload_path):
                             "HL_PHONE_PUBLIC_ORIGIN", "HL_PHONE_NUMBER", "HL_REALTIME_MODEL", "HL_LIVE_MODEL"}
     summaries = {}
     for org, service in services.items():
+        print("PHASE: read-only database counts for " + org, flush=True)
         container = service["Spec"]["TaskTemplate"]["ContainerSpec"]
         env = control.env_map(container)
         summaries[org] = {"image": container["Image"], "version": service["Version"]["Index"],

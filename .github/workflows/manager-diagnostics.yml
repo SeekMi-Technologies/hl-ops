@@ -55,7 +55,10 @@ jobs:
               -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
               'work=$(mktemp -d /tmp/stevin-phone.XXXXXX); trap '\''rm -rf "$work"'\'' EXIT; \
                tar -xf - -C "$work"; python3 "$work/rollout.py" "$work/payload.json"' \
-            > "$bundle/result"
+            > "$bundle/result" || {
+              [[ "$MODE" == prepare-acme-secret ]] || cat "$bundle/result"
+              exit 1
+            }
           if [[ "$MODE" == prepare-acme-secret ]]; then
             test -s "$bundle/result"
             mv "$bundle/result" orgs/acme/secrets.enc
