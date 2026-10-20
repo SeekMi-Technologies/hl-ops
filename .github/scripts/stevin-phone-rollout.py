@@ -262,6 +262,12 @@ def diagnose_provider_config(control, directory, age_key, source, target):
                 'error':str(t.get('Status',{}).get('Err','')).split('?')[0][:1200],
                 'exit_code':t.get('Status',{}).get('ContainerStatus',{}).get('ExitCode'),
                 'updated_at':t.get('UpdatedAt')} for t in tasks]
+            node_ids=sorted({t['NodeID'] for t in tasks if t.get('NodeID')})
+            nodes=json.loads(control.docker('node','inspect',*node_ids)) if node_ids else []
+            result['acme_nodes']=[{'id':n['ID'],'hostname':n['Description']['Hostname'],
+                'memory_bytes':n['Description'].get('Resources',{}).get('MemoryBytes'),
+                'state':n.get('Status',{}).get('State'),'availability':n['Spec'].get('Availability'),
+                'landlock':n['Spec'].get('Labels',{}).get('landlock')} for n in nodes]
             previous=current.get('PreviousSpec')
             if previous:
                 expected=replace_acme_signing_mount(previous,mounts[0]['SecretID'],mounts[0]['SecretName'])
@@ -351,6 +357,22 @@ def acme_tasks_ready(control, service):
         and control.runtime_container(t.get('Spec',{}).get('ContainerSpec',{}))==expected for t in tasks)
 
 
+def pin_acme_for_repair(spec, hostname):
+    require(spec['Name']=='acme_core','Wrong placement repair service')
+    require(re.fullmatch(r'[A-Za-z0-9._-]+',hostname),'Invalid repair hostname')
+    candidate=copy.deepcopy(spec)
+    placement=candidate['TaskTemplate'].setdefault('Placement',{})
+    constraints=list(placement.get('Constraints',[]))
+    pins=[c for c in constraints if c.startswith('node.hostname==')]
+    require(not pins or pins==['node.hostname=='+hostname],'Existing Acme pin differs')
+    if not pins:
+        constraints.insert(1 if constraints and constraints[0].startswith('node.role') else 0,'node.hostname=='+hostname)
+    placement['Constraints']=constraints
+    candidate['UpdateConfig']['Order']='stop-first'
+    candidate['RollbackConfig']['Order']='stop-first'
+    return candidate
+
+
 def repair_acme_signing_secret(control, target):
     """Preserve the provider key bytes; change only Acme's signing-secret mount."""
     before=inspect(control,'acme')
@@ -368,7 +390,12 @@ def repair_acme_signing_secret(control, target):
     require(len(slots)==1 and slots[0]['SecretName']==canonical,'Unexpected Acme signing source')
     old_id=slots[0]['SecretID']
     temporary=canonical+'_repair_'+digest[:12]
-    require(not control.docker('secret','ls','--filter','name='+temporary,'--format','{{.Name}}').decode().strip(),'Repair secret already exists; inspect before retrying')
+    running=[t for t in control.service_tasks(before) if t.get('DesiredState')=='running' and t.get('Status',{}).get('State')=='running']
+    require(len(running)==1,'Ambiguous current Acme node')
+    node=json.loads(control.docker('node','inspect',running[0]['NodeID']))[0]
+    require(node.get('Status',{}).get('State')=='ready' and node['Spec'].get('Availability')=='active','Current Acme node unavailable')
+    require(node['Spec'].get('Labels',{}).get('landlock')=='true','Current Acme node lacks Landlock')
+    hostname=node['Description']['Hostname']
     def create(name):
         return control.docker('secret','create','--label','hl.org=acme','--label',
                   'hl.signing.sha256='+digest,name,'-',data=signing).decode().strip()
@@ -384,8 +411,14 @@ def repair_acme_signing_secret(control, target):
                 return current
             time.sleep(3)
         raise RuntimeError('Acme repair convergence timeout')
-    temporary_id=create(temporary)
-    candidate=replace_acme_signing_mount(before['Spec'],temporary_id,temporary)
+    if control.docker('secret','ls','--filter','name='+temporary,'--format','{{.Name}}').decode().strip():
+        metadata=json.loads(control.docker('secret','inspect',temporary))[0]
+        require(metadata['Spec'].get('Labels',{}).get('hl.signing.sha256')==digest,'Existing repair secret differs')
+        temporary_id=metadata['ID']
+    else:
+        temporary_id=create(temporary)
+    placement_spec=pin_acme_for_repair(before['Spec'],hostname)
+    candidate=replace_acme_signing_mount(placement_spec,temporary_id,temporary)
     print('PHASE: Acme signing secret temporary source; all other spec fields retained',flush=True)
     try:
         require(inspect(control,'acme')==before,'Acme changed before repair')
@@ -417,10 +450,11 @@ def repair_acme_signing_secret(control, target):
         raise RuntimeError('Canonical repair incomplete; correct temporary source retained')
     control.docker('secret','rm',temporary_id)
     require(inspect(control,'larry1')['Version']['Index']==54748,'Protected Larry1 changed')
-    require(replace_acme_signing_mount(final['Spec'],old_id,canonical)==before['Spec'],'Unexpected Acme spec change')
+    require(replace_acme_signing_mount(final['Spec'],old_id,canonical)==placement_spec,'Unexpected Acme spec change')
     print(json.dumps({'acme_signing_repair':'complete','acme_version':final['Version']['Index'],
         'image':final['Spec']['TaskTemplate']['ContainerSpec']['Image'],'canonical_source':canonical,
-        'protected_larry1_version':54748,'only_changed_field':'SIP signing secret source id',
+        'protected_larry1_version':54748,'acme_node_hostname':hostname,
+        'only_changed_fields':['SIP signing secret source id','Acme node pin','Acme stop-first order'],
         'provider_key_not_rotated':True,'additional_callback_tests':0},sort_keys=True),flush=True)
 
 
