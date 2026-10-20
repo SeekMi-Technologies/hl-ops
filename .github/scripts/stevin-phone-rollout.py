@@ -179,7 +179,7 @@ def main(payload_path):
         healthy(org)
     safe_keys = set(VOICE) | {"HL_PHONE_VERIFICATION_ENABLED", "HL_PHONE_LIVE_ENABLED", "HL_PHONE_SIP_ENABLED",
                             "HL_PHONE_PUBLIC_ORIGIN", "HL_PHONE_NUMBER", "HL_REALTIME_MODEL", "HL_LIVE_MODEL",
-                            "HL_PHONE_SIP_URI"}
+                            "HL_PHONE_SIP_URI", "HL_WEB_LIVE_ENABLED"}
     summaries = {}
     for org, service in services.items():
         print("PHASE: read-only database counts for " + org, flush=True)
