@@ -238,6 +238,12 @@ def diagnose_provider_config(control, directory, age_key, source, target):
         digest=hashlib.sha256(values['phone_sip_webhook_secret'].encode()).hexdigest()
         result['signing_mounts'][org]={'name':metadata['Spec']['Name'],'created_at':metadata.get('CreatedAt'),
                   'legacy_digest_label_matches_config':labels.get('hl.larry2.sip.sha256')==digest if 'hl.larry2.sip.sha256' in labels else None}
+        entries=[m for m in container.get('Configs',[]) if m.get('File',{}).get('Name')=='/usr/local/bin/hl-entry.sh']
+        require(len(entries)==1,'Entrypoint config unavailable')
+        entry=json.loads(control.docker('config','inspect',entries[0]['ConfigID']))[0]
+        shim=base64.b64decode(entry['Spec']['Data'])
+        result['signing_mounts'][org]['entrypoint_config']=entry['Spec']['Name']
+        result['signing_mounts'][org]['entrypoint_exports_sip_secret']=b'phone_sip_webhook_secret:HL_PHONE_SIP_WEBHOOK_SECRET' in shim
     names=control.docker('service','ls','--format','{{.Name}}').decode().splitlines()
     for name in names:
         if 'traefik' not in name.lower():
