@@ -25,6 +25,22 @@ def service_spec():
 
 
 class TransitionContracts(unittest.TestCase):
+    def test_acme_signing_repair_preserves_every_other_service_field(self):
+        before=service_spec()
+        before['Name']='acme_core'
+        before['TaskTemplate']['ContainerSpec']['Secrets'].append({
+            'SecretID':'old-signing-id','SecretName':'acme_phone_sip_webhook_secret',
+            'File':{'Name':'phone_sip_webhook_secret','UID':'0','GID':'0','Mode':292}})
+        original=copy.deepcopy(before)
+        updated=transition.replace_acme_signing_mount(before,'new-id','acme_phone_sip_webhook_secret_repair')
+        self.assertEqual(before,original)
+        restored=transition.replace_acme_signing_mount(updated,'old-signing-id','acme_phone_sip_webhook_secret')
+        self.assertEqual(restored,before)
+        with self.assertRaises(RuntimeError):
+            transition.replace_acme_signing_mount(service_spec(),'new-id','acme_phone_sip_webhook_secret')
+        with self.assertRaises(RuntimeError):
+            transition.replace_acme_signing_mount(before,'new-id','larry1_phone_sip_webhook_secret')
+
     def test_voice_patch_keeps_image_sip_mounts_secrets_and_all_other_settings(self):
         old = service_spec()
         before = copy.deepcopy(old)

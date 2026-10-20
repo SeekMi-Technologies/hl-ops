@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.parse
 import urllib.request
 import urllib.error
@@ -307,6 +308,90 @@ def patch_voice(spec):
     return target
 
 
+def replace_acme_signing_mount(spec, secret_id, secret_name):
+    require(spec['Name']=='acme_core','Wrong signing repair service')
+    require(secret_name.startswith('acme_phone_sip_webhook_secret'),'Wrong signing repair secret')
+    candidate=copy.deepcopy(spec)
+    slots=[s for s in candidate['TaskTemplate']['ContainerSpec'].get('Secrets',[])
+           if s.get('File',{}).get('Name')=='phone_sip_webhook_secret']
+    require(len(slots)==1,'Ambiguous signing repair mount')
+    slots[0].update(SecretID=secret_id,SecretName=secret_name)
+    return candidate
+
+
+def repair_acme_signing_secret(control, target):
+    """Preserve the provider key bytes; change only Acme's signing-secret mount."""
+    before=inspect(control,'acme')
+    require(control.tasks_ready(before),'Acme not converged')
+    healthy('acme')
+    require(inspect(control,'larry1')['Version']['Index']==54748,'Protected Larry1 changed')
+    require(db_counts(control,before,target).get('active_phone_calls',0)==0,'Acme has an active call')
+    signing=target['phone_sip_webhook_secret'].encode()
+    require(signing.startswith(b'whsec_'),'Invalid signing format')
+    base64.b64decode(signing[len(b'whsec_'):],validate=True)
+    digest=hashlib.sha256(signing).hexdigest()
+    canonical='acme_phone_sip_webhook_secret'
+    slots=[s for s in before['Spec']['TaskTemplate']['ContainerSpec']['Secrets']
+           if s.get('File',{}).get('Name')=='phone_sip_webhook_secret']
+    require(len(slots)==1 and slots[0]['SecretName']==canonical,'Unexpected Acme signing source')
+    old_id=slots[0]['SecretID']
+    temporary=canonical+'_repair_'+digest[:12]
+    require(not control.docker('secret','ls','--filter','name='+temporary,'--format','{{.Name}}').decode().strip(),'Repair secret already exists; inspect before retrying')
+    def create(name):
+        return control.docker('secret','create','--label','hl.org=acme','--label',
+                  'hl.signing.sha256='+digest,name,'-',data=signing).decode().strip()
+    def wait(spec):
+        deadline=time.monotonic()+330
+        while time.monotonic()<deadline:
+            current=inspect(control,'acme')
+            require(current['Spec']==spec,'Acme changed outside repair')
+            state=current.get('UpdateStatus',{}).get('State','')
+            require(state not in ('paused','rollback_started','rollback_paused','rollback_completed'),'Acme repair rollout failed')
+            if state in ('','completed') and control.tasks_ready(current):
+                healthy('acme')
+                return current
+            time.sleep(3)
+        raise RuntimeError('Acme repair convergence timeout')
+    temporary_id=create(temporary)
+    candidate=replace_acme_signing_mount(before['Spec'],temporary_id,temporary)
+    print('PHASE: Acme signing secret temporary source; all other spec fields retained',flush=True)
+    try:
+        require(inspect(control,'acme')==before,'Acme changed before repair')
+        control.update(before,candidate)
+        current=wait(candidate)
+    except Exception:
+        current=inspect(control,'acme')
+        if current['Spec']==candidate:
+            control.update(current,before['Spec'])
+            wait(before['Spec'])
+        raise
+    # Acme is healthy with the full key and the old canonical object is unused.
+    # Keep the temporary correct source available until the canonical roll succeeds.
+    metadata=json.loads(control.docker('secret','inspect',canonical))[0]
+    require(metadata['ID']==old_id,'Canonical signing object changed externally')
+    control.docker('secret','rm',old_id)
+    corrected_id=create(canonical)
+    final_spec=replace_acme_signing_mount(current['Spec'],corrected_id,canonical)
+    print('PHASE: canonical Acme signing source recreated with exact configured bytes',flush=True)
+    try:
+        require(inspect(control,'acme')==current,'Acme changed before canonical repair')
+        control.update(current,final_spec)
+        final=wait(final_spec)
+    except Exception:
+        current=inspect(control,'acme')
+        if current['Spec']==final_spec:
+            control.update(current,candidate)
+            wait(candidate)
+        raise RuntimeError('Canonical repair incomplete; correct temporary source retained')
+    control.docker('secret','rm',temporary_id)
+    require(inspect(control,'larry1')['Version']['Index']==54748,'Protected Larry1 changed')
+    require(replace_acme_signing_mount(final['Spec'],old_id,canonical)==before['Spec'],'Unexpected Acme spec change')
+    print(json.dumps({'acme_signing_repair':'complete','acme_version':final['Version']['Index'],
+        'image':final['Spec']['TaskTemplate']['ContainerSpec']['Image'],'canonical_source':canonical,
+        'protected_larry1_version':54748,'only_changed_field':'SIP signing secret source id',
+        'provider_key_not_rotated':True,'additional_callback_tests':0},sort_keys=True),flush=True)
+
+
 def prepare_secret(control, directory, age_key, source, target, include_sip=False):
     require(source.get("twilio_auth_token"), "Larry2 Twilio credential missing")
     require(not target.get("twilio_auth_token") or target["twilio_auth_token"] == source["twilio_auth_token"],
@@ -341,10 +426,13 @@ def main(payload_path):
     require(set(payload) == {"mode", "sops_age_key"}, "Invalid payload")
     mode, age_key = payload["mode"], payload["sops_age_key"]
     require(mode in ("preflight", "prepare-acme-secret", "prepare-acme-sip-secret",
-                     "provider-project-check", "deploy-larry2", "switch-twilio", "diagnose-acme-call", "diagnose-provider-config", "probe-acme-webhook"), "Invalid mode")
+                     "provider-project-check", "deploy-larry2", "switch-twilio", "diagnose-acme-call", "diagnose-provider-config", "probe-acme-webhook", "repair-acme-signing-secret"), "Invalid mode")
     control = load_control(directory)
     source = decrypt(control, directory / "larry2.enc", age_key)
     target = decrypt(control, directory / "acme.enc", age_key)
+    if mode == 'repair-acme-signing-secret':
+        repair_acme_signing_secret(control,target)
+        return
     if mode == 'probe-acme-webhook':
         probe_acme_webhook(control,directory,age_key)
         return
