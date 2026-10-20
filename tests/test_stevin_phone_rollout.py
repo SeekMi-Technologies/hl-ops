@@ -3,6 +3,7 @@ import copy
 import importlib.util
 import json
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -25,6 +26,22 @@ def service_spec():
 
 
 class TransitionContracts(unittest.TestCase):
+    def test_acme_task_guard_queries_the_acme_service_instead_of_larry2(self):
+        spec=service_spec()
+        spec['Name']='acme_core'
+        service={'ID':'acme-id','Spec':spec}
+        task={'ServiceID':'acme-id','DesiredState':'running','Status':{'State':'running'},
+              'Spec':{'ContainerSpec':copy.deepcopy(spec['TaskTemplate']['ContainerSpec'])}}
+        queried=[]
+        def read(current):
+            queried.append(current['ID'])
+            return [task]
+        control=SimpleNamespace(service_tasks=read,runtime_container=lambda x:x)
+        self.assertTrue(transition.acme_tasks_ready(control,service))
+        self.assertEqual(queried,['acme-id'])
+        task['ServiceID']='larry2-id'
+        self.assertFalse(transition.acme_tasks_ready(control,service))
+
     def test_acme_signing_repair_preserves_every_other_service_field(self):
         before=service_spec()
         before['Name']='acme_core'

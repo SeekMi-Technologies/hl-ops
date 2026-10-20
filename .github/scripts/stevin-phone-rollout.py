@@ -319,10 +319,20 @@ def replace_acme_signing_mount(spec, secret_id, secret_name):
     return candidate
 
 
+def acme_tasks_ready(control, service):
+    require(service['Spec']['Name']=='acme_core','Wrong repair task scope')
+    replicas=service['Spec'].get('Mode',{}).get('Replicated',{}).get('Replicas')
+    tasks=[t for t in control.service_tasks(service) if t.get('DesiredState')=='running']
+    expected=control.runtime_container(service['Spec']['TaskTemplate']['ContainerSpec'])
+    return isinstance(replicas,int) and replicas>0 and len(tasks)==replicas and all(
+        t.get('ServiceID')==service['ID'] and t.get('Status',{}).get('State')=='running'
+        and control.runtime_container(t.get('Spec',{}).get('ContainerSpec',{}))==expected for t in tasks)
+
+
 def repair_acme_signing_secret(control, target):
     """Preserve the provider key bytes; change only Acme's signing-secret mount."""
     before=inspect(control,'acme')
-    require(control.tasks_ready(before),'Acme not converged')
+    require(acme_tasks_ready(control,before),'Acme not converged')
     healthy('acme')
     require(inspect(control,'larry1')['Version']['Index']==54748,'Protected Larry1 changed')
     require(db_counts(control,before,target).get('active_phone_calls',0)==0,'Acme has an active call')
@@ -347,7 +357,7 @@ def repair_acme_signing_secret(control, target):
             require(current['Spec']==spec,'Acme changed outside repair')
             state=current.get('UpdateStatus',{}).get('State','')
             require(state not in ('paused','rollback_started','rollback_paused','rollback_completed'),'Acme repair rollout failed')
-            if state in ('','completed') and control.tasks_ready(current):
+            if state in ('','completed') and acme_tasks_ready(control,current):
                 healthy('acme')
                 return current
             time.sleep(3)
