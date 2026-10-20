@@ -118,13 +118,19 @@ def patch_voice(spec):
     return target
 
 
-def prepare_secret(control, directory, age_key, source, target):
+def prepare_secret(control, directory, age_key, source, target, include_sip=False):
     require(source.get("twilio_auth_token"), "Larry2 Twilio credential missing")
     require(not target.get("twilio_auth_token") or target["twilio_auth_token"] == source["twilio_auth_token"],
             "Acme has a different Twilio credential")
     for key in ("jwt_secret", "pg_password"):
         require(source.get(key) and target.get(key) and source[key] != target[key], "Org isolation differs")
     updated = dict(target, twilio_auth_token=source["twilio_auth_token"])
+    if include_sip:
+        signing = source.get("phone_sip_webhook_secret", "")
+        require(signing.startswith("whsec_"), "Existing SIP signing credential missing")
+        require(not target.get("phone_sip_webhook_secret") or target["phone_sip_webhook_secret"] == signing,
+                "Acme has a different SIP signing credential")
+        updated["phone_sip_webhook_secret"] = signing
     plain = "".join(key + "=" + value + "\n" for key, value in updated.items()).encode()
     cipher = control.run(["sops", "--encrypt", "--filename-override", "orgs/acme/secrets.plain.env",
                           "--config", str(directory / ".sops.yaml"), "--input-type", "dotenv",
@@ -145,12 +151,27 @@ def main(payload_path):
     payload = json.loads(Path(payload_path).read_text())
     require(set(payload) == {"mode", "sops_age_key"}, "Invalid payload")
     mode, age_key = payload["mode"], payload["sops_age_key"]
-    require(mode in ("preflight", "prepare-acme-secret", "deploy-larry2", "switch-twilio"), "Invalid mode")
+    require(mode in ("preflight", "prepare-acme-secret", "prepare-acme-sip-secret",
+                     "provider-project-check", "deploy-larry2", "switch-twilio"), "Invalid mode")
     control = load_control(directory)
     source = decrypt(control, directory / "larry2.enc", age_key)
     target = decrypt(control, directory / "acme.enc", age_key)
-    if mode == "prepare-acme-secret":
-        prepare_secret(control, directory, age_key, source, target)
+    if mode in ("prepare-acme-secret", "prepare-acme-sip-secret"):
+        prepare_secret(control, directory, age_key, source, target, mode == "prepare-acme-sip-secret")
+        return
+    if mode == "provider-project-check":
+        shared = decrypt(control, directory / "shared.enc", age_key)
+        key = shared.get("realtime_api_key", "")
+        require(key, "Shared Live provider credential missing")
+        request = urllib.request.Request("https://api.openai.com/v1/models",
+                                         headers={"Authorization": "Bearer " + key})
+        with urllib.request.urlopen(request, timeout=20) as response:
+            data = json.load(response)
+            summary = {"same_key_as_verified_larry2": key == source.get("realtime_api_key"),
+                       "project": response.headers.get("openai-project"),
+                       "voice_models": sorted(x["id"] for x in data.get("data", [])
+                                              if x.get("id") in ("gpt-live-1", "gpt-realtime-2.1"))}
+        print(json.dumps(summary, sort_keys=True))
         return
     services = {org: inspect(control, org) for org in BUILDS}
     for org in BUILDS:

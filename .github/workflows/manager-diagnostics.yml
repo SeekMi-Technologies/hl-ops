@@ -5,7 +5,7 @@ on:
       mode:
         description: "Explicit Larry2/Acme phone transition step"
         type: choice
-        options: [preflight, prepare-acme-secret, deploy-larry2, switch-twilio]
+        options: [preflight, prepare-acme-secret, prepare-acme-sip-secret, provider-project-check, deploy-larry2, switch-twilio]
         default: preflight
 permissions:
   contents: write
@@ -30,7 +30,7 @@ jobs:
         timeout-minutes: 12
         run: |
           set -euo pipefail
-          [[ "$MODE" =~ ^(preflight|prepare-acme-secret|deploy-larry2|switch-twilio)$ ]]
+          [[ "$MODE" =~ ^(preflight|prepare-acme-secret|prepare-acme-sip-secret|provider-project-check|deploy-larry2|switch-twilio)$ ]]
           [[ "$SSH_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ && "$SSH_HOST" =~ ^[a-zA-Z0-9.:-]+$ ]]
           install -m600 /dev/stdin key <<< "$SSH_KEY"
           bundle="$(mktemp -d "$RUNNER_TEMP/stevin-phone.XXXXXX")"
@@ -41,6 +41,7 @@ jobs:
           git show cd29b110b10919a4433feedce8c653101c464bcb:.github/scripts/deploy-larry2-sip-candidate.py > "$bundle/control.py"
           install -m600 orgs/larry2/secrets.enc "$bundle/larry2.enc"
           install -m600 orgs/acme/secrets.enc "$bundle/acme.enc"
+          install -m600 shared/secrets.enc "$bundle/shared.enc"
           install -m600 .sops.yaml "$bundle/.sops.yaml"
           export BUNDLE="$bundle"
           python3 - <<'PY'
@@ -50,16 +51,16 @@ jobs:
           p.write_text(json.dumps({'mode':os.environ['MODE'],'sops_age_key':os.environ['SOPS_AGE_KEY']}))
           p.chmod(0o600)
           PY
-          tar -C "$bundle" -cf - rollout.py control.py payload.json larry2.enc acme.enc .sops.yaml \
+          tar -C "$bundle" -cf - rollout.py control.py payload.json larry2.enc acme.enc shared.enc .sops.yaml \
             | timeout 660 ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
               -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
               'work=$(mktemp -d /tmp/stevin-phone.XXXXXX); trap '\''rm -rf "$work"'\'' EXIT; \
                tar -xf - -C "$work"; python3 "$work/rollout.py" "$work/payload.json"' \
             > "$bundle/result" || {
-              [[ "$MODE" == prepare-acme-secret ]] || cat "$bundle/result"
+              [[ "$MODE" == prepare-acme-* ]] || cat "$bundle/result"
               exit 1
             }
-          if [[ "$MODE" == prepare-acme-secret ]]; then
+          if [[ "$MODE" == prepare-acme-* ]]; then
             test -s "$bundle/result"
             mv "$bundle/result" orgs/acme/secrets.enc
             git config user.name 'hl phone transition'
