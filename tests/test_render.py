@@ -123,7 +123,9 @@ def test_participation_secret_is_optional_and_scoped_to_its_org(monkeypatch):
 
 
 def test_web_live_defaults_on_without_enabling_phone_for_new_or_existing_orgs():
-    for org in ("neworgprobe", "acme"):
+    # Acme explicitly enables phone ingress; an ordinary existing org still
+    # inherits the browser-only fleet default.
+    for org in ("neworgprobe", "gingersoft"):
         env = render._merge_env(org, "example.test")
         assert env["HL_WEB_LIVE_ENABLED"] == "true"
         assert env["HL_AUTH_ENABLED"] == "true"
