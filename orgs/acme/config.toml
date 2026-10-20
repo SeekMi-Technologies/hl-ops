@@ -7,6 +7,10 @@
 
 [env]
 
+# Browser Live assistant identity and voice.
+HL_PHONE_ASSISTANT_NAME = "Stevin"
+HL_REALTIME_VOICE = "cedar"
+
 # Activity summaries use the org's local calendar day and must resolve personal
 # GitHub activity from a stable Feishu open_id, never from a display-name guess.
 HL_ACTIVITY_TIMEZONE = "Asia/Shanghai"
