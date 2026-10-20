@@ -541,6 +541,13 @@ def main(payload_path):
                           "settings": {key: env[key] for key in sorted(safe_keys) if key in env},
                           "secret_targets": sorted(s.get("File", {}).get("Name", "") for s in container.get("Secrets", [])),
                           "counts": db_counts(control, service, source if org == "larry2" else target)}
+        if org=='acme':
+            slot=next(s for s in container.get('Secrets',[]) if s.get('File',{}).get('Name')=='phone_sip_webhook_secret')
+            metadata=json.loads(control.docker('secret','inspect',slot['SecretID']))[0]
+            summaries[org]['signing_source']={'name':metadata['Spec']['Name'],
+                'correct_bytes_digest_matches':metadata['Spec'].get('Labels',{}).get('hl.signing.sha256')==hashlib.sha256(target['phone_sip_webhook_secret'].encode()).hexdigest()}
+            summaries[org]['placement']=service['Spec']['TaskTemplate'].get('Placement',{})
+            summaries[org]['update_order']=service['Spec'].get('UpdateConfig',{}).get('Order')
     route = twilio(source["twilio_auth_token"])
     protected = inspect(control, "larry1")
     protected_container = protected["Spec"]["TaskTemplate"]["ContainerSpec"]
