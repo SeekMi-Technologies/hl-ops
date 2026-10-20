@@ -1,34 +1,71 @@
-name: manager diagnostics
-
+name: Stevin phone transition
 on:
   workflow_dispatch:
     inputs:
-      prune_unused_images:
-        description: "Remove Docker images not referenced by any container"
-        required: true
-        default: false
-        type: boolean
-
+      mode:
+        description: "Explicit Larry2/Acme phone transition step"
+        type: choice
+        options: [preflight, prepare-acme-secret, deploy-larry2, switch-twilio]
+        default: preflight
+permissions:
+  contents: write
+concurrency:
+  group: stevin-phone-transition
+  cancel-in-progress: false
 jobs:
-  inspect:
+  transition:
     runs-on: ubuntu-latest
     environment: production
     steps:
-      - name: Inspect manager disk usage
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scoped manager operation
         env:
+          MODE: ${{ inputs.mode }}
           SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
+        timeout-minutes: 12
         run: |
+          set -euo pipefail
+          [[ "$MODE" =~ ^(preflight|prepare-acme-secret|deploy-larry2|switch-twilio)$ ]]
+          [[ "$SSH_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ && "$SSH_HOST" =~ ^[a-zA-Z0-9.:-]+$ ]]
           install -m600 /dev/stdin key <<< "$SSH_KEY"
-          ssh -i key -o StrictHostKeyChecking=accept-new \
-            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
-            'df -h / "$HOME"; docker system df; docker service ls; docker node ls'
-
-      - name: Prune unused images and verify free space
-        if: ${{ inputs.prune_unused_images }}
-        env:
-          SSH_KEY: ${{ secrets.SSH_KEY }}
-        run: |
-          install -m600 /dev/stdin key <<< "$SSH_KEY"
-          ssh -i key -o StrictHostKeyChecking=accept-new \
-            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
-            'docker image prune -a -f; df -h / "$HOME"; docker system df'
+          bundle="$(mktemp -d "$RUNNER_TEMP/stevin-phone.XXXXXX")"
+          trap 'rm -rf "$bundle" key' EXIT
+          install -m700 .github/scripts/stevin-phone-rollout.py "$bundle/rollout.py"
+          # Reuse the already tested Docker CAS/convergence helper from the deployed
+          # Larry2 candidate. Its rollout entrypoint is never called here.
+          git show cd29b110b10919a4433feedce8c653101c464bcb:.github/scripts/deploy-larry2-sip-candidate.py > "$bundle/control.py"
+          install -m600 orgs/larry2/secrets.enc "$bundle/larry2.enc"
+          install -m600 orgs/acme/secrets.enc "$bundle/acme.enc"
+          install -m600 .sops.yaml "$bundle/.sops.yaml"
+          export BUNDLE="$bundle"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          p = Path(os.environ['BUNDLE']) / 'payload.json'
+          p.write_text(json.dumps({'mode':os.environ['MODE'],'sops_age_key':os.environ['SOPS_AGE_KEY']}))
+          p.chmod(0o600)
+          PY
+          tar -C "$bundle" -cf - rollout.py control.py payload.json larry2.enc acme.enc .sops.yaml \
+            | timeout 660 ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+              -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
+              'work=$(mktemp -d /tmp/stevin-phone.XXXXXX); trap '\''rm -rf "$work"'\'' EXIT; \
+               tar -xf - -C "$work"; python3 "$work/rollout.py" "$work/payload.json"' \
+            > "$bundle/result"
+          if [[ "$MODE" == prepare-acme-secret ]]; then
+            test -s "$bundle/result"
+            mv "$bundle/result" orgs/acme/secrets.enc
+            git config user.name 'hl phone transition'
+            git config user.email 'fleetbot@olatech.ai'
+            git add -- orgs/acme/secrets.enc
+            git diff --cached --quiet || {
+              git commit -m 'ops(acme): wire Twilio credential for inbound phone'
+              git push origin "HEAD:${GITHUB_REF_NAME}"
+            }
+          else
+            cat "$bundle/result"
+          fi

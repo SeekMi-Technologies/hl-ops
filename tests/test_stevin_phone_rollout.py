@@ -1,0 +1,66 @@
+"""Scope guards for the production config and number-routing transition."""
+import copy
+import importlib.util
+import json
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+path = Path(__file__).resolve().parents[1] / ".github/scripts/stevin-phone-rollout.py"
+spec = importlib.util.spec_from_file_location("transition", path)
+transition = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(transition)
+
+
+def service_spec():
+    return {"Name": "larry2_core", "UpdateConfig": {"Order": "stop-first"},
+            "TaskTemplate": {"ContainerSpec": {
+                "Image": "immutable-current-image", "Command": ["/entry"],
+                "Env": ["HL_PHONE_SIP_ENABLED=true", "HL_PHONE_ASSISTANT_NAME=Larry",
+                        "HL_REALTIME_VOICE=cedar", "HL_PHONE_SIP_URI=keep", "KEEP=unchanged"],
+                "Secrets": [{"SecretID": "existing-sip-secret"}],
+                "Configs": [{"ConfigID": "versioned-sip-shim"}],
+                "Mounts": [{"Target": "/preserve"}],
+            }}, "Labels": {"routing": "keep"}, "Mode": {"Replicated": {"Replicas": 1}}}
+
+
+class TransitionContracts(unittest.TestCase):
+    def test_voice_patch_keeps_image_sip_mounts_secrets_and_all_other_settings(self):
+        old = service_spec()
+        before = copy.deepcopy(old)
+        candidate = transition.patch_voice(old)
+        self.assertEqual(old, before)
+        restored = copy.deepcopy(candidate)
+        restored["TaskTemplate"]["ContainerSpec"]["Env"] = old["TaskTemplate"]["ContainerSpec"]["Env"]
+        self.assertEqual(restored, old)
+        env = dict(item.split("=", 1) for item in candidate["TaskTemplate"]["ContainerSpec"]["Env"])
+        self.assertEqual(env["HL_PHONE_ASSISTANT_NAME"], "Stevin")
+        self.assertEqual(env["HL_REALTIME_VOICE"], "cedar")
+        self.assertEqual(env["HL_PHONE_SIP_URI"], "keep")
+        self.assertEqual(transition.patch_voice(candidate), candidate)
+
+    def test_wrong_service_start_first_missing_sip_and_duplicate_env_refused(self):
+        for kind in ("service", "order", "sip", "duplicate"):
+            old = service_spec()
+            if kind == "service":
+                old["Name"] = "acme_core"
+            elif kind == "order":
+                old["UpdateConfig"]["Order"] = "start-first"
+            elif kind == "sip":
+                old["TaskTemplate"]["ContainerSpec"]["Env"][0] = "HL_PHONE_SIP_ENABLED=false"
+            else:
+                old["TaskTemplate"]["ContainerSpec"]["Env"].append("KEEP=duplicate")
+            with self.assertRaises(RuntimeError):
+                transition.patch_voice(old)
+
+    def test_twilio_can_only_change_reviewed_us_number_voice_route(self):
+        with patch.object(transition.urllib.request, "urlopen") as request:
+            for changes in ({"VoiceUrl": "https://unrelated.example"}, {"SmsUrl": "change"},
+                            {"VoiceUrl": transition.NEW_URL, "VoiceMethod": "GET"}):
+                with self.assertRaises(RuntimeError):
+                    transition.twilio("private-token", changes)
+            request.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

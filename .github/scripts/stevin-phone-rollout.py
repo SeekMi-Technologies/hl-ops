@@ -1,0 +1,222 @@
+"""Bounded Stevin config rollout and Larry2 -> Acme Twilio ingress transition.
+
+Runs on the manager. Plaintext credentials stay in memory; only SOPS ciphertext
+leaves the manager. This never invokes an application's incoming-call endpoint.
+"""
+import base64
+import copy
+import importlib.util
+import json
+import os
+import sys
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+BUILDS = {"acme": "ac47706eb6584e743403c79604e12b19b3d9490d",
+          "larry2": "6d118bce859dac996e42ffd0feeba9256c433473"}
+NUMBER = "+18583844047"
+ACCOUNT = "AC538ef247b3cd370fe3bfeae7c50d6b45"
+NUMBER_SID = "PNd93b69c63d433e70781af0bc1cd16cff"
+OLD_URL = "https://larry2.hl.olatech.ai/api/phone/incoming"
+NEW_URL = "https://acme.hl.olatech.ai/api/phone/incoming"
+VOICE = {"HL_PHONE_ASSISTANT_NAME": "Stevin", "HL_REALTIME_VOICE": "cedar"}
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def load_control(directory):
+    spec = importlib.util.spec_from_file_location("control", str(directory / "control.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def decrypt(control, path, age_key):
+    raw = control.run(["sops", "--decrypt", "--input-type", "dotenv", "--output-type",
+                       "dotenv", str(path)], env=dict(os.environ, SOPS_AGE_KEY=age_key))
+    values = {}
+    for line in raw.decode().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = line.partition("=")
+        require(sep and key not in values, "Invalid secret document")
+        values[key] = value
+    return values
+
+
+def inspect(control, org):
+    return json.loads(control.docker("service", "inspect", org + "_core"))[0]
+
+
+def get_json(url):
+    request = urllib.request.Request(url, headers={"User-Agent": "Codex-phone-rollout",
+                                                 "Cache-Control": "no-cache"})
+    with urllib.request.urlopen(request, timeout=15) as response:
+        return json.load(response)
+
+
+def healthy(org):
+    origin = "https://" + org + ".hl.olatech.ai"
+    require(get_json(origin + "/version").get("build") == BUILDS[org], "Build changed: " + org)
+    require(get_json(origin + "/readyz").get("status") == "ready", "Unhealthy: " + org)
+
+
+def twilio(token, changes=None):
+    url = "https://api.twilio.com/2010-04-01/Accounts/" + ACCOUNT
+    url += "/IncomingPhoneNumbers/" + NUMBER_SID + ".json"
+    auth = base64.b64encode((ACCOUNT + ":" + token).encode()).decode()
+    headers = {"Authorization": "Basic " + auth, "User-Agent": "Codex-phone-rollout"}
+    data = None
+    if changes is not None:
+        require(changes == {"VoiceUrl": NEW_URL, "VoiceMethod": "POST"}, "Unexpected Twilio write")
+        data = urllib.parse.urlencode(changes).encode()
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers, data=data), timeout=20) as r:
+        value = json.load(r)
+    require(value.get("phone_number") == NUMBER and value.get("account_sid") == ACCOUNT,
+            "Twilio number scope differs")
+    return value
+
+
+def db_counts(control, service, secrets):
+    env = control.env_map(service["Spec"]["TaskTemplate"]["ContainerSpec"])
+    args = ["run", "--rm", "--network", "hl-data", "--memory", "256m", "--cpus", "0.5",
+            "-e", "PGPASSWORD", "--entrypoint", "python"]
+    code = """import json,os,psycopg
+with psycopg.connect(host=os.environ['DBHOST'],port=os.environ['DBPORT'],dbname=os.environ['DBNAME'],user=os.environ['DBUSER'],password=os.environ['PGPASSWORD'],options='-c default_transaction_read_only=on -c statement_timeout=10000') as c:
+ out={'phone_bindings':c.execute(\"SELECT count(*) FROM user_identities WHERE provider='phone' AND kind='e164'\").fetchone()[0]}
+ if c.execute(\"SELECT to_regclass('public.phone_live_calls')\").fetchone()[0]:
+  out['active_phone_calls']=c.execute(\"SELECT count(*) FROM phone_live_calls WHERE state IN ('admitted','streaming') AND (started>now()-interval '1 day' OR (started IS NULL AND expires>now()))\").fetchone()[0]
+print(json.dumps(out,sort_keys=True))
+"""
+    for key, source in (("DBHOST", "HL_PG_HOST"), ("DBPORT", "HL_PG_PORT"),
+                        ("DBNAME", "HL_PG_DBNAME"), ("DBUSER", "HL_PG_USER")):
+        require(env.get(source), "Database coordinates unavailable")
+        args.extend(["-e", key + "=" + env[source]])
+    args.extend([service["Spec"]["TaskTemplate"]["ContainerSpec"]["Image"], "-c", code])
+    return json.loads(control.docker(*args, env=dict(os.environ, PGPASSWORD=secrets["pg_password"]), timeout=60))
+
+
+def patch_voice(spec):
+    require(spec["Name"] == "larry2_core", "Wrong voice service")
+    target = copy.deepcopy(spec)
+    container = target["TaskTemplate"]["ContainerSpec"]
+    original = container.get("Env", [])
+    keys = [item.partition("=")[0] for item in original]
+    require(len(keys) == len(set(keys)), "Duplicate environment")
+    require(target.get("UpdateConfig", {}).get("Order") == "stop-first", "Stop-first required")
+    env = dict(item.split("=", 1) for item in original)
+    require(env.get("HL_PHONE_SIP_ENABLED") == "true", "Larry2 SIP disabled")
+    if all(env.get(key) == value for key, value in VOICE.items()):
+        return target
+    container["Env"] = [item for item in original if item.partition("=")[0] not in VOICE]
+    container["Env"].extend(key + "=" + value for key, value in sorted(VOICE.items()))
+    return target
+
+
+def prepare_secret(control, directory, age_key, source, target):
+    require(source.get("twilio_auth_token"), "Larry2 Twilio credential missing")
+    require(not target.get("twilio_auth_token") or target["twilio_auth_token"] == source["twilio_auth_token"],
+            "Acme has a different Twilio credential")
+    for key in ("jwt_secret", "pg_password"):
+        require(source.get(key) and target.get(key) and source[key] != target[key], "Org isolation differs")
+    updated = dict(target, twilio_auth_token=source["twilio_auth_token"])
+    plain = "".join(key + "=" + value + "\n" for key, value in updated.items()).encode()
+    cipher = control.run(["sops", "--encrypt", "--filename-override", "orgs/acme/secrets.plain.env",
+                          "--config", str(directory / ".sops.yaml"), "--input-type", "dotenv",
+                          "--output-type", "dotenv", "/dev/stdin"], data=plain,
+                         env=dict(os.environ, SOPS_AGE_KEY=age_key))
+    path = directory / "acme.next.enc"
+    path.write_bytes(cipher)
+    path.chmod(0o600)
+    require(decrypt(control, path, age_key) == updated, "Encrypted credential verification failed")
+    sys.stdout.buffer.write(cipher)
+
+
+def main(payload_path):
+    os.environ["DOCKER_HOST"] = "unix:///var/run/docker.sock"
+    for key in ("DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"):
+        os.environ.pop(key, None)
+    directory = Path(payload_path).parent
+    payload = json.loads(Path(payload_path).read_text())
+    require(set(payload) == {"mode", "sops_age_key"}, "Invalid payload")
+    mode, age_key = payload["mode"], payload["sops_age_key"]
+    require(mode in ("preflight", "prepare-acme-secret", "deploy-larry2", "switch-twilio"), "Invalid mode")
+    control = load_control(directory)
+    source = decrypt(control, directory / "larry2.enc", age_key)
+    target = decrypt(control, directory / "acme.enc", age_key)
+    if mode == "prepare-acme-secret":
+        prepare_secret(control, directory, age_key, source, target)
+        return
+    services = {org: inspect(control, org) for org in BUILDS}
+    for org in BUILDS:
+        healthy(org)
+    safe_keys = set(VOICE) | {"HL_PHONE_VERIFICATION_ENABLED", "HL_PHONE_LIVE_ENABLED", "HL_PHONE_SIP_ENABLED",
+                            "HL_PHONE_PUBLIC_ORIGIN", "HL_PHONE_NUMBER", "HL_REALTIME_MODEL", "HL_LIVE_MODEL"}
+    summaries = {}
+    for org, service in services.items():
+        container = service["Spec"]["TaskTemplate"]["ContainerSpec"]
+        env = control.env_map(container)
+        summaries[org] = {"image": container["Image"], "version": service["Version"]["Index"],
+                          "settings": {key: env[key] for key in sorted(safe_keys) if key in env},
+                          "secret_targets": sorted(s.get("File", {}).get("Name", "") for s in container.get("Secrets", [])),
+                          "counts": db_counts(control, service, source if org == "larry2" else target)}
+    route = twilio(source["twilio_auth_token"])
+    print(json.dumps({"services": summaries, "twilio": {"number": NUMBER, "voice_url": route.get("voice_url"),
+                                                        "voice_method": route.get("voice_method")}}, sort_keys=True), flush=True)
+    if mode == "preflight":
+        return
+    if mode == "deploy-larry2":
+        before = services["larry2"]
+        require(summaries["larry2"]["counts"].get("active_phone_calls", 0) == 0, "Larry2 has an active call")
+        require(control.tasks_ready(before), "Larry2 tasks not converged")
+        candidate = patch_voice(before["Spec"])
+        others = control.other_versions()
+        if candidate == before["Spec"]:
+            print("PASS: Larry2 already has Stevin/cedar")
+            return
+        require(control.inspect_service() == before, "Larry2 changed before update")
+        try:
+            control.update(before, candidate)
+            require(control.wait_ready(candidate, BUILDS["larry2"], others, before["Version"]["Index"]),
+                    "Larry2 config convergence failed")
+            manifest = get_json("https://larry2.hl.olatech.ai/live/manifest.webmanifest")
+            require(manifest.get("name") == "Stevin", "Larry2 name readback differs")
+        except Exception:
+            control.recover(before, candidate, BUILDS["larry2"], others)
+            raise
+        print("PASS: Larry2 Stevin/cedar deployed; exact image, SIP, mounts and other services preserved")
+        return
+    acme = summaries["acme"]
+    for key, value in dict(VOICE, HL_PHONE_VERIFICATION_ENABLED="true", HL_PHONE_LIVE_ENABLED="true",
+                           HL_PHONE_PUBLIC_ORIGIN="https://acme.hl.olatech.ai", HL_PHONE_NUMBER=NUMBER).items():
+        require(acme["settings"].get(key) == value, "Acme phone setting missing: " + key)
+    require("twilio_auth_token" in acme["secret_targets"] and target.get("twilio_auth_token") == source["twilio_auth_token"],
+            "Acme Twilio credential not wired")
+    require(route.get("voice_url") in (OLD_URL, NEW_URL), "Twilio route changed externally")
+    require(route.get("voice_method") == "POST", "Unexpected Twilio method")
+    # Re-read immediately before the authorized configuration write. Only these two
+    # routing fields are submitted; SMS, fallback, number ownership and callers stay intact.
+    require(twilio(source["twilio_auth_token"]) == route, "Twilio number changed before update")
+    if route["voice_url"] != NEW_URL:
+        twilio(source["twilio_auth_token"], {"VoiceUrl": NEW_URL, "VoiceMethod": "POST"})
+    after = twilio(source["twilio_auth_token"])
+    require(after.get("voice_url") == NEW_URL and after.get("voice_method") == "POST", "Twilio readback differs")
+    excluded = {"voice_url", "voice_method", "date_updated"}
+    require({k: v for k, v in after.items() if k not in excluded} ==
+            {k: v for k, v in route.items() if k not in excluded}, "Unexpected Twilio configuration change")
+    require(all(inspect(control, org) == services[org] for org in BUILDS), "Service changed during routing switch")
+    print("PASS: +18583844047 VoiceUrl=" + NEW_URL + "; VoiceMethod=POST; other number fields unchanged")
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1])
+    except Exception as exc:
+        # Never print subprocess output, request headers, payloads or secret values.
+        print("FAILED: " + (str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__), file=sys.stderr)
+        sys.exit(1)
