@@ -255,6 +255,13 @@ def diagnose_provider_config(control, directory, age_key, source, target):
             current=inspect(control,'acme')
             result['acme_update_status']=current.get('UpdateStatus',{})
             result['acme_ready']=get_json('https://acme.hl.olatech.ai/readyz')
+            tasks=control.service_tasks(current)
+            tasks=sorted(tasks,key=lambda t:t.get('UpdatedAt',''),reverse=True)[:10]
+            result['acme_tasks']=[{'id':t.get('ID'),'node':t.get('NodeID'),
+                'desired':t.get('DesiredState'),'state':t.get('Status',{}).get('State'),
+                'error':str(t.get('Status',{}).get('Err','')).split('?')[0][:1200],
+                'exit_code':t.get('Status',{}).get('ContainerStatus',{}).get('ExitCode'),
+                'updated_at':t.get('UpdatedAt')} for t in tasks]
             previous=current.get('PreviousSpec')
             if previous:
                 expected=replace_acme_signing_mount(previous,mounts[0]['SecretID'],mounts[0]['SecretName'])
