@@ -169,6 +169,7 @@ def main(payload_path):
             data = json.load(response)
             summary = {"same_key_as_verified_larry2": key == source.get("realtime_api_key"),
                        "project": response.headers.get("openai-project"),
+                       "organization": response.headers.get("openai-organization"),
                        "voice_models": sorted(x["id"] for x in data.get("data", [])
                                               if x.get("id") in ("gpt-live-1", "gpt-realtime-2.1"))}
         print(json.dumps(summary, sort_keys=True))
@@ -188,7 +189,13 @@ def main(payload_path):
                           "secret_targets": sorted(s.get("File", {}).get("Name", "") for s in container.get("Secrets", [])),
                           "counts": db_counts(control, service, source if org == "larry2" else target)}
     route = twilio(source["twilio_auth_token"])
-    print(json.dumps({"services": summaries, "twilio": {"number": NUMBER, "voice_url": route.get("voice_url"),
+    protected = inspect(control, "larry1")
+    protected_container = protected["Spec"]["TaskTemplate"]["ContainerSpec"]
+    protected_values = control.env_map(protected_container)
+    protected_summary = {"image": protected_container["Image"], "version": protected["Version"]["Index"],
+                         "settings": {key: protected_values[key] for key in sorted(safe_keys) if key in protected_values}}
+    print(json.dumps({"services": summaries, "protected_larry1": protected_summary,
+                      "twilio": {"number": NUMBER, "voice_url": route.get("voice_url"),
                                                         "voice_method": route.get("voice_method")}}, sort_keys=True), flush=True)
     if mode == "preflight":
         return
