@@ -62,11 +62,12 @@ HL_WA_BRIDGE_URL = "http://acme-wa:8091"
 # HL_PUBLIC_URL = "https://acme.hl.<DOMAIN>"
 
 [deploy]
-# No hostname pin. It dated from the RAM-tight 1.8 GiB fleet ("pin this org to its own node so
-# two cores never co-schedule"); reservations and the fleet's landlock policy do that job now,
-# and a pin would keep this org down whenever vmi3484979 is drained for maintenance.
-# acme-wa stays pinned there (its session volume is node-local) — the core reaches it over the
-# swarm-scoped acme_backend overlay from whichever Landlock box it lands on.
+# Temporary incident placement: vmi3575323 rejects replacement tasks with ENOSPC.
+# Keep Acme on its current healthy Landlock worker and replace it stop-first while
+# repairing the SIP signing key. Restore unpinned/start-first placement only after
+# the other worker's storage has been repaired and replacement-task creation checked.
+node_hostname = "vmi3484979"
+update_order = "stop-first"
 #
 # CodeAct's kernel boundary needs Landlock, which the Contabo boxes have (6.8, ABI 4) and the
 # Alibaba Cloud Linux nodes do not (5.10, ENOSYS). base.toml [fleet].core_node_labels already

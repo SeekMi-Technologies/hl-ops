@@ -374,7 +374,7 @@ def test_core_is_health_gated_on_readyz():
 
 
 def test_core_rolls_start_first_and_rolls_back():
-    deploy = _core()["deploy"]
+    deploy = _core("iris")["deploy"]
     assert deploy["update_config"]["order"] == "start-first"
     assert deploy["update_config"]["failure_action"] == "rollback"
     # The monitor window must outlast the healthcheck's start_period, or it closes while the
@@ -449,9 +449,23 @@ def test_a_schema_breaking_release_turns_rollback_off_and_forces_stop_first():
 def test_an_ordinary_release_still_rolls_back_start_first():
     """The flag is opt-in per deploy: unset must leave today's behaviour untouched, or
     every ordinary deploy silently loses its safety net."""
-    deploy = _core("acme")["deploy"]
+    deploy = _core("iris")["deploy"]
     assert deploy["update_config"]["failure_action"] == "rollback"
     assert deploy["update_config"]["order"] == "start-first"
+
+
+def test_acme_incident_placement_keeps_the_live_agent_on_its_healthy_worker():
+    core = _core("acme")
+    deploy = core["deploy"]
+    assert deploy["placement"]["constraints"] == [
+        "node.role==worker", "node.hostname==vmi3484979", "node.labels.landlock==true",
+    ]
+    assert deploy["update_config"]["order"] == "stop-first"
+    assert deploy["rollback_config"]["order"] == "stop-first"
+    assert core["environment"]["HL_LIVE_MODEL"] == "gpt-live-1"
+    assert core["environment"]["HL_PHONE_SIP_ENABLED"] == "true"
+    assert core["environment"]["HL_PHONE_ASSISTANT_NAME"] == "Stevin"
+    assert core["environment"]["HL_REALTIME_VOICE"] == "cedar"
 
 
 def test_a_bad_update_order_fails_at_render_not_at_deploy():
