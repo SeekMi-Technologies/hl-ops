@@ -8,9 +8,11 @@ import copy
 import importlib.util
 import json
 import os
+import re
 import sys
 import urllib.parse
 import urllib.request
+import urllib.error
 from pathlib import Path
 
 BUILDS = {"acme": "740dbd080cd4173b20ec49a953c7a50945399f1f",
@@ -101,6 +103,82 @@ print(json.dumps(out,sort_keys=True))
     return json.loads(control.docker(*args, env=dict(os.environ, PGPASSWORD=secrets["pg_password"]), timeout=180))
 
 
+def diagnose_acme_call(control, secrets):
+    """Bounded read-only call metadata and error evidence; no call-control requests."""
+    service = inspect(control, "acme")
+    container = service["Spec"]["TaskTemplate"]["ContainerSpec"]
+    env = control.env_map(container)
+    require(env.get("HL_PG_DBNAME") == "hl_acme", "Wrong diagnostic database")
+    code = '''import json,os,psycopg
+from psycopg.rows import dict_row
+with psycopg.connect(host=os.environ['DBHOST'],port=os.environ['DBPORT'],dbname=os.environ['DBNAME'],user=os.environ['DBUSER'],password=os.environ['PGPASSWORD'],options='-c default_transaction_read_only=on -c statement_timeout=10000',row_factory=dict_row) as c:
+ out={}
+ out['bindings']=c.execute("SELECT right(i.external_id,4) phone_last4,p.status,p.role,(p.password_hash IS NOT NULL) login_enabled FROM user_identities i JOIN person p ON p.id=i.person_id WHERE i.provider='phone' AND i.kind='e164' LIMIT 10").fetchall()
+ out['calls']=c.execute("SELECT call_sid,state,stream_sid,end_reason,created,started,ended,right(phone,4) phone_last4,channel FROM phone_live_calls WHERE created>now()-interval '2 hours' ORDER BY created DESC LIMIT 10").fetchall()
+ out['challenges']=c.execute("SELECT purpose,state,attempts,created,call_sid,right(phone,4) phone_last4 FROM phone_challenges WHERE created>now()-interval '2 hours' ORDER BY created DESC LIMIT 12").fetchall()
+ out['events']=c.execute("SELECT scope_id,kind,created,jsonb_strip_nulls(jsonb_build_object('reason',payload->'reason','end_reason',payload->'end_reason','error_type',payload->'error_type','model',payload#>'{session,model}','voice',payload#>'{session,audio,output,voice}','session_id',payload->'session_id','transport',payload->'transport','finalization',payload->'finalization','usage_seconds',payload->'usage_seconds')) evidence FROM interaction_events WHERE scope_id IN (SELECT 'live:'||call_sid FROM phone_live_calls WHERE created>now()-interval '2 hours' ORDER BY created DESC LIMIT 10) ORDER BY id DESC LIMIT 80").fetchall()
+print(json.dumps(out,default=str,sort_keys=True))
+'''
+    args = ["run", "--rm", "--network", "hl-data", "--memory", "256m", "--cpus", "0.5",
+            "-e", "PGPASSWORD", "--entrypoint", "python"]
+    for key, source in (("DBHOST", "HL_PG_HOST"), ("DBPORT", "HL_PG_PORT"),
+                        ("DBNAME", "HL_PG_DBNAME"), ("DBUSER", "HL_PG_USER")):
+        args.extend(["-e", key + "=" + env[source]])
+    args.extend([container["Image"], "-c", code])
+    result = json.loads(control.docker(*args, env=dict(os.environ, PGPASSWORD=secrets["pg_password"]), timeout=180))
+    def clean(value):
+        text = str(value or "")
+        for secret in secrets.values():
+            if len(secret) >= 8:
+                text = text.replace(secret, "[secret]")
+        text = re.sub(r"(?i)(X-HL-Admission(?:=|%3D))[A-Za-z0-9_%+-]+", r"\1[capability]", text)
+        text = re.sub(r"\+\d{8,15}\b", lambda m: "***" + m.group()[-4:], text)
+        text = re.sub(r"\b(?:sk|rk|pk)[-_][A-Za-z0-9_-]{8,}|whsec_[A-Za-z0-9_=-]+", "[secret]", text)
+        return text[:1600]
+    token = secrets["twilio_auth_token"]
+    auth = base64.b64encode((ACCOUNT + ":" + token).encode()).decode()
+    def read_twilio(path):
+        require(path.startswith("/2010-04-01/Accounts/" + ACCOUNT + "/Calls"), "Unexpected diagnostic API")
+        request = urllib.request.Request("https://api.twilio.com" + path,
+                    headers={"Authorization": "Basic " + auth, "User-Agent": "Codex-readonly-call-diagnostic"})
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as exc:
+            return {"diagnostic_http_status": exc.code}
+    base = "/2010-04-01/Accounts/" + ACCOUNT + "/Calls"
+    parents = read_twilio(base + ".json?" + urllib.parse.urlencode({"To": NUMBER, "PageSize": 5}))
+    calls = []
+    for parent in parents.get("calls", [])[:5]:
+        calls.append(parent)
+        sid = parent.get("sid", "")
+        require(re.fullmatch(r"CA[0-9a-fA-F]{32}", sid), "Invalid call id")
+        children = read_twilio(base + ".json?" + urllib.parse.urlencode({"ParentCallSid": sid, "PageSize": 5}))
+        calls.extend(children.get("calls", [])[:5])
+    result['twilio_calls'] = []
+    for call in calls:
+        sid = call['sid']
+        item = {k: clean(call.get(k)) for k in ('sid','parent_call_sid','status','duration','start_time','end_time','direction','error_code','answered_by')}
+        item['from_last4'] = str(call.get('from',''))[-4:]
+        item['to'] = clean(str(call.get('to','')).split('?')[0])
+        for resource in ('notifications','events'):
+            path = call.get('subresource_uris',{}).get(resource)
+            if not path:
+                continue
+            response = read_twilio(path + '?PageSize=10')
+            if resource == 'notifications':
+                item[resource] = [{k:clean(x.get(k)) for k in ('date_created','error_code','message_text','log','more_info')} for x in response.get('notifications',[])[:10]]
+            else:
+                item[resource] = [{'request_url':str(x.get('request',{}).get('url','')).split('?')[0],
+                                  'response_code':x.get('response',{}).get('response_code'),
+                                  'response_body':clean(x.get('response',{}).get('response_body'))}
+                                 for x in response.get('events',[])[:10]]
+        result['twilio_calls'].append(item)
+    logs = control.run(['bash','-c','docker service logs --since 2h --tail 500 --timestamps acme_core 2>&1'],timeout=30).decode(errors='replace')
+    result['error_logs'] = [clean(line) for line in logs.splitlines() if any(mark in line for mark in ('Phone SIP','Live session connect failed','Web live bridge failed','/webhook/live_sip','/api/phone/incoming','/api/phone/verify'))][-100:]
+    print(json.dumps(result,sort_keys=True),flush=True)
+
+
 def patch_voice(spec):
     require(spec["Name"] == "larry2_core", "Wrong voice service")
     target = copy.deepcopy(spec)
@@ -152,10 +230,13 @@ def main(payload_path):
     require(set(payload) == {"mode", "sops_age_key"}, "Invalid payload")
     mode, age_key = payload["mode"], payload["sops_age_key"]
     require(mode in ("preflight", "prepare-acme-secret", "prepare-acme-sip-secret",
-                     "provider-project-check", "deploy-larry2", "switch-twilio"), "Invalid mode")
+                     "provider-project-check", "deploy-larry2", "switch-twilio", "diagnose-acme-call"), "Invalid mode")
     control = load_control(directory)
     source = decrypt(control, directory / "larry2.enc", age_key)
     target = decrypt(control, directory / "acme.enc", age_key)
+    if mode == "diagnose-acme-call":
+        diagnose_acme_call(control, target)
+        return
     if mode in ("prepare-acme-secret", "prepare-acme-sip-secret"):
         prepare_secret(control, directory, age_key, source, target, mode == "prepare-acme-sip-secret")
         return

@@ -5,7 +5,7 @@ on:
       mode:
         description: "Explicit Larry2/Acme phone transition step"
         type: choice
-        options: [preflight, prepare-acme-secret, prepare-acme-sip-secret, provider-project-check, deploy-larry2, switch-twilio]
+        options: [preflight, prepare-acme-secret, prepare-acme-sip-secret, provider-project-check, deploy-larry2, switch-twilio, diagnose-acme-call]
         default: preflight
 permissions:
   contents: write
@@ -30,7 +30,7 @@ jobs:
         timeout-minutes: 12
         run: |
           set -euo pipefail
-          [[ "$MODE" =~ ^(preflight|prepare-acme-secret|prepare-acme-sip-secret|provider-project-check|deploy-larry2|switch-twilio)$ ]]
+          [[ "$MODE" =~ ^(preflight|prepare-acme-secret|prepare-acme-sip-secret|provider-project-check|deploy-larry2|switch-twilio|diagnose-acme-call)$ ]]
           [[ "$SSH_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ && "$SSH_HOST" =~ ^[a-zA-Z0-9.:-]+$ ]]
           install -m600 /dev/stdin key <<< "$SSH_KEY"
           bundle="$(mktemp -d "$RUNNER_TEMP/stevin-phone.XXXXXX")"
