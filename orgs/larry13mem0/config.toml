@@ -31,7 +31,7 @@ HL_WEB_LIVE_ENABLED = "true"
 HL_REALTIME_TRACE_MODE = "redacted"
 HL_REALTIME_AUDIO_RECORDING_ENABLED = "true"
 HL_REALTIME_VOICE = "cedar"
-HL_PHONE_ASSISTANT_NAME = "Stevin"
+HL_PHONE_ASSISTANT_NAME = "Larry"
 HL_REALTIME_NAME_PRONUNCIATIONS = '{"王梓珩": "Wáng Zǐhéng", "梓珩": "Zǐhéng"}'
 
 # Feishu is connected AFTER deploy from the web console ("Connect Feishu").
