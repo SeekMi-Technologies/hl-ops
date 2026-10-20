@@ -239,6 +239,7 @@ def diagnose_provider_config(control, directory, age_key, source, target):
         digest=hashlib.sha256(values['phone_sip_webhook_secret'].encode()).hexdigest()
         result['signing_mounts'][org]={'name':metadata['Spec']['Name'],'created_at':metadata.get('CreatedAt'),
                   'legacy_digest_label_matches_config':labels.get('hl.larry2.sip.sha256')==digest if 'hl.larry2.sip.sha256' in labels else None}
+        result['signing_mounts'][org]['repair_digest_matches_config']=labels.get('hl.signing.sha256')==digest if 'hl.signing.sha256' in labels else None
         signing=values['phone_sip_webhook_secret']
         parsed=control.run(['bash','-c',"IFS='=' read -r key val; printf '%s' \"$val\""],data=('key='+signing+'\n').encode()).decode()
         result['signing_mounts'][org]['configured_has_single_trailing_equals']=signing.endswith('=') and not signing.endswith('==')
@@ -250,6 +251,20 @@ def diagnose_provider_config(control, directory, age_key, source, target):
         shim=base64.b64decode(entry['Spec']['Data'])
         result['signing_mounts'][org]['entrypoint_config']=entry['Spec']['Name']
         result['signing_mounts'][org]['entrypoint_exports_sip_secret']=b'phone_sip_webhook_secret:HL_PHONE_SIP_WEBHOOK_SECRET' in shim
+        if org=='acme':
+            current=inspect(control,'acme')
+            result['acme_update_status']=current.get('UpdateStatus',{})
+            result['acme_ready']=get_json('https://acme.hl.olatech.ai/readyz')
+            previous=current.get('PreviousSpec')
+            if previous:
+                expected=replace_acme_signing_mount(previous,mounts[0]['SecretID'],mounts[0]['SecretName'])
+                def differences(a,b,path=''):
+                    if isinstance(a,dict) and isinstance(b,dict):
+                        return [p for k in sorted(set(a)|set(b)) for p in differences(a.get(k),b.get(k),path+'.'+k)]
+                    if isinstance(a,list) and isinstance(b,list) and len(a)==len(b):
+                        return [p for i,(x,y) in enumerate(zip(a,b)) for p in differences(x,y,path+'.'+str(i))]
+                    return [] if a==b else [path]
+                result['acme_normalization_difference_paths']=differences(expected,current['Spec'])
     names=control.docker('service','ls','--format','{{.Name}}').decode().splitlines()
     for name in names:
         if 'traefik' not in name.lower():
