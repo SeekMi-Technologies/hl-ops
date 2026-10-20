@@ -5,6 +5,7 @@ leaves the manager. This never invokes an application's incoming-call endpoint.
 """
 import base64
 import copy
+import hashlib
 import importlib.util
 import json
 import os
@@ -208,6 +209,48 @@ print(json.dumps(out,default=str,sort_keys=True))
     print(json.dumps(result,sort_keys=True),flush=True)
 
 
+def diagnose_provider_config(control, directory, age_key, source, target):
+    shared = decrypt(control, directory / 'shared.enc', age_key)
+    result = {'provider_endpoints': {}, 'signing_mounts': {}, 'ingress': {}}
+    for label, values in (('shared', shared), ('larry2', source)):
+        key = values.get('realtime_api_key', '')
+        require(key, 'Missing provider credential')
+        request = urllib.request.Request('https://api.openai.com/v1/webhook_endpoints?limit=20',
+                         headers={'Authorization':'Bearer '+key,'User-Agent':'Codex-readonly-call-diagnostic'})
+        try:
+            with urllib.request.urlopen(request,timeout=20) as response:
+                body = json.load(response)
+                result['provider_endpoints'][label] = [{k:e.get(k) for k in ('id','name','url','event_types','created_at','updated_at')} for e in body.get('data',[])]
+        except urllib.error.HTTPError as exc:
+            error = json.load(exc).get('error',{})
+            result['provider_endpoints'][label] = {'http_status':exc.code,'code':error.get('code'),'type':error.get('type')}
+    for org, values in (('acme',target),('larry2',source)):
+        container=inspect(control,org)['Spec']['TaskTemplate']['ContainerSpec']
+        mounts=[m for m in container.get('Secrets',[]) if m.get('File',{}).get('Name')=='phone_sip_webhook_secret']
+        require(len(mounts)==1,'Signing mount unavailable')
+        metadata=json.loads(control.docker('secret','inspect',mounts[0]['SecretID']))[0]
+        labels=metadata['Spec'].get('Labels') or {}
+        digest=hashlib.sha256(values['phone_sip_webhook_secret'].encode()).hexdigest()
+        result['signing_mounts'][org]={'name':metadata['Spec']['Name'],'created_at':metadata.get('CreatedAt'),
+                  'legacy_digest_label_matches_config':labels.get('hl.larry2.sip.sha256')==digest if 'hl.larry2.sip.sha256' in labels else None}
+    names=control.docker('service','ls','--format','{{.Name}}').decode().splitlines()
+    for name in names:
+        if 'traefik' not in name.lower():
+            continue
+        service=json.loads(control.docker('service','inspect',name))[0]
+        args=service['Spec']['TaskTemplate']['ContainerSpec'].get('Args',[])
+        settings=[a for a in args if a.startswith(('--accesslog','--log.'))]
+        logs=control.run(['bash','-c','docker service logs --since 2026-10-20T02:18:00Z --tail 1000 --timestamps '+name+' 2>&1'],timeout=30).decode(errors='replace')
+        lines=[]
+        for line in logs.splitlines():
+            if 'acme.hl.olatech.ai' not in line and '/webhook/live_sip' not in line:
+                continue
+            text=re.sub(r'(?i)(x-hl-admission=)[A-Za-z0-9_%+-]+',r'\1[capability]',line)
+            lines.append(text[:1600])
+        result['ingress'][name]={'logging_args':settings,'line_count':len(logs.splitlines()),'acme_lines':lines[-50:]}
+    print(json.dumps(result,sort_keys=True),flush=True)
+
+
 def patch_voice(spec):
     require(spec["Name"] == "larry2_core", "Wrong voice service")
     target = copy.deepcopy(spec)
@@ -259,10 +302,13 @@ def main(payload_path):
     require(set(payload) == {"mode", "sops_age_key"}, "Invalid payload")
     mode, age_key = payload["mode"], payload["sops_age_key"]
     require(mode in ("preflight", "prepare-acme-secret", "prepare-acme-sip-secret",
-                     "provider-project-check", "deploy-larry2", "switch-twilio", "diagnose-acme-call"), "Invalid mode")
+                     "provider-project-check", "deploy-larry2", "switch-twilio", "diagnose-acme-call", "diagnose-provider-config"), "Invalid mode")
     control = load_control(directory)
     source = decrypt(control, directory / "larry2.enc", age_key)
     target = decrypt(control, directory / "acme.enc", age_key)
+    if mode == 'diagnose-provider-config':
+        diagnose_provider_config(control,directory,age_key,source,target)
+        return
     if mode == "diagnose-acme-call":
         diagnose_acme_call(control, target)
         return
