@@ -8,8 +8,8 @@ HL_DEPLOYMENT_LABEL = "Larry-2.2"
 HL_FEISHU_APP_NAME = "Larry-2"
 HL_ACTIVITY_TIMEZONE = "Asia/Shanghai"
 
-# Browser Live admission shares the existing phone verification configuration; the Twilio
-# number's inbound Voice webhook stays on larry1 (not changed by this org).
+# Browser Live admission retains phone verification. The shared US number's
+# inbound Voice webhook is routed to Acme; Larry2 keeps its SIP candidate wiring.
 HL_PHONE_VERIFICATION_ENABLED = "true"
 HL_PHONE_NUMBER = "+18583844047"
 HL_TWILIO_ACCOUNT_SID = "AC538ef247b3cd370fe3bfeae7c50d6b45"
@@ -32,7 +32,7 @@ HL_REALTIME_MODEL = "gpt-realtime-2.1"
 HL_REALTIME_TRACE_MODE = "redacted"
 HL_REALTIME_AUDIO_RECORDING_ENABLED = "true"
 HL_REALTIME_VOICE = "cedar"
-HL_PHONE_ASSISTANT_NAME = "Larry"
+HL_PHONE_ASSISTANT_NAME = "Stevin"
 HL_REALTIME_NAME_PRONUNCIATIONS = '{"王梓珩": "Wáng Zǐhéng", "梓珩": "Zǐhéng"}'
 
 HL_GITHUB_AUTHORS = '{}'

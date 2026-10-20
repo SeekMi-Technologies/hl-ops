@@ -7,9 +7,24 @@
 
 [env]
 
-# Browser Live assistant identity and voice.
+# Browser and phone assistant identity and voice.
 HL_PHONE_ASSISTANT_NAME = "Stevin"
 HL_REALTIME_VOICE = "cedar"
+
+# The shared US Twilio number now admits callers into Acme's own verified
+# accounts. This main build uses Realtime Media Streams for phone audio.
+HL_PHONE_VERIFICATION_ENABLED = "true"
+HL_PHONE_NUMBER = "+18583844047"
+HL_TWILIO_ACCOUNT_SID = "AC538ef247b3cd370fe3bfeae7c50d6b45"
+HL_TWILIO_VERIFY_SERVICE_SID = "VA8710925955eef595bba85a8436770998"
+HL_PHONE_ALLOWED_PREFIXES = '["+1"]'
+HL_PHONE_SMS_DAILY_LIMIT = "200"
+HL_PHONE_TRUST_ATTESTED_CALLER_ID = "true"
+HL_PHONE_LIVE_ENABLED = "true"
+HL_PHONE_LIVE_MAX_SECONDS = "0"
+HL_PHONE_LIVE_ADMIT_SECONDS = "60"
+HL_PHONE_PUBLIC_ORIGIN = "https://acme.hl.olatech.ai"
+HL_REALTIME_MODEL = "gpt-realtime-2.1"
 
 # Activity summaries use the org's local calendar day and must resolve personal
 # GitHub activity from a stable Feishu open_id, never from a display-name guess.
