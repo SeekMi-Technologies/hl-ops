@@ -117,6 +117,7 @@ with psycopg.connect(host=os.environ['DBHOST'],port=os.environ['DBPORT'],dbname=
  out['calls']=c.execute("SELECT call_sid,state,stream_sid,end_reason,created,started,ended,right(phone,4) phone_last4,channel FROM phone_live_calls WHERE created>now()-interval '2 hours' ORDER BY created DESC LIMIT 10").fetchall()
  out['challenges']=c.execute("SELECT purpose,state,attempts,created,call_sid,right(phone,4) phone_last4 FROM phone_challenges WHERE created>now()-interval '2 hours' ORDER BY created DESC LIMIT 12").fetchall()
  out['events']=c.execute("SELECT scope_id,kind,created,jsonb_strip_nulls(jsonb_build_object('reason',payload->'reason','end_reason',payload->'end_reason','error_type',payload->'error_type','model',payload#>'{session,model}','voice',payload#>'{session,audio,output,voice}','session_id',payload->'session_id','transport',payload->'transport','finalization',payload->'finalization','usage_seconds',payload->'usage_seconds')) evidence FROM interaction_events WHERE scope_id IN (SELECT 'live:'||call_sid FROM phone_live_calls WHERE created>now()-interval '2 hours' ORDER BY created DESC LIMIT 10) ORDER BY id DESC LIMIT 80").fetchall()
+ out['sip_webhook_seen']=c.execute("SELECT source_id,message_id,received FROM webhook_seen WHERE source_id='live_sip' AND received>now()-interval '2 hours' ORDER BY received DESC LIMIT 10").fetchall()
 print(json.dumps(out,default=str,sort_keys=True))
 '''
     args = ["run", "--rm", "--network", "hl-data", "--memory", "256m", "--cpus", "0.5",
@@ -132,6 +133,7 @@ print(json.dumps(out,default=str,sort_keys=True))
             if len(secret) >= 8:
                 text = text.replace(secret, "[secret]")
         text = re.sub(r"(?i)(X-HL-Admission(?:=|%3D))[A-Za-z0-9_%+-]+", r"\1[capability]", text)
+        text = re.sub(r'(?i)(name="token"\s+value=")[^"]+', r'\1[capability]', text)
         text = re.sub(r"\+\d{8,15}\b", lambda m: "***" + m.group()[-4:], text)
         text = re.sub(r"\b(?:sk|rk|pk)[-_][A-Za-z0-9_-]{8,}|whsec_[A-Za-z0-9_=-]+", "[secret]", text)
         return text[:1600]
@@ -147,9 +149,9 @@ print(json.dumps(out,default=str,sort_keys=True))
         except urllib.error.HTTPError as exc:
             return {"diagnostic_http_status": exc.code}
     base = "/2010-04-01/Accounts/" + ACCOUNT + "/Calls"
-    parents = read_twilio(base + ".json?" + urllib.parse.urlencode({"To": NUMBER, "PageSize": 5}))
+    parents = read_twilio(base + ".json?" + urllib.parse.urlencode({"To": NUMBER, "PageSize": 2}))
     calls = []
-    for parent in parents.get("calls", [])[:5]:
+    for parent in parents.get("calls", [])[:2]:
         calls.append(parent)
         sid = parent.get("sid", "")
         require(re.fullmatch(r"CA[0-9a-fA-F]{32}", sid), "Invalid call id")
@@ -174,7 +176,34 @@ print(json.dumps(out,default=str,sort_keys=True))
                                   'response_body':clean(x.get('response',{}).get('response_body'))}
                                  for x in response.get('events',[])[:10]]
         result['twilio_calls'].append(item)
+    def authenticated_get(url):
+        require(url.startswith(('https://insights.twilio.com/v1/Voice/','https://monitor.twilio.com/v1/Alerts?')), 'Unexpected diagnostic host')
+        request=urllib.request.Request(url, headers={'Authorization':'Basic '+auth,'User-Agent':'Codex-readonly-call-diagnostic'})
+        try:
+            with urllib.request.urlopen(request,timeout=20) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as exc:
+            return {'diagnostic_http_status':exc.code}
+    wanted={'last_sip_response_num','last_sip_response','disconnected_by','call_state','call_type','processing_state','error_code','errors','diagnostic_http_status'}
+    def summarize(value, path=''):
+        out={}
+        if isinstance(value,dict):
+            for k,v in value.items():
+                if k in wanted:
+                    out[path+k]=clean(v)
+                elif isinstance(v,(dict,list)):
+                    out.update(summarize(v,path+k+'.'))
+        elif isinstance(value,list):
+            for n,v in enumerate(value[:10]):
+                out.update(summarize(v,path+str(n)+'.'))
+        return out
+    result['sip_summaries']={c['sid']:summarize(authenticated_get('https://insights.twilio.com/v1/Voice/'+c['sid']+'/Summary?ProcessingState=partial')) for c in calls}
+    alerts=authenticated_get('https://monitor.twilio.com/v1/Alerts?'+urllib.parse.urlencode({'StartDate':'2026-10-20T02:18:00Z','PageSize':30}))
+    result['twilio_alerts']=[{k:clean(a.get(k)) for k in ('date_created','resource_sid','error_code','alert_text','more_info')} for a in alerts.get('alerts',[])[:30]]
+    if 'diagnostic_http_status' in alerts:
+        result['twilio_alerts_http_status']=alerts['diagnostic_http_status']
     logs = control.run(['bash','-c','docker service logs --since 2h --tail 500 --timestamps acme_core 2>&1'],timeout=30).decode(errors='replace')
+    result['log_line_count']=len(logs.splitlines())
     result['error_logs'] = [clean(line) for line in logs.splitlines() if any(mark in line for mark in ('Phone SIP','Live session connect failed','Web live bridge failed','/webhook/live_sip','/api/phone/incoming','/api/phone/verify'))][-100:]
     print(json.dumps(result,sort_keys=True),flush=True)
 
