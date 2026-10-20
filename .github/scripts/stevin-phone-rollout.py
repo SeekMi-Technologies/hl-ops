@@ -256,6 +256,29 @@ def diagnose_provider_config(control, directory, age_key, source, target):
     print(json.dumps(result,sort_keys=True),flush=True)
 
 
+def probe_acme_webhook(control, directory, age_key):
+    """Exactly one user-approved batch sample; no retries or call creation."""
+    shared=decrypt(control,directory/'shared.enc',age_key)
+    key=shared.get('realtime_api_key','')
+    require(key,'Provider credential unavailable')
+    endpoint='https://api.openai.com/v1/webhook_endpoints/whe_6ad00602fe7c8190b8519ae196f1394b'
+    headers={'Authorization':'Bearer '+key,'User-Agent':'Codex-approved-single-webhook-test'}
+    with urllib.request.urlopen(urllib.request.Request(endpoint,headers=headers),timeout=20) as response:
+        current=json.load(response)
+    require(current.get('url')=='https://acme.hl.olatech.ai/webhook/live_sip','Callback target changed')
+    require(current.get('event_types')==['live.transport.incoming'],'Callback subscription changed')
+    request=urllib.request.Request(endpoint+'/test',data=b'{"event_type":"batch.completed"}',
+                    headers=dict(headers,**{'Content-Type':'application/json'}))
+    try:
+        with urllib.request.urlopen(request,timeout=30) as response:
+            body=json.load(response)
+            out={k:body.get(k) for k in ('status_code','success','event_type','webhook_endpoint_id')}
+    except urllib.error.HTTPError as exc:
+        error=json.load(exc).get('error',{})
+        out={'api_http_status':exc.code,'error_code':error.get('code'),'error_type':error.get('type')}
+    print(json.dumps({'single_approved_probe':out},sort_keys=True),flush=True)
+
+
 def patch_voice(spec):
     require(spec["Name"] == "larry2_core", "Wrong voice service")
     target = copy.deepcopy(spec)
@@ -307,10 +330,13 @@ def main(payload_path):
     require(set(payload) == {"mode", "sops_age_key"}, "Invalid payload")
     mode, age_key = payload["mode"], payload["sops_age_key"]
     require(mode in ("preflight", "prepare-acme-secret", "prepare-acme-sip-secret",
-                     "provider-project-check", "deploy-larry2", "switch-twilio", "diagnose-acme-call", "diagnose-provider-config"), "Invalid mode")
+                     "provider-project-check", "deploy-larry2", "switch-twilio", "diagnose-acme-call", "diagnose-provider-config", "probe-acme-webhook"), "Invalid mode")
     control = load_control(directory)
     source = decrypt(control, directory / "larry2.enc", age_key)
     target = decrypt(control, directory / "acme.enc", age_key)
+    if mode == 'probe-acme-webhook':
+        probe_acme_webhook(control,directory,age_key)
+        return
     if mode == 'diagnose-provider-config':
         diagnose_provider_config(control,directory,age_key,source,target)
         return
