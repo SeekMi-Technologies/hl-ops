@@ -13,7 +13,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-BUILDS = {"acme": "ac47706eb6584e743403c79604e12b19b3d9490d",
+BUILDS = {"acme": "740dbd080cd4173b20ec49a953c7a50945399f1f",
           "larry2": "6d118bce859dac996e42ffd0feeba9256c433473"}
 NUMBER = "+18583844047"
 ACCOUNT = "AC538ef247b3cd370fe3bfeae7c50d6b45"
@@ -178,7 +178,8 @@ def main(payload_path):
     for org in BUILDS:
         healthy(org)
     safe_keys = set(VOICE) | {"HL_PHONE_VERIFICATION_ENABLED", "HL_PHONE_LIVE_ENABLED", "HL_PHONE_SIP_ENABLED",
-                            "HL_PHONE_PUBLIC_ORIGIN", "HL_PHONE_NUMBER", "HL_REALTIME_MODEL", "HL_LIVE_MODEL"}
+                            "HL_PHONE_PUBLIC_ORIGIN", "HL_PHONE_NUMBER", "HL_REALTIME_MODEL", "HL_LIVE_MODEL",
+                            "HL_PHONE_SIP_URI"}
     summaries = {}
     for org, service in services.items():
         print("PHASE: read-only database counts for " + org, flush=True)
@@ -222,8 +223,13 @@ def main(payload_path):
         return
     acme = summaries["acme"]
     for key, value in dict(VOICE, HL_PHONE_VERIFICATION_ENABLED="true", HL_PHONE_LIVE_ENABLED="true",
-                           HL_PHONE_PUBLIC_ORIGIN="https://acme.hl.olatech.ai", HL_PHONE_NUMBER=NUMBER).items():
+                           HL_PHONE_PUBLIC_ORIGIN="https://acme.hl.olatech.ai", HL_PHONE_NUMBER=NUMBER,
+                           HL_PHONE_SIP_ENABLED="true", HL_LIVE_MODEL="gpt-live-1").items():
         require(acme["settings"].get(key) == value, "Acme phone setting missing: " + key)
+    require("phone_sip_webhook_secret" in acme["secret_targets"] and
+            target.get("phone_sip_webhook_secret") == source.get("phone_sip_webhook_secret"),
+            "Acme SIP callback credential not wired")
+    require(protected["Version"]["Index"] == 54748, "Protected Larry1 service version changed")
     require("twilio_auth_token" in acme["secret_targets"] and target.get("twilio_auth_token") == source["twilio_auth_token"],
             "Acme Twilio credential not wired")
     require(route.get("voice_url") in (OLD_URL, NEW_URL), "Twilio route changed externally")
