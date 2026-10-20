@@ -221,6 +221,11 @@ def diagnose_provider_config(control, directory, age_key, source, target):
             with urllib.request.urlopen(request,timeout=20) as response:
                 body = json.load(response)
                 result['provider_endpoints'][label] = [{k:e.get(k) for k in ('id','name','url','event_types','created_at','updated_at')} for e in body.get('data',[])]
+                for endpoint in body.get('data',[]):
+                    if endpoint.get('url') != 'https://acme.hl.olatech.ai/webhook/live_sip':
+                        continue
+                    tail=re.search(r'([A-Za-z0-9+/=_-]{4,})$',endpoint.get('signing_secret_hint',''))
+                    result.setdefault('signing_hint_matches',{})[label]=(target['phone_sip_webhook_secret'].endswith(tail.group()) if tail else None)
         except urllib.error.HTTPError as exc:
             error = json.load(exc).get('error',{})
             result['provider_endpoints'][label] = {'http_status':exc.code,'code':error.get('code'),'type':error.get('type')}
