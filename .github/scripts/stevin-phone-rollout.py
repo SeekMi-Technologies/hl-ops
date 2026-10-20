@@ -238,6 +238,11 @@ def diagnose_provider_config(control, directory, age_key, source, target):
         digest=hashlib.sha256(values['phone_sip_webhook_secret'].encode()).hexdigest()
         result['signing_mounts'][org]={'name':metadata['Spec']['Name'],'created_at':metadata.get('CreatedAt'),
                   'legacy_digest_label_matches_config':labels.get('hl.larry2.sip.sha256')==digest if 'hl.larry2.sip.sha256' in labels else None}
+        signing=values['phone_sip_webhook_secret']
+        parsed=control.run(['bash','-c',"IFS='=' read -r key val; printf '%s' \"$val\""],data=('key='+signing+'\n').encode()).decode()
+        result['signing_mounts'][org]['configured_has_single_trailing_equals']=signing.endswith('=') and not signing.endswith('==')
+        result['signing_mounts'][org]['standard_parser_preserves_configured_value']=parsed==signing
+        result['signing_mounts'][org]['standard_parser_removed_bytes']=len(signing)-len(parsed)
         entries=[m for m in container.get('Configs',[]) if m.get('File',{}).get('Name')=='/usr/local/bin/hl-entry.sh']
         require(len(entries)==1,'Entrypoint config unavailable')
         entry=json.loads(control.docker('config','inspect',entries[0]['ConfigID']))[0]
