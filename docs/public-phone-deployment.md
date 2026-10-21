@@ -1,4 +1,4 @@
-# Public phone deployment (proposed)
+# Public phone deployment
 
 Authorized by Ziyue: push/PR, Linux CI, deploy independent public demo orgs, reuse the
 Hong Kong number, buy a new US number, connect Twilio/SIP, then human call acceptance.
@@ -30,12 +30,47 @@ The owner asked to reuse the existing provider project rather than create projec
 
 - [x] Public application and per-call isolation (HIDE PR #939).
 - [x] Purchase US voice number and verify HK inventory.
-- [ ] Notification router, deployment profile, scoped operator and tests (in progress).
-- [ ] Independent correctness and security reviews, Linux CI and immutable image.
-- [ ] Provision, verify health/isolation and forwarding, switch webhook/number URLs.
+- [x] Notification router, deployment profile, scoped operator and tests.
+- [x] Independent correctness and security reviews, Linux CI and immutable image.
+- [x] Provision, verify health/isolation and forwarding, switch webhook/number URLs.
 - [ ] Human PSTN acceptance; Docs MCP remains deferred to #927.
 
 ## Validation boundary
+
+Application commit `9c48bbf0428d83dd08a43af25b5e15ae8dc0bc42` passed full Linux CI
+39530446219 and image build 39530443648. Immutable image:
+`ghcr.io/seekmi-technologies/hidden-layer@sha256:70e104dfe983ae311f92394d7d41d512da0f83597e2f7aae0c42b4e640057265`.
+Ops focused suite: 95 tests, including read-only live acceptance probes; Linux checks
+39532171843/39532167176 passed on `2ed99fa`.
+
+Capacity preflight 39531443959 passed for all four Landlock workers and the Postgres
+connection budget. Both orgs' credentials are prepared in encrypted storage. Initial
+HK provisioning stopped before mutation because the admin URI was passed as PGDATABASE;
+the operator now uses canonical `psql -d` connection handling. Retry 39532169630 passed:
+one running task at the exact image, independent database, owner, migration head,
+public readiness/build, and unchanged versions for all other services.
+US provisioning 39532778695 passed the same checks. SIP router deployment 39533341708
+verified two running tasks at the exact application image and hashed router config,
+public readiness, and unchanged versions for all existing services.
+
+Live verification 39533595656 passed all three signed forwarding paths and reciprocal
+demo database isolation. OpenAI's existing webhook now reads `Stevin SIP router` at
+`https://sip.hl.olatech.ai/webhook/live_sip`, retaining its signing secret and
+`live.transport.incoming` subscription. Twilio readback confirms POST
+`https://stevinhk.hl.olatech.ai/api/phone/incoming` for +852800938093 and POST
+`https://stevinus.hl.olatech.ai/api/phone/incoming` for +19782051112.
+The existing +18583844047 remains routed to Acme. The Hong Kong toll-free number
+supports domestic callers; use the US number for the user's initial acceptance.
+
+All application and operations PRs remain open; deployments use the reviewed
+immutable candidate. Human phone audio/turn-taking, hangup and reconnect isolation
+are still pending. Docs MCP remains deferred; the current prompt says it is unavailable.
+
+The `verify` mode signs malformed events without admission capabilities. It checks
+each downstream signature gate and confirms the router's selected destination in
+captured status-only logs; no call can reach dispatch. It also checks reciprocal
+database CONNECT denial between the two demo roles. This does not substitute for
+human PSTN acceptance after provider and number routing is configured.
 
 Initial complete native macOS ops run: 318 passed, 33 failed. One introduced failure
 was the existing CodeAct opt-out registry: both intentionally restricted public orgs
