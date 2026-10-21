@@ -32,7 +32,12 @@ log = logging.getLogger("public_phone_operator")
 def command(args, *, merge_output=False, **kwargs):
     done = subprocess.run(args, capture_output=True, text=True, check=False, **kwargs)
     if done.returncode:
-        raise RuntimeError(f"{args[0]} failed (exit {done.returncode})")
+        category = next((label for needle, label in (
+            ("could not translate host name", "DNS"), ("Connection refused", "connection refused"),
+            ("password authentication failed", "authentication"), ("No such file or directory", "missing local socket/file"),
+            ("timeout expired", "timeout"), ("permission denied", "permission"),
+        ) if needle.lower() in done.stderr.lower()), "unspecified")
+        raise RuntimeError(f"{args[0]} failed (exit {done.returncode}; {category})")
     return done.stdout + done.stderr if merge_output else done.stdout
 
 
@@ -103,8 +108,8 @@ def ownership_guard(cfg, root, org, image, fields):
              f"WHERE datname='hl_{org}'), 'role', (SELECT rolname FROM pg_roles WHERE rolname='{org}'), "
              "'privileged', (SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication "
              f"OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member=r.oid) FROM pg_roles r WHERE rolname='{org}'));" )
-    occupied = json.loads(command(["psql", "-At", "-v", "ON_ERROR_STOP=1", "-c", query],
-                                 env={**os.environ, "PGDATABASE": cfg.pg_admin_url}))
+    occupied = json.loads(command(["psql", "-At", "-d", cfg.pg_admin_url, "-v", "ON_ERROR_STOP=1", "-c", query],
+                                 env={**os.environ, "PGCONNECT_TIMEOUT": "10"}))
     secret_names = command(["docker", "secret", "ls", "--format", "{{.Name}}"]).splitlines()
     present_services = [name for name in services if name.startswith(org + "_")]
     present_secrets = [name for name in secret_names if name.startswith(org + "_")]
@@ -251,10 +256,10 @@ def verify_routes(cfg, secret):
     # Docker sends service stderr to stderr; inspect both without emitting payloads.
     if not all(f"org={org} status=422" in logs for org in ("acme", "stevinhk", "stevinus")):
         raise RuntimeError("Router logs do not confirm all three authenticated destinations")
-    result = command(["psql", "-At", "-v", "ON_ERROR_STOP=1", "-c",
+    result = command(["psql", "-At", "-d", cfg.pg_admin_url, "-v", "ON_ERROR_STOP=1", "-c",
         "SELECT has_database_privilege('stevinhk','hl_stevinus','CONNECT'), "
         "has_database_privilege('stevinus','hl_stevinhk','CONNECT');"],
-        env={**os.environ, "PGDATABASE": cfg.pg_admin_url}).strip()
+        env={**os.environ, "PGCONNECT_TIMEOUT": "10"}).strip()
     if result != "f|f":
         raise RuntimeError("Public database cross-connect isolation failed")
     print("Verified reciprocal demo database isolation; no call was admitted", flush=True)
@@ -345,9 +350,9 @@ def main():
                 guard_shared(root, env)
                 asyncio.run(provisioner.provision(cfg, args.org, args.image, lambda stage: print("stage=" + stage, flush=True)))
                 verify_tasks(f"{args.org}_core", args.image)
-                command(["psql", "-v", "ON_ERROR_STOP=1", "-c",
+                command(["psql", "-d", cfg.pg_admin_url, "-v", "ON_ERROR_STOP=1", "-c",
                          f'REVOKE CONNECT ON DATABASE "hl_{args.org}" FROM PUBLIC;'],
-                        env={**os.environ, "PGDATABASE": cfg.pg_admin_url})
+                        env={**os.environ, "PGCONNECT_TIMEOUT": "10"})
                 with_env = {**os.environ, "PGPASSWORD": fields["pg_password"]}
                 query = "SELECT role FROM person WHERE email='ziyue.yin908@gmail.com'; SELECT version_num FROM alembic_version;"
                 result = command(["psql", "-h", cfg.pg_host, "-p", cfg.pg_port, "-U", args.org, "-d", f"hl_{args.org}", "-At", "-v", "ON_ERROR_STOP=1", "-c", query], env=with_env).splitlines()

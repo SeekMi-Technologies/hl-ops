@@ -25,6 +25,8 @@ def occupancy(monkeypatch, tmp_path):
     def command(args, **kwargs):
         calls.append(args)
         if args[:2] == ['psql', '-At']:
+            assert args[args.index('-d') + 1] == 'postgresql://admin/db'
+            assert 'PGDATABASE' not in kwargs['env']
             return json.dumps({k: state[k] for k in ('database', 'role', 'privileged')})
         if args[:3] == ['docker', 'secret', 'ls']:
             return '\n'.join(state['secrets'])
