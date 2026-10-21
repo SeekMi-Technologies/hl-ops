@@ -1,0 +1,45 @@
+# Manual offboarding of ONE org — the CI path for what the fleet bot's `delete` flow
+# runs on the manager. For when the bot's deprovision dies mid-run: this finishes the
+# teardown (stack, blob store, secrets, database) with the fleetbot container's
+# credentials. `orgs/<org>` removal stays a separate git step (same as delete_flow).
+name: deprovision
+
+on:
+  workflow_dispatch:
+    inputs:
+      org:
+        description: "org slug to tear down"
+        required: true
+      confirm:
+        description: "type the org slug again to confirm"
+        required: true
+
+jobs:
+  deprovision:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Guard inputs
+        run: |
+          org="${{ inputs.org }}"
+          [ "$org" = "${{ inputs.confirm }}" ] || { echo "type the slug in both fields"; exit 1; }
+          case "$org" in ""|*[!a-z0-9-]*) echo "bad slug '$org'"; exit 1;; esac
+
+      - name: Ship this checkout to the manager
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+        run: |
+          install -m600 /dev/stdin key <<< "$SSH_KEY"
+          rsync -az -e "ssh -i key -o StrictHostKeyChecking=accept-new" \
+            --exclude .git ./ "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:~/hl-ops/"
+
+      - name: Deprovision on the manager
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+        run: |
+          install -m600 /dev/stdin key <<< "$SSH_KEY"
+          ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+            -o ConnectTimeout=15 "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
+            "bash ~/hl-ops/bin/ci-deprovision.sh '${{ inputs.org }}'"
