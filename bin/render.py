@@ -89,6 +89,15 @@ SHARED_SECRETS = {
     # Absent → the app simply never mounts the transcribe_audio tool (the key IS the
     # feature flag: Settings.transcription_configured is bool(elevenlabs_api_key)).
     "elevenlabs_api_key": "elevenlabs_api_key",
+    # One sending account for the fleet: sign-in codes and invitations (console email
+    # login). Only read when base.toml flips HL_MAIL_BACKEND to "smtp"; with the app's
+    # default "log" backend both may be absent and the mail lands in the process log.
+    "smtp_username": "smtp_username",
+    "smtp_password": "smtp_password",
+    # Fleet default for the Google vendor (Gemini API, AI Studio key; app HL_GOOGLE_API_KEY).
+    # The key IS the switch: gemini cards enter the selection surface only where it is set.
+    # Absent → no Google vendor; an org can still bring its own via customer_keys["google"].
+    "google_api_key": "google_api_key",
 }
 
 
