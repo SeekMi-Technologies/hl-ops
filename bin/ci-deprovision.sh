@@ -8,7 +8,12 @@
 #   ci-deprovision.sh <org>
 set -euo pipefail
 ORG="${1:?usage: ci-deprovision.sh <org>}"
-[[ "$ORG" =~ ^[a-z0-9-]+$ ]] || { echo "bad slug '$ORG'" >&2; exit 2; }
+[[ "$ORG" =~ ^[a-z][a-z0-9-]{1,30}$ ]] || { echo "bad slug '$ORG'" >&2; exit 2; }
+# Shared fleet infrastructure, never an org (bot/orggen.py RESERVED). Checked here too —
+# deprovision.sh re-checks — so a stray `org=traefik` dies before any side effect.
+case " traefik embedder shared base bot hl www api main fleetbot postgres pgvector " in
+  *" $ORG "*) echo "refusing: '$ORG' is reserved fleet infrastructure" >&2; exit 2 ;;
+esac
 
 BOT="$(docker ps -q -f "label=com.docker.swarm.service.name=${HL_FLEETBOT_SERVICE:-fleetbot_bot}" | head -1)"
 [[ -n "$BOT" ]] || { echo "no fleetbot container on this node" >&2; exit 1; }
@@ -17,7 +22,7 @@ BOT="$(docker ps -q -f "label=com.docker.swarm.service.name=${HL_FLEETBOT_SERVIC
 # it THIS checkout's scripts. docker cp writes into the bind mount regardless of the
 # host files' ownership. The bot's next gitops.refresh resets the checkout, so this
 # patch is temporary.
-for f in bin/blobstore.py bin/deprovision.sh; do
+for f in bin/blobstore.py bin/deprovision.sh bin/_flock.sh; do
   docker cp "$HOME/hl-ops/$f" "$BOT:/opt/hl-fleet/hl-ops/$f"
 done
 

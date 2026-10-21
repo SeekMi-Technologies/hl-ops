@@ -18,6 +18,14 @@
 set -euo pipefail
 ORG="${1:?usage: deprovision.sh <org>}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# One mutex for all fleet-mutating ops (fleet bot / CD / CI) — see bin/_flock.sh.
+# shellcheck source=bin/_flock.sh
+source "$HERE/bin/_flock.sh"
+# Shared fleet infrastructure, never an org (mirrors bot/orggen.py RESERVED — the bot's
+# delete flow rejects these; this entry point must too, it is callable without the bot).
+case " traefik embedder shared base bot hl www api main fleetbot postgres pgvector " in
+  *" $ORG "*) echo "refusing: '$ORG' is reserved fleet infrastructure" >&2; exit 2 ;;
+esac
 : "${PG_ADMIN_URL:?set PG_ADMIN_URL to the shared-PG superuser URL}"
 DB="hl_${ORG}"
 

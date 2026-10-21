@@ -26,6 +26,10 @@ jobs:
           org="${{ inputs.org }}"
           [ "$org" = "${{ inputs.confirm }}" ] || { echo "type the slug in both fields"; exit 1; }
           case "$org" in ""|*[!a-z0-9-]*) echo "bad slug '$org'"; exit 1;; esac
+          # Shared fleet infrastructure, never an org (bot/orggen.py RESERVED) — refuse
+          # before SSH, e.g. `traefik` would `docker stack rm` the fleet-wide ingress.
+          case " traefik embedder shared base bot hl www api main fleetbot postgres pgvector " in
+            *" $org "*) echo "refusing: '$org' is reserved fleet infrastructure"; exit 1;; esac
 
       - name: Ship this checkout to the manager
         env:

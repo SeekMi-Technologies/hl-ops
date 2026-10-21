@@ -12,6 +12,9 @@
 #   provision.sh <org> <image_tag>
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# One mutex for all fleet-mutating ops (fleet bot / CD / CI) — see bin/_flock.sh.
+# shellcheck source=bin/_flock.sh
+source "$HERE/bin/_flock.sh"
 ORG="${1:?usage: provision.sh <org> <image_tag>}"
 IMAGE_TAG="${2:?usage: provision.sh <org> <image_tag>}"
 : "${PG_ADMIN_URL:?set PG_ADMIN_URL to the shared-PG superuser URL}"

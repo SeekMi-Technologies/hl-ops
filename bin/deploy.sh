@@ -35,6 +35,9 @@
 # e.g. deploy.sh acme ghcr.io/seekmi-technologies/hidden-layer:acme-<sha>
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# One mutex for all fleet-mutating ops (fleet bot / CD / CI) — see bin/_flock.sh.
+# shellcheck source=bin/_flock.sh
+source "$HERE/bin/_flock.sh"
 ORG="${1:?usage: deploy.sh <org> <image_tag>}"
 IMAGE_TAG="${2:?usage: deploy.sh <org> <image_tag>}"
 ORGDIR="$HERE/orgs/$ORG"
