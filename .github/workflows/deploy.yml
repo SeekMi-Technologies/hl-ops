@@ -18,7 +18,7 @@ on:
       public_phone_mode:
         description: "Scoped public demo operation (none leaves the existing workflow unchanged)"
         type: choice
-        options: [none, preflight, prepare, provision, router]
+        options: [none, preflight, prepare, provision, router, verify]
         default: none
       mark13_live_candidate:
         description: "MARK13-only GPT-Live A1 candidate; no shared-service rollout"

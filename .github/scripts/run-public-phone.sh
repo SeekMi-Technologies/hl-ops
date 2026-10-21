@@ -3,7 +3,7 @@
 set -euo pipefail
 [[ "$GITHUB_REF_NAME" == ops/public-phone-demo ]]
 [[ "$ORG" == stevinhk || "$ORG" == stevinus ]]
-[[ "$MODE" == prepare || "$MODE" == preflight || "$MODE" == provision || "$MODE" == router ]]
+[[ "$MODE" == prepare || "$MODE" == preflight || "$MODE" == provision || "$MODE" == router || "$MODE" == verify ]]
 [[ "$IMAGE_TAG" =~ ^ghcr\.io/seekmi-technologies/hidden-layer@sha256:[a-f0-9]{64}$ ]]
 [[ "$BUILD_SHA" =~ ^[a-f0-9]{40}$ ]]
 ROOT_REMOTE="/opt/hl-fleet/public-phone/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -30,7 +30,7 @@ if [[ "$MODE" == prepare ]]; then
   timeout 180 "${SSH[@]}" "$RUN" > "orgs/$ORG/secrets.enc.next"
   test -s "orgs/$ORG/secrets.enc.next"
   mv "orgs/$ORG/secrets.enc.next" "orgs/$ORG/secrets.enc"
-elif [[ "$MODE" == preflight ]]; then
+elif [[ "$MODE" == preflight || "$MODE" == verify ]]; then
   timeout 180 "${SSH[@]}" "$RUN"
 else
   python3 - <<'PY' | timeout 2400 "${SSH[@]}" "$RUN"

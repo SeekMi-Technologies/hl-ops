@@ -115,3 +115,34 @@ def test_router_has_only_signing_secret_and_no_call_control_or_database_credenti
     assert service['read_only'] and service['deploy']['replicas'] == 2
     assert 'data' not in service['networks']
     assert not service.get('volumes')
+
+
+@pytest.mark.parametrize('failure', [None, 'signature', 'route_logs', 'cross_database'])
+def test_live_probe_never_admits_calls_and_requires_signature_route_and_isolation_proof(monkeypatch, failure):
+    import base64
+    from urllib.error import HTTPError
+    seen = []
+    class Opener:
+        def open(self, request, timeout):
+            seen.append(request)
+            payload = json.loads(request.data)
+            if 'data' in payload:
+                assert not any(h['name'] == 'x-hl-admission' for h in payload['data']['sip_headers'])
+            signed = request.has_header('Webhook-signature')
+            status = 401 if not signed else 502 if '://sip.' in request.full_url else 422
+            if failure == 'signature' and signed: status = 401
+            raise HTTPError(request.full_url, status, '', {}, None)
+    monkeypatch.setattr(op.urllib.request, 'build_opener', lambda _: Opener())
+    def command(args, **kwargs):
+        if args[0] == 'docker':
+            return '' if failure == 'route_logs' else '\n'.join(
+                'org=' + org + ' status=422' for org in ('acme', 'stevinhk', 'stevinus'))
+        return 't|t' if failure == 'cross_database' else 'f|f'
+    monkeypatch.setattr(op, 'command', command)
+    cfg = SimpleNamespace(pg_admin_url='postgresql://admin/db')
+    secret = 'whsec_' + base64.b64encode(b'fixture-signing-key').decode()
+    if failure:
+        with pytest.raises(RuntimeError): op.verify_routes(cfg, secret)
+    else:
+        op.verify_routes(cfg, secret)
+        assert len(seen) == 10

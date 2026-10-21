@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import dataclasses
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -15,6 +17,8 @@ import sys
 import tempfile
 import time
 import urllib.request
+import urllib.error
+import uuid
 from pathlib import Path
 
 import tomllib
@@ -25,11 +29,11 @@ IMAGE_RE = r"ghcr\.io/seekmi-technologies/hidden-layer@sha256:[a-f0-9]{64}"
 log = logging.getLogger("public_phone_operator")
 
 
-def command(args, **kwargs):
+def command(args, *, merge_output=False, **kwargs):
     done = subprocess.run(args, capture_output=True, text=True, check=False, **kwargs)
     if done.returncode:
         raise RuntimeError(f"{args[0]} failed (exit {done.returncode})")
-    return done.stdout
+    return done.stdout + done.stderr if merge_output else done.stdout
 
 
 def decrypt(path, env):
@@ -208,9 +212,57 @@ def preflight(cfg, root):
     print("Postgres configuration budget fits", flush=True)
 
 
+def verify_routes(cfg, secret):
+    """Authenticated malformed notifications stop before call admission or provider actions."""
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+    opener = urllib.request.build_opener(NoRedirect)
+    def post(org, path, raw, headers):
+        request = urllib.request.Request(f"https://{org}.hl.olatech.ai/{path}", data=raw,
+            headers={"User-Agent": "curl/8.0", "Content-Type": "application/json", **headers})
+        try:
+            with opener.open(request, timeout=10) as response:
+                return response.status
+        except urllib.error.HTTPError as exc:
+            return exc.code
+    started = str(int(time.time()))
+    key = base64.b64decode(secret.removeprefix("whsec_"), validate=True)
+    for org in ("acme", "stevinhk", "stevinus"):
+        # Deliberately no admission capability: normalization returns 422 before dispatch.
+        headers = [] if org == "acme" else [{"name": "x-hl-org", "value": org}]
+        raw = json.dumps({"type": "live.transport.incoming", "data": {
+            "type": "sip", "session_id": "probe_" + uuid.uuid4().hex,
+            "sip_headers": headers}}).encode()
+        stamp, event_id = str(int(time.time())), "probe_" + uuid.uuid4().hex
+        digest = hmac.new(key, event_id.encode() + b"." + stamp.encode() + b"." + raw, hashlib.sha256).digest()
+        signed = {"webhook-id": event_id, "webhook-timestamp": stamp,
+                  "webhook-signature": "v1," + base64.b64encode(digest).decode()}
+        if post(org, "webhook/live_sip", raw, {}) != 401:
+            raise RuntimeError("Unsigned callback was not rejected: " + org)
+        if post(org, "webhook/live_sip", raw, signed) != 422:
+            raise RuntimeError("Signed callback did not reach normalization: " + org)
+        if post("sip", "webhook/live_sip", raw, signed) != 502:
+            raise RuntimeError("Router did not propagate downstream rejection: " + org)
+        print("Verified direct signature and router rejection path: " + org, flush=True)
+    if post("sip", "webhook/live_sip", b"{}", {}) != 401:
+        raise RuntimeError("Router did not reject unsigned callback")
+    logs = command(["docker", "service", "logs", "--since", started, "publicsip_router"], merge_output=True)
+    # Docker sends service stderr to stderr; inspect both without emitting payloads.
+    if not all(f"org={org} status=422" in logs for org in ("acme", "stevinhk", "stevinus")):
+        raise RuntimeError("Router logs do not confirm all three authenticated destinations")
+    result = command(["psql", "-At", "-v", "ON_ERROR_STOP=1", "-c",
+        "SELECT has_database_privilege('stevinhk','hl_stevinus','CONNECT'), "
+        "has_database_privilege('stevinus','hl_stevinhk','CONNECT');"],
+        env={**os.environ, "PGDATABASE": cfg.pg_admin_url}).strip()
+    if result != "f|f":
+        raise RuntimeError("Public database cross-connect isolation failed")
+    print("Verified reciprocal demo database isolation; no call was admitted", flush=True)
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("mode", choices=("prepare", "preflight", "provision", "router"))
+    p.add_argument("mode", choices=("prepare", "preflight", "provision", "router", "verify"))
     p.add_argument("org", choices=sorted(TARGETS))
     p.add_argument("image")
     p.add_argument("build_sha")
@@ -249,6 +301,9 @@ def main():
     for key in ("twilio_auth_token", "phone_sip_webhook_secret"):
         if not fields.get(key):
             raise SystemExit(f"Prepare missing {key} first")
+    if args.mode == "verify":
+        verify_routes(cfg, fields["phone_sip_webhook_secret"])
+        return
     registry = json.loads(sys.stdin.read(16385))
     if set(registry) != {"GHCR_USER", "GHCR_TOKEN"} or not all(isinstance(v, str) and v for v in registry.values()):
         raise SystemExit("Per-run registry credentials required")
