@@ -29,12 +29,23 @@ def test_absent_smtp_secrets_are_not_referenced(monkeypatch):
     assert not [m for m in mounts if m["target"].startswith("smtp_")]
 
 
-def test_mail_stays_on_the_log_backend_until_the_fleet_opts_in():
+def test_the_fleet_sends_through_one_zoho_account_over_ssl():
     env = render._merge_env("acme", "example.test")
-    assert "HL_MAIL_BACKEND" not in env                 # app default "log": no SMTP at boot
-    assert env["HL_SMTP_PORT"] == "465" and "HL_MAIL_FROM" in env
+    assert env["HL_MAIL_BACKEND"] == "smtp"
+    assert env["HL_SMTP_HOST"] == "smtp.zoho.com" and env["HL_SMTP_PORT"] == "465"
+    # Zoho rejects a From that is not the authenticated account or one of its aliases.
+    assert env["HL_MAIL_FROM"].endswith("<ola@olatech.ai>")
     base = tomllib.loads((ROOT / "base.toml").read_text())["env"]
-    assert base.get("HL_MAIL_BACKEND") != "smtp"
+    assert base["HL_MAIL_BACKEND"] == "smtp"           # the switch lives in base.toml, not an org
+
+
+def test_an_org_can_override_the_from_header_only(monkeypatch):
+    monkeypatch.setattr(render, "_load_toml", lambda p: (
+        {"env": {"HL_MAIL_FROM": "Acme <acme@olatech.ai>"}} if "orgs" in str(p)
+        else {"env": {"HL_MAIL_BACKEND": "smtp", "HL_MAIL_FROM": "Ola <ola@olatech.ai>",
+                      "HL_SMTP_HOST": "smtp.zoho.com", "HL_SMTP_PORT": "465"}}))
+    env = render._merge_env("acme", "example.test")
+    assert env["HL_MAIL_FROM"] == "Acme <acme@olatech.ai>" and env["HL_SMTP_HOST"] == "smtp.zoho.com"
 
 
 def test_the_shared_template_lists_the_smtp_slots_blank():
