@@ -30,8 +30,9 @@ password missing refuses to start. So:
    `HL_MAIL_FROM` in `base.toml`, then materialise the docker secrets: `bin/secrets.sh shared`
    on the manager (`provision.sh` does this when onboarding an org; a routine deploy does
    not). `secret smtp_username` / `secret smtp_password` must appear (blank values are skipped).
-3. **Flip.** `HL_MAIL_BACKEND = "smtp"` in `base.toml [env]`. A base-only edit does not trigger
-   a deployment; each org picks it up on its next `bin/deploy.sh` / `upgrade`. Watch `/readyz`
+3. **Flip.** `HL_MAIL_BACKEND = "smtp"` in `base.toml [env]` (fleet: Zoho Mail, account
+   `ola@olatech.ai`, `smtp.zoho.com:465`; the From must be that account or one of its aliases).
+   A base-only edit does not trigger a deployment; each org picks it up on its next `bin/deploy.sh` / `upgrade`. Watch `/readyz`
    on the first org: a boot failure here means step 2 was incomplete, and reverting the line
    restores `log` without touching secrets.
 
