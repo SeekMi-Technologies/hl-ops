@@ -24,7 +24,7 @@ container**.
 ```
 base.toml               shared non-secret config + [fleet].domain / registry   (EDIT domain!)
 .sops.yaml              SOPS age recipient rule                                 (EDIT recipient)
-shared/secrets.enc      fleet-wide secrets (DeepSeek/Composio/Langfuse)         (from *.example)
+shared/secrets.enc      fleet-wide secrets (DeepSeek/Composio/Langfuse/SMTP)    (from *.example)
 orgs/<org>/config.toml  per-org non-secret config
 orgs/<org>/secrets.enc  per-org secrets (jwt, pg pw, admin, optional Realtime)   (from *.example)
 traefik/stack.yml       the one-time ingress stack (+ dynamic.yml wildcard cert)

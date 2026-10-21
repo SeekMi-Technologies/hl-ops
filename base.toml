@@ -150,6 +150,18 @@ HL_FEISHU_DOMAIN = "feishu"
 HL_COOKIE_SECURE = "true"
 HL_LANGFUSE_HOST = "https://us.cloud.langfuse.com"
 OTEL_ATTRIBUTE_COUNT_LIMIT = "100000"
+
+# --- Outbound mail: console email sign-in (6-digit codes) + invitations (app PR #942). ---
+# The non-secret half of ONE fleet-wide sending account; the username/password are the shared
+# secrets smtp_username / smtp_password. HL_MAIL_BACKEND is deliberately NOT set here yet: the
+# app defaults to "log" (codes go to the process log, password login unaffected), and "smtp"
+# fail-fasts at boot when the secrets are missing. Flip to "smtp" ONLY after (1) every org runs
+# an image that has the setting (older images ignore these keys — Settings is extra=ignore —
+# but cannot send) and (2) `secrets.sh shared` has materialised both secrets. Order matters;
+# see docs/email-sign-in-mail.md. A single org can override HL_MAIL_FROM in its config.toml.
+HL_MAIL_FROM = "Ola <no-reply@olatech.ai>"
+HL_SMTP_HOST = ""
+HL_SMTP_PORT = "465"
 HL_LOG_LEVEL = "INFO"
 
 # --- CodeAct, fleet-wide (2026-09-14). Four switches, one decision. ---
