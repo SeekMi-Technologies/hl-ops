@@ -47,7 +47,7 @@ class DeployFlow:
         except orggen.OrgGenError as exc:
             await self.channel.send(chat_id, f"❌ {exc}")
             return
-        if org in self.state.busy_orgs:
+        if self.state.is_busy(org):
             await self.channel.send(chat_id, f"❌ a flow for `{org}` is already in flight")
             return
         try:
@@ -82,7 +82,7 @@ class DeployFlow:
         if org not in gitops.list_orgs(self.cfg.repo_dir):
             await self.channel.send(chat_id, f"❌ no orgs/{org} — use `deploy {org}`")
             return
-        if org in self.state.busy_orgs:
+        if self.state.is_busy(org):
             await self.channel.send(chat_id, f"❌ a flow for `{org}` is already in flight")
             return
         image = await images.current_image(org) or await images.latest_main_tag(self.cfg)
@@ -108,7 +108,7 @@ class DeployFlow:
             await self.channel.send(
                 chat_id, f"❌ `{org}` has no running service — use `retry {org}`")
             return
-        if org in self.state.busy_orgs:
+        if self.state.is_busy(org):
             await self.channel.send(chat_id, f"❌ a flow for `{org}` is already in flight")
             return
         self.state.busy_orgs.add(org)

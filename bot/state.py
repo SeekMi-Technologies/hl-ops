@@ -75,10 +75,19 @@ class RunState:
 
     def take_pending(self, token: str) -> PendingAction | None:
         """Consume a token (single-use). None = unknown/expired."""
+        # Sweep first so an expired card frees its busy_orgs on the way out — popping it
+        # here and returning None used to leave the slug "in flight" until a restart.
+        self._sweep()
         action = self.pending.pop(token, None)
         if action is None or action.expired:
             return None
         return action
+
+    def is_busy(self, org: str) -> bool:
+        """True while a flow for the org is pending or executing. Sweeps expired confirm
+        cards first, so a card nobody tapped stops blocking the slug after PENDING_TTL_S."""
+        self._sweep()
+        return org in self.busy_orgs
 
     def _sweep(self) -> None:
         now = time.monotonic()

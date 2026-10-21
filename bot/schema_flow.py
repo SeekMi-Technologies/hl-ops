@@ -107,7 +107,7 @@ class SchemaFlow:
         if not self._known(org):
             await self.channel.send(chat_id, f"❌ unknown org `{org}`")
             return
-        if org in self.state.busy_orgs:
+        if self.state.is_busy(org):
             await self.channel.send(chat_id, f"❌ a flow for `{org}` is already in flight")
             return
         if not image:
@@ -198,7 +198,7 @@ class SchemaFlow:
             await self.channel.send(
                 chat_id, f"❌ no dump `{dump_id}` for `{org}`. Available: {available}")
             return
-        if org in self.state.busy_orgs:
+        if self.state.is_busy(org):
             await self.channel.send(chat_id, f"❌ a flow for `{org}` is already in flight")
             return
 
