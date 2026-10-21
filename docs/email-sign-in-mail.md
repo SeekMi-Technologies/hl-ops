@@ -24,9 +24,12 @@ password missing refuses to start. So:
    default — nothing in this file set yet. Images predating the setting ignore the keys
    (Settings is `extra=ignore`) but cannot send; they must be gone before step 3.
 2. **Secrets.** Put the provider's SMTP username and app password into `shared/secrets.enc`
-   (`sops` with the fleet age key — operator machine, never in CI logs), set `HL_SMTP_HOST`
-   and `HL_MAIL_FROM` in `base.toml`, then run `bin/secrets.sh shared` on the manager:
-   `secret smtp_username` / `secret smtp_password` must appear (blank values are skipped).
+   without local sops: `gh secret set SHARED_SMTP_USERNAME` / `SHARED_SMTP_PASSWORD`, then run
+   the **shared secret** workflow (`shared-secret.yml`, #123) once per slot — it re-encrypts
+   on the manager with the fleet age key and commits ciphertext only. Set `HL_SMTP_HOST` and
+   `HL_MAIL_FROM` in `base.toml`, then materialise the docker secrets: `bin/secrets.sh shared`
+   on the manager (`provision.sh` does this when onboarding an org; a routine deploy does
+   not). `secret smtp_username` / `secret smtp_password` must appear (blank values are skipped).
 3. **Flip.** `HL_MAIL_BACKEND = "smtp"` in `base.toml [env]`. A base-only edit does not trigger
    a deployment; each org picks it up on its next `bin/deploy.sh` / `upgrade`. Watch `/readyz`
    on the first org: a boot failure here means step 2 was incomplete, and reverting the line
