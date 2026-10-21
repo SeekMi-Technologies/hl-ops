@@ -34,6 +34,7 @@ SETTABLE = (
     "elevenlabs_api_key",
     "smtp_username",
     "smtp_password",
+    "google_api_key",
 )
 REQUIRED = ("deepseek_api_key",)
 

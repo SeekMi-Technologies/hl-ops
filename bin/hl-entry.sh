@@ -32,6 +32,7 @@ blob_access_key:HL_BLOB_ACCESS_KEY
 blob_secret_key:HL_BLOB_SECRET_KEY
 smtp_username:HL_SMTP_USERNAME
 smtp_password:HL_SMTP_PASSWORD
+google_api_key:HL_GOOGLE_API_KEY
 '
 
 for pair in $map; do
