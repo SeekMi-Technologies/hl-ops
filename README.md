@@ -114,7 +114,12 @@ push, then `repository_dispatch` → this repo).
 7. **Keys** — `age-keygen -o age.key`; put the PUBLIC recipient in `.sops.yaml`, the PRIVATE key
    in the `production` GitHub Environment secret `SOPS_AGE_KEY`.
 8. **Shared secrets** — fill `shared/secrets.example.env` → `sops --encrypt … > shared/secrets.enc`;
-   `bin/secrets.sh shared` (or let the first provision do it).
+   `bin/secrets.sh shared` (or let the first provision do it). To set or rotate ONE slot later
+   without local sops: `gh secret set SHARED_<KEY>` (e.g. `SHARED_SMTP_PASSWORD`), then run
+   **shared secret** (`shared-secret.yml`) with that key — it re-encrypts on the manager and
+   commits ciphertext only, exactly like `org-secret.yml`; follow with `bin/secrets.sh shared`
+   on the manager (a routine deploy does not re-materialise shared secrets; a provision does).
+   The Live key keeps its own create-only workflow (§5 below).
 9. **CI** — set `production` env secrets on hl-ops (`SSH_HOST/USER/KEY`, `SOPS_AGE_KEY`,
    `GHCR_USER/TOKEN`); set `HLOPS_DISPATCH_TOKEN` on the code repo (its
    `.github/workflows/deploy.yml` is already in place — the dispatch step stays inert until
