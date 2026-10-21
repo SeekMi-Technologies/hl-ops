@@ -15,6 +15,11 @@ on:
     inputs:
       org: { description: "org slug", required: true }
       image_tag: { description: "full image ref", required: true }
+      public_phone_mode:
+        description: "Scoped public demo operation (none leaves the existing workflow unchanged)"
+        type: choice
+        options: [none, preflight, prepare, provision, router]
+        default: none
       mark13_live_candidate:
         description: "MARK13-only GPT-Live A1 candidate; no shared-service rollout"
         type: boolean
@@ -45,6 +50,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: ${{ !inputs.public_phone_mode || inputs.public_phone_mode == 'none' }}
     runs-on: ubuntu-latest
     environment: production
     steps:
@@ -205,3 +211,49 @@ jobs:
              else IMAGE_TAG='$IMAGE_TAG'; fi; \
              docker login ghcr.io -u '${{ secrets.GHCR_USER }}' -p '${{ secrets.GHCR_TOKEN }}'; \
              bin/deploy.sh '$ORG' \"\$IMAGE_TAG\""
+
+  public-phone:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.public_phone_mode != 'none' && inputs.public_phone_mode != '' }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: pip install -r bot/requirements.txt pytest pyyaml fastapi==0.139.0 httpx==0.28.1 openai==2.54.0
+      - name: Operations regression tests
+        run: python -m pytest -q tests/test_public_sip_router.py tests/test_public_phone_operator.py tests/test_phone_secrets.py tests/test_secret_scripts.py tests/test_shared_live_secret.py tests/test_orggen.py tests/test_render.py::test_every_live_org_renders_codeact_on_or_its_declared_opt_out
+      - name: Scoped public-phone operation
+        env:
+          MODE: ${{ inputs.public_phone_mode }}
+          ORG: ${{ inputs.org }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          BUILD_SHA: ${{ inputs.expected_build_sha }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          GHCR_USER: ${{ secrets.GHCR_USER }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+        run: bash .github/scripts/run-public-phone.sh
+      - name: Persist only prepared ciphertext on this feature branch
+        if: ${{ inputs.public_phone_mode == 'prepare' }}
+        env:
+          ORG: ${{ inputs.org }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" == ops/public-phone-demo ]]
+          [[ "$ORG" == stevinhk || "$ORG" == stevinus ]]
+          git config user.name 'Public phone deployment'
+          git config user.email 'fleetbot@olatech.ai'
+          git add -- "orgs/$ORG/secrets.enc"
+          if ! git diff --cached --quiet; then
+            git commit -m "ops(phone): prepare $ORG encrypted SIP credentials"
+            git push origin "HEAD:$GITHUB_REF_NAME"
+          fi

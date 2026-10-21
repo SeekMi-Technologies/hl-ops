@@ -1,0 +1,30 @@
+# Isolated public phone demo. No member integrations or imported context.
+[env]
+HL_ORG = "stevinhk"
+HL_PHONE_ASSISTANT_NAME = "Stevin"
+HL_PHONE_ACCESS_MODE = "public"
+HL_PHONE_VERIFICATION_ENABLED = "false"
+HL_PHONE_NUMBER = "+852800938093"
+HL_TWILIO_ACCOUNT_SID = "AC538ef247b3cd370fe3bfeae7c50d6b45"
+HL_PHONE_ALLOWED_PREFIXES = '["+1", "+852"]'
+HL_PHONE_LIVE_ENABLED = "true"
+HL_PHONE_LIVE_MAX_SECONDS = "600"
+HL_PHONE_LIVE_ADMIT_SECONDS = "60"
+HL_PHONE_PUBLIC_ORIGIN = "https://stevinhk.hl.olatech.ai"
+HL_PHONE_SIP_ENABLED = "true"
+HL_PHONE_SIP_URI = "sip:proj_KEPpFD4Biei5tZ850B0rwsNb@sip.api.openai.com;transport=tls;secure=true"
+HL_LIVE_MODEL = "gpt-live-1"
+HL_REALTIME_VOICE = "cedar"
+HL_REALTIME_AUDIO_RECORDING_ENABLED = "false"
+HL_WEB_LIVE_ENABLED = "false"
+HL_CODE_EXEC_ENABLED = "false"
+HL_CODE_EXEC_DEFAULT_ON = "false"
+HL_CODE_EXEC_BRIDGE_ENABLED = "false"
+HL_WA_ENABLED = "false"
+HL_GITHUB_TARGET_REPO = ""
+HL_INGEST_REPO = ""
+HL_CORS_ORIGINS = "https://stevinhk.hl.olatech.ai"
+
+[deploy]
+image_channel = "org"
+node_labels = ["landlock=true"]
