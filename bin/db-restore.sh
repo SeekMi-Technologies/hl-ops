@@ -14,6 +14,9 @@
 #   db-restore.sh <org> <dumpfile> [--yes]
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# One mutex for all fleet-mutating ops (fleet bot / CD / CI) — see bin/_flock.sh.
+# shellcheck source=bin/_flock.sh
+source "$HERE/bin/_flock.sh"
 # shellcheck source=bin/_pgenv.sh
 source "$HERE/bin/_pgenv.sh"
 ORG="${1:?usage: db-restore.sh <org> <dumpfile> [--yes]}"

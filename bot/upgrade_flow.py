@@ -164,7 +164,7 @@ class UpgradeFlow:
                 ["🛑 **Some orgs are not in a state to be upgraded:**", ""] + detail
                 + ["", "Fix or decide on those first — `schema all` shows the fleet."]))
             return
-        busy = [o for o in plan if o in self.state.busy_orgs]
+        busy = [o for o in plan if self.state.is_busy(o)]
         if busy:
             await self.channel.send(
                 chat_id, f"❌ flows already in flight for: {', '.join(busy)}")
@@ -176,6 +176,7 @@ class UpgradeFlow:
             kind="upgrade",
             params={"orgs": plan, "image": image, "chat_id": chat_id, "org": ",".join(plan)},
             requester_open_id=requester,
+            holds_busy=True,
         ))
         if downtime_orgs:
             footer = (

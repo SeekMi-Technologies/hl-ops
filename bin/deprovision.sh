@@ -18,6 +18,14 @@
 set -euo pipefail
 ORG="${1:?usage: deprovision.sh <org>}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# One mutex for all fleet-mutating ops (fleet bot / CD / CI) — see bin/_flock.sh.
+# shellcheck source=bin/_flock.sh
+source "$HERE/bin/_flock.sh"
+# The bot's delete flow rejects reserved slugs; this entry point must too — it is
+# callable without the bot.
+# shellcheck source=bin/_reserved.sh
+source "$HERE/bin/_reserved.sh"
+hl_refuse_reserved "$ORG"
 : "${PG_ADMIN_URL:?set PG_ADMIN_URL to the shared-PG superuser URL}"
 DB="hl_${ORG}"
 

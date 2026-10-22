@@ -12,6 +12,9 @@
 #   provision.sh <org> <image_tag>
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# One mutex for all fleet-mutating ops (fleet bot / CD / CI) — see bin/_flock.sh.
+# shellcheck source=bin/_flock.sh
+source "$HERE/bin/_flock.sh"
 ORG="${1:?usage: provision.sh <org> <image_tag>}"
 IMAGE_TAG="${2:?usage: provision.sh <org> <image_tag>}"
 : "${PG_ADMIN_URL:?set PG_ADMIN_URL to the shared-PG superuser URL}"
@@ -60,6 +63,11 @@ psql "$ADMIN_ORG_URL" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS vect
 # shellcheck source=bin/_blob.sh
 source "$HERE/bin/_blob.sh"
 hl_blob_ensure "$ORG"
+
+# 2c. Disk: prune stale app images, refuse to pull onto a near-full disk (bin/_disk.sh).
+# shellcheck source=bin/_disk.sh
+source "$HERE/bin/_disk.sh"
+hl_disk_preflight "$IMAGE_TAG"
 
 # 3. Schema init — the IMAGE's own `hl init-db`, scoped to THIS org's DB. The container only
 #    ever initializes its own DB; it cannot see or create other orgs.

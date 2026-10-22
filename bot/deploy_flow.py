@@ -47,7 +47,7 @@ class DeployFlow:
         except orggen.OrgGenError as exc:
             await self.channel.send(chat_id, f"❌ {exc}")
             return
-        if org in self.state.busy_orgs:
+        if self.state.is_busy(org):
             await self.channel.send(chat_id, f"❌ a flow for `{org}` is already in flight")
             return
         try:
@@ -63,6 +63,7 @@ class DeployFlow:
             params={"org": org, "admin_email": admin_email,
                     "github_repo": github_repo, "image": resolved, "chat_id": chat_id},
             requester_open_id=requester,
+            holds_busy=True,
         ))
         await self.channel.send_card(chat_id, cards.confirm_action(
             title=f"Onboard new org: {org}",
@@ -82,7 +83,7 @@ class DeployFlow:
         if org not in gitops.list_orgs(self.cfg.repo_dir):
             await self.channel.send(chat_id, f"❌ no orgs/{org} — use `deploy {org}`")
             return
-        if org in self.state.busy_orgs:
+        if self.state.is_busy(org):
             await self.channel.send(chat_id, f"❌ a flow for `{org}` is already in flight")
             return
         image = await images.current_image(org) or await images.latest_main_tag(self.cfg)
@@ -91,6 +92,7 @@ class DeployFlow:
             kind="retry",
             params={"org": org, "image": image, "chat_id": chat_id},
             requester_open_id=requester,
+            holds_busy=True,
         ))
         await self.channel.send_card(chat_id, cards.confirm_action(
             title=f"Retry provisioning: {org}",
@@ -108,7 +110,7 @@ class DeployFlow:
             await self.channel.send(
                 chat_id, f"❌ `{org}` has no running service — use `retry {org}`")
             return
-        if org in self.state.busy_orgs:
+        if self.state.is_busy(org):
             await self.channel.send(chat_id, f"❌ a flow for `{org}` is already in flight")
             return
         self.state.busy_orgs.add(org)
@@ -116,6 +118,7 @@ class DeployFlow:
             kind="redeploy",
             params={"org": org, "image": image, "chat_id": chat_id},
             requester_open_id=requester,
+            holds_busy=True,
         ))
         await self.channel.send_card(chat_id, cards.confirm_action(
             title=f"Redeploy: {org}",

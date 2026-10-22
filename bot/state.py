@@ -25,10 +25,19 @@ class PendingAction:
     params: dict[str, Any]
     requester_open_id: str
     created: float = field(default_factory=time.monotonic)
+    # True only when the flow put the card's orgs into busy_orgs before posting it. A
+    # failure-path Retry card never claimed anything, so its expiry must free nothing —
+    # otherwise it could unlock an org another flow is executing on right now.
+    holds_busy: bool = False
 
     @property
     def expired(self) -> bool:
         return time.monotonic() - self.created > PENDING_TTL_S
+
+    @property
+    def orgs(self) -> list[str]:
+        """The slugs this card is about: "orgs" for upgrade-all, "org" otherwise."""
+        return list(self.params.get("orgs") or [self.params.get("org", "")])
 
 
 class RunState:
@@ -75,10 +84,26 @@ class RunState:
 
     def take_pending(self, token: str) -> PendingAction | None:
         """Consume a token (single-use). None = unknown/expired."""
+        # Sweep first so an expired card frees its busy_orgs on the way out — popping it
+        # here and returning None used to leave the slug "in flight" until a restart.
+        self._sweep()
         action = self.pending.pop(token, None)
         if action is None or action.expired:
             return None
         return action
+
+    def is_busy(self, org: str) -> bool:
+        """True while a flow for the org is pending or executing. Sweeps expired confirm
+        cards first, so a card nobody tapped stops blocking the slug after PENDING_TTL_S."""
+        self._sweep()
+        return org in self.busy_orgs
+
+    def release(self, action: PendingAction) -> None:
+        """Free the orgs a card claimed — a no-op for a card that never claimed any."""
+        if action.holds_busy:
+            for org in action.orgs:
+                self.busy_orgs.discard(org)
+            action.holds_busy = False
 
     def _sweep(self) -> None:
         now = time.monotonic()
@@ -86,8 +111,6 @@ class RunState:
                     if now - a.created > DELETE_ARM_TTL_S]:
             del self.armed[key]  # never held busy_orgs — nothing to free
         for token in [t for t, a in self.pending.items() if a.expired]:
-            expired = self.pending.pop(token)
-            # Free every org the expired confirm was holding ("orgs" for upgrade-all,
-            # "org" for single-org flows) so a stale card can't wedge the fleet.
-            for org in expired.params.get("orgs") or [expired.params.get("org", "")]:
-                self.busy_orgs.discard(org)
+            # Free what the expired confirm was holding so a stale card can't wedge the
+            # fleet — and only that, so a stale Retry card can't unlock a live flow.
+            self.release(self.pending.pop(token))

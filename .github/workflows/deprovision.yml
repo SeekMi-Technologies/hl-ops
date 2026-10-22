@@ -14,32 +14,46 @@ on:
         description: "type the org slug again to confirm"
         required: true
 
+# Same group as that org's deploy runs, so a teardown never races a roll of the same org.
+concurrency:
+  group: deploy-${{ inputs.org }}
+  cancel-in-progress: false
+
 jobs:
   deprovision:
     runs-on: ubuntu-latest
     environment: production
+    # Inputs reach the shell ONLY through env — never ${{ }} inside run:, which would paste
+    # the raw text into the script before any guard runs.
+    env:
+      ORG: ${{ inputs.org }}
+      CONFIRM: ${{ inputs.confirm }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Guard inputs
         run: |
-          org="${{ inputs.org }}"
-          [ "$org" = "${{ inputs.confirm }}" ] || { echo "type the slug in both fields"; exit 1; }
-          case "$org" in ""|*[!a-z0-9-]*) echo "bad slug '$org'"; exit 1;; esac
+          [ "$ORG" = "$CONFIRM" ] || { echo "type the slug in both fields"; exit 1; }
+          [[ "$ORG" =~ ^[a-z][a-z0-9-]{1,30}$ ]] || { echo "bad slug '$ORG'"; exit 1; }
+          [ -d "orgs/$ORG" ] || echo "::notice::no orgs/$ORG on this ref — finishing a teardown"
+          source bin/_reserved.sh
+          hl_refuse_reserved "$ORG"
 
       - name: Ship this checkout to the manager
         env:
           SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_TARGET: ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}
         run: |
           install -m600 /dev/stdin key <<< "$SSH_KEY"
           rsync -az -e "ssh -i key -o StrictHostKeyChecking=accept-new" \
-            --exclude .git ./ "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:~/hl-ops/"
+            --exclude .git ./ "$SSH_TARGET:~/hl-ops/"
 
       - name: Deprovision on the manager
         env:
           SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_TARGET: ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}
         run: |
           install -m600 /dev/stdin key <<< "$SSH_KEY"
+          # $ORG passed the slug regex above, so it is safe inside the remote command.
           ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
-            -o ConnectTimeout=15 "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
-            "bash ~/hl-ops/bin/ci-deprovision.sh '${{ inputs.org }}'"
+            -o ConnectTimeout=15 "$SSH_TARGET" "bash ~/hl-ops/bin/ci-deprovision.sh '$ORG'"

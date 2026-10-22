@@ -50,7 +50,7 @@ class DeleteFlow:
                          f"service. Orphaned DB/secrets? Run `bin/deprovision.sh {org}` "
                          f"by hand.")
             return
-        if org in self.state.busy_orgs:
+        if self.state.is_busy(org):
             await self.channel.send(chat_id, f"❌ a flow for `{org}` is already in flight")
             return
 
@@ -77,7 +77,7 @@ class DeleteFlow:
                 chat_id, f"❌ nothing armed for `{org}` (or it expired) — "
                          f"run `delete {org}` first")
             return
-        if org in self.state.busy_orgs:
+        if self.state.is_busy(org):
             await self.channel.send(chat_id, f"❌ a flow for `{org}` is already in flight")
             return
         action.requester_open_id = requester  # whoever confirms owns the audit trail
