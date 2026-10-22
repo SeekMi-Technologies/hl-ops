@@ -119,12 +119,23 @@ class FleetBot:
                 status="This request expired or was already handled — re-run the command."))
             return
         if not approve:
-            self.state.busy_orgs.discard(action.params.get("org", ""))
-            for org in action.params.get("orgs", []):
-                self.state.busy_orgs.discard(org)
+            self.state.release(action)
             await self.update_card(ev.message_id, cards.decided(
                 title=action.kind, approved=False, status="Cancelled — nothing was changed."))
             return
+
+        if not action.holds_busy:
+            # A failure-card Retry claimed nothing when it was posted, and the org may have
+            # moved on since (someone ran `redeploy`). Gate it like a fresh request.
+            busy = [o for o in action.orgs if self.state.is_busy(o)]
+            if busy:
+                await self.update_card(ev.message_id, cards.decided(
+                    title=action.kind, approved=False,
+                    status=f"A flow for {', '.join(busy)} is already in flight — "
+                           f"retry once it finishes."))
+                return
+            if action.kind != "delete":  # delete_flow.execute claims for itself
+                self.state.busy_orgs.update(action.orgs)
 
         # Ack instantly (buttons gone → no double-fire), then run the flow.
         if not action.requester_open_id:

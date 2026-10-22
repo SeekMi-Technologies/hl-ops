@@ -63,6 +63,7 @@ class DeployFlow:
             params={"org": org, "admin_email": admin_email,
                     "github_repo": github_repo, "image": resolved, "chat_id": chat_id},
             requester_open_id=requester,
+            holds_busy=True,
         ))
         await self.channel.send_card(chat_id, cards.confirm_action(
             title=f"Onboard new org: {org}",
@@ -91,6 +92,7 @@ class DeployFlow:
             kind="retry",
             params={"org": org, "image": image, "chat_id": chat_id},
             requester_open_id=requester,
+            holds_busy=True,
         ))
         await self.channel.send_card(chat_id, cards.confirm_action(
             title=f"Retry provisioning: {org}",
@@ -116,6 +118,7 @@ class DeployFlow:
             kind="redeploy",
             params={"org": org, "image": image, "chat_id": chat_id},
             requester_open_id=requester,
+            holds_busy=True,
         ))
         await self.channel.send_card(chat_id, cards.confirm_action(
             title=f"Redeploy: {org}",

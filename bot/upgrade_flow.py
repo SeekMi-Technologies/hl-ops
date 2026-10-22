@@ -176,6 +176,7 @@ class UpgradeFlow:
             kind="upgrade",
             params={"orgs": plan, "image": image, "chat_id": chat_id, "org": ",".join(plan)},
             requester_open_id=requester,
+            holds_busy=True,
         ))
         if downtime_orgs:
             footer = (
