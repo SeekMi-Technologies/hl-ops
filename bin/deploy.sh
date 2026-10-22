@@ -35,6 +35,9 @@
 # e.g. deploy.sh acme ghcr.io/seekmi-technologies/hidden-layer:acme-<sha>
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# One mutex for all fleet-mutating ops (fleet bot / CD / CI) — see bin/_flock.sh.
+# shellcheck source=bin/_flock.sh
+source "$HERE/bin/_flock.sh"
 ORG="${1:?usage: deploy.sh <org> <image_tag>}"
 IMAGE_TAG="${2:?usage: deploy.sh <org> <image_tag>}"
 ORGDIR="$HERE/orgs/$ORG"
@@ -66,6 +69,12 @@ if [ -z "$EMBEDDER_IMAGE" ]; then
   echo "base.toml [fleet].embedder_image is unset; refusing to fall back to this org's tag" >&2
   exit 1
 fi
+# Before anything pulls: drop the app images earlier deploys left on this node and refuse
+# to go on if the disk is still short (bin/_disk.sh — a full root disk takes shared PG down).
+# shellcheck source=bin/_disk.sh
+source "$HERE/bin/_disk.sh"
+hl_disk_preflight "$IMAGE_TAG"
+
 "$HERE/bin/embedder.sh" "$EMBEDDER_IMAGE"
 
 # Refresh secrets (a config/secret edit may have changed them; no-op if unchanged in effect).

@@ -31,7 +31,7 @@ def rig(tmp_path):
     """A throwaway hl-ops root plus fakes for everything that leaves the process."""
     repo = tmp_path / "hl-ops"
     (repo / "bin").mkdir(parents=True)
-    for name in ("deploy.sh", "_pgenv.sh", "_blob.sh"):
+    for name in ("deploy.sh", "_pgenv.sh", "_blob.sh", "_flock.sh", "_disk.sh"):
         shutil.copy(ROOT / "bin" / name, repo / "bin" / name)
     (repo / "base.toml").write_text(
         '[fleet]\ndomain = "example.test"\nembedder_image = "ghcr.io/probe/hl:pinned"\n',
@@ -69,6 +69,9 @@ echo "backed up $1: {dump} (1MiB, head abc123)"
     _exe(bindir / "sops", '#!/usr/bin/env bash\nprintf "pg_password=hunter2\\n"\n')
     # The smoke loop is 30 tries five seconds apart. Real time is not what is under test.
     _exe(bindir / "sleep", "#!/usr/bin/env bash\nexit 0\n")
+    # bin/_disk.sh reads the free space of / — a test decides it, not the CI runner's disk.
+    _exe(bindir / "df", '#!/usr/bin/env bash\necho "Filesystem 1024-blocks Used Available"\n'
+         'echo "/dev/fake 41943040 1 ${FAKE_DF_AVAIL_KB:-20971520}"\n')
     _exe(bindir / "curl", '#!/usr/bin/env bash\necho "curl $*" >> "$CALLS"\nexit "${FAKE_SMOKE_RC:-0}"\n')
     _exe(bindir / "docker", '''#!/usr/bin/env bash
 set -u
@@ -78,6 +81,9 @@ case "$1 ${2:-}" in
   # The org's blob keys: present unless a test says this org has no bucket yet.
   "secret inspect") [[ "${FAKE_BLOB_SECRET:-1}" == "1" ]] || exit 1 ;;
   "ps -q") echo "${FAKE_FLEETBOT:-}" ;;
+  # Images earlier deploys left behind: one stale, this deploy's own, the pinned embedder.
+  "image ls") printf '%s\n' "ghcr.io/x/hidden-layer:probe-stale aaa" \
+      "ghcr.io/x/hidden-layer:probe-new bbb" "ghcr.io/probe/hl:pinned ccc" ;;
   "cp "*) exit "${FAKE_CP_RC:-0}" ;;
   "exec -e") exit "${FAKE_ENSURE_RC:-0}" ;;
   "service inspect")
@@ -134,6 +140,8 @@ exit 0
             env={**{k: v for k, v in os.environ.items() if not k.startswith("CONTABO_")},
                  "PATH": f"{bindir}:{os.environ['PATH']}",
                  "CALLS": str(calls), "ROLL_STATE": str(tmp_path / "roll.state"),
+                 "HL_FLEET_LOCK_DIR": str(tmp_path),
+                 "HL_APP_IMAGE_REPO": "ghcr.io/x/hidden-layer",
                  "ROLL_COUNT": str(tmp_path / "roll.count"),
                  **{k: str(v) for k, v in env.items()}},
         )
@@ -423,3 +431,23 @@ def test_a_paused_downtime_roll_fails_with_the_roll_forward_hint(rig):
     assert log.count("stack deploy") == 1, log
     assert "roll FORWARD" in done.stderr
     assert "bin/db-restore.sh probe" in done.stderr
+
+
+def test_stale_app_images_are_pruned_but_not_this_deploys_or_the_embedders(rig):
+    """Every deploy runs the org image on the manager; 28 of them once filled the root disk
+    and took shared Postgres down for the whole fleet (2026-10-16)."""
+    done, log = rig()
+    assert done.returncode == 0, done.stderr
+    assert "docker image rm ghcr.io/x/hidden-layer:probe-stale" in log
+    assert "docker image rm ghcr.io/x/hidden-layer:probe-new" not in log
+    assert "docker image rm ghcr.io/probe/hl:pinned" not in log
+    prune, render = _order(log, "docker image rm", "bin/render.py")
+    assert prune < render
+
+
+def test_a_near_full_disk_stops_the_deploy_before_it_pulls(rig):
+    done, log = rig(FAKE_DF_AVAIL_KB=1024 * 1024)  # 1 GiB free
+    assert done.returncode == 1
+    assert "refusing to pull" in done.stderr
+    assert "bin/render.py" not in log
+    assert "stack deploy" not in log

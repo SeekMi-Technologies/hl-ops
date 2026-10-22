@@ -107,11 +107,13 @@ class ContaboApi:
         return json.loads(raw) if raw else {}
 
     def call(self, method: str, path: str, body: dict | None = None) -> dict:
+        headers = {"Authorization": self._auth, "x-request-id": str(uuid.uuid4())}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
         req = urllib.request.Request(
             API + path, method=method,
             data=json.dumps(body).encode() if body is not None else None,
-            headers={"Authorization": self._auth, "x-request-id": str(uuid.uuid4()),
-                     "Content-Type": "application/json"})
+            headers=headers)
         return self._json(req)
 
     def storage(self, storage_id: str = "") -> dict:
