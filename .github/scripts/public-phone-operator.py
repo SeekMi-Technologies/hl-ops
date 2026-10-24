@@ -6,6 +6,8 @@ import argparse
 import asyncio
 import base64
 import dataclasses
+import copy
+import http.client
 import hashlib
 import hmac
 import json
@@ -14,6 +16,7 @@ import os
 import re
 import shutil
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
@@ -148,7 +151,7 @@ def verify_tasks(service_name, image, *, config_name=None, replicas=1, restored=
             break
         service = json.loads(command(["docker", "service", "inspect", service_name], timeout=15))[0]
         state = service.get("UpdateStatus", {}).get("State", "")
-        if state in {"paused", "rollback_started", "rollback_paused"} or (state == "rollback_completed" and not restored):
+        if state in {"paused", "rollback_paused"} or (state in {"rollback_started", "rollback_completed"} and not restored):
             raise RuntimeError("Service rollout did not converge: " + state)
         if service["Spec"]["TaskTemplate"]["ContainerSpec"]["Image"] != image:
             raise RuntimeError("Service desired image mismatch")
@@ -166,6 +169,99 @@ def verify_tasks(service_name, image, *, config_name=None, replicas=1, restored=
             return
         time.sleep(5)
     raise RuntimeError("Service task convergence timed out")
+
+
+class LocalDockerConnection(http.client.HTTPConnection):
+    """Use the fleet operator's existing local Docker socket, with no SDK dependency."""
+    def __init__(self):
+        super().__init__("localhost", timeout=90)
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect("/var/run/docker.sock")
+
+
+class DockerAPIError(RuntimeError):
+    def __init__(self, status):
+        self.status = status
+        super().__init__(f"Docker Engine API failed (HTTP {status})")
+
+
+def docker_api(method, path, *, body=None, registry=None):
+    conn = LocalDockerConnection()
+    headers = {"Content-Type": "application/json"}
+    if registry is not None:
+        headers["X-Registry-Auth"] = base64.urlsafe_b64encode(json.dumps(registry).encode()).decode()
+    try:
+        conn.request(method, path, body=json.dumps(body).encode() if body is not None else None,
+                     headers=headers)
+        response = conn.getresponse()
+        if response.status != 200:
+            # Engine errors may contain service configuration; emit only the status.
+            raise DockerAPIError(response.status)
+        raw = response.read(1024 * 1024)
+        return json.loads(raw) if raw else {}
+    finally:
+        conn.close()
+
+
+class DockerUpdateUncertain(RuntimeError):
+    """A mutation POST was attempted but its acceptance cannot be established."""
+
+
+def update_service_image(cfg, org, service, image):
+    """CAS the exact inspected spec with one image substitution; no CLI defaults."""
+    if org not in TARGETS or service["Spec"].get("Name") != org + "_core":
+        raise RuntimeError("Image update requires the scoped public service")
+    # CLI reads and API writes must address the same local manager, including overrides.
+    endpoint = command(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], timeout=15).strip()
+    if endpoint != "unix:///var/run/docker.sock" or os.environ.get("DOCKER_HOST", endpoint) != endpoint:
+        raise RuntimeError("Image update requires the fleet's local Docker socket")
+    version = service["Version"]["Index"]
+    if type(version) is not int or version <= 0:
+        raise RuntimeError("A current Docker service version is required")
+    api = docker_api("GET", "/version").get("ApiVersion", "")
+    if not re.fullmatch(r"1\.[0-9]+", api) or int(api.split(".")[1]) < 30:
+        raise RuntimeError("Unsupported Docker Engine service API")
+    spec = copy.deepcopy(service["Spec"])
+    spec["TaskTemplate"]["ContainerSpec"]["Image"] = image
+    try:
+        docker_api("POST", f"/v{api}/services/{org}_core/update?version={version}", body=spec,
+                   registry={"username": cfg.ghcr_user, "password": cfg.ghcr_token,
+                             "serveraddress": "ghcr.io"})
+    except DockerAPIError as exc:
+        if 400 <= exc.status < 500:
+            raise  # definitive rejection; this attempt owns no deployment
+        raise DockerUpdateUncertain("Service POST response was uncertain") from exc
+    except Exception as exc:
+        raise DockerUpdateUncertain("Service POST response was uncertain") from exc
+
+
+def restore_public_image(cfg, org, candidate, expected, before_version, check_fence):
+    """Advance the CAS barrier even if an uncertain POST still shows the old image."""
+    deadline = time.monotonic() + 300
+    for _ in range(4):
+        if time.monotonic() >= deadline:
+            break
+        check_fence()
+        current = json.loads(command(["docker", "service", "inspect", org + "_core"], timeout=15))[0]
+        current_image = current["Spec"]["TaskTemplate"]["ContainerSpec"]["Image"]
+        if current_image not in {candidate, expected}:
+            raise RuntimeError("Service image changed concurrently; rollback refused")
+        if current_image == expected and current["Version"]["Index"] > before_version:
+            verify_tasks(org + "_core", expected, restored=True)
+            check_fence()
+            print(f"Restored previous image for {org}; prior update CAS is fenced", flush=True)
+            return
+        try:
+            # A same-spec update advances Version.Index without restarting an unchanged
+            # task. Either this CAS or the delayed original POST wins, never both.
+            update_service_image(cfg, org, current, expected)
+        except (RuntimeError, OSError, http.client.HTTPException) as exc:
+            log.info("Reconciling uncertain image recovery: %s", type(exc).__name__)
+        time.sleep(2)
+    raise RuntimeError("Previous image recovery was not verified; operator inspection required")
 
 
 def public_json(org, path):
@@ -330,10 +426,11 @@ def upgrade_public(cfg, org, image, build_sha, expected, fields):
         raise RuntimeError("This image-only upgrade refuses pending migrations")
     print(f"Upgrade preflight {org}: no active calls, no migration; rollback={expected}", flush=True)
     with admission_fence(cfg, org, fields) as check_fence:
+        update_accepted = False
         try:
             check_fence()
-            command(["docker", "service", "update", "--with-registry-auth", "--detach=true",
-                     "--image", image, org + "_core"], timeout=90)
+            update_service_image(cfg, org, service, image)
+            update_accepted = True
             verify_tasks(org + "_core", image)
             deadline, ready = time.monotonic() + 180, False
             while time.monotonic() < deadline:
@@ -354,12 +451,12 @@ def upgrade_public(cfg, org, image, build_sha, expected, fields):
                 raise RuntimeError("A service property other than its image changed")
             check_fence()
             print(f"Verified image-only upgrade {org}: build={build_sha} max_seconds=600", flush=True)
-        except Exception:
+        except Exception as exc:
             check_fence()  # never restart over a caller admitted after a lost fence
-            command(["docker", "service", "update", "--with-registry-auth", "--detach=true",
-                     "--image", expected, org + "_core"], timeout=90)
-            verify_tasks(org + "_core", expected, restored=True)
-            print(f"Restored previous image for {org}", flush=True)
+            if not update_accepted and not isinstance(exc, DockerUpdateUncertain):
+                # Pre-POST failures and definitive rejections own no deployment.
+                raise
+            restore_public_image(cfg, org, image, expected, service["Version"]["Index"], check_fence)
             raise
         finally:
             preserve_others(before, {org + "_core"})

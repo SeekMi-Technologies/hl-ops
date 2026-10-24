@@ -56,6 +56,12 @@ Fenced operations have bounded timeouts below the session lifetime and verify lo
 ownership before image changes, readiness checks and rollback. Loss of the fence stops
 further image changes rather than blindly restarting over newly admitted callers.
 On failed readiness/build/convergence checks, restore the previous image and verify it.
+The update uses Docker Engine's versioned service API with the complete inspected
+spec and only its image replaced. The CLI's default-field rewriting is avoided, while
+strict full-spec comparison stays enforced. Definite initial HTTP rejections do not
+roll back another writer; ambiguous responses reconcile under the admission fence.
+Recovery advances the service version even when the old image is still visible, so a
+delayed original request cannot commit after admissions resume.
 All other fleet service versions must remain unchanged. No helper may rotate shared
 secrets, change routing or perform database migration in this update.
 
@@ -64,7 +70,7 @@ reviews; inspect both orgs; deploy HK then US at one immutable candidate; verify
 build, admission policy and repeated read-only tool requests. A human PSTN/audio result
 must be reported separately from application and backend probes.
 
-The scoped update and verification delta passes 112 operator/router/config/secret regressions and shell
+The scoped update and verification delta passes 125 operator/router/config/secret regressions and shell
 syntax checks. Two fresh independent correctness and security reviews report no remaining
 introduced P0/P1 after closing the admission race. A real temporary PostgreSQL probe
 confirms write exclusion, concurrent read access, release on exit and refusal of active

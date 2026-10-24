@@ -158,7 +158,7 @@ def upgrade_case(monkeypatch):
     env = {'HL_ORG': 'stevinhk', 'HL_TENANT_ID': 'stevinhk', 'HL_PG_USER': 'stevinhk',
            'HL_PG_DBNAME': 'hl_stevinhk', 'HL_PG_HOST': 'pg', 'HL_PG_PORT': '5432',
            'HL_PHONE_ACCESS_MODE': 'public', 'HL_PHONE_LIVE_MAX_SECONDS': '600'}
-    service = {'Spec': {'Name': 'stevinhk_core', 'Mode': {'Replicated': {'Replicas': 1}},
+    service = {'Version': {'Index': 123}, 'Spec': {'Name': 'stevinhk_core', 'Mode': {'Replicated': {'Replicas': 1}},
                        'TaskTemplate': {'ContainerSpec': {'Image': old,
                            'Env': [k + '=' + v for k, v in env.items()],
                            'Secrets': [{'SecretName': 'retained'}]}}}}
@@ -196,15 +196,15 @@ def upgrade_case(monkeypatch):
                 if state.get('arriving_call'): state['active'] = '1'
                 return state['plan']
             return state['candidate_build']
-        if args[:3] == ['docker', 'service', 'update']:
-            assert args[-1] == 'stevinhk_core'
-            image = args[args.index('--image') + 1]
-            state['updates'].append(image)
-            service['Spec']['TaskTemplate']['ContainerSpec']['Image'] = image
-            if image == IMAGE and state.get('lose_fence'):
-                state['fence_proc'].stdout = io.StringIO('unfenced\n' * 100)
-            return ''
         pytest.fail(str(args))
+    def update(cfg, org, inspected, image):
+        assert org == 'stevinhk' and inspected['Version']['Index'] == service['Version']['Index']
+        state['updates'].append(image)
+        service['Spec']['TaskTemplate']['ContainerSpec']['Image'] = image
+        service['Version']['Index'] += 1
+        if image == IMAGE and state.get('lose_fence'):
+            state['fence_proc'].stdout = io.StringIO('unfenced\n' * 100)
+    monkeypatch.setattr(op, 'update_service_image', update)
     def verify(name, image, **kwargs):
         state['verified'].append((name, image, kwargs))
     monkeypatch.setattr(op, 'command', command)
@@ -340,3 +340,147 @@ def test_spec_diagnostics_report_paths_and_order_without_leaking_values():
     assert 'secret' not in json.dumps(changes)
     after['TaskTemplate']['ContainerSpec']['Env'] = ['KEY=secret-new']
     assert op.spec_differences(before, after) == [{'path':'TaskTemplate.ContainerSpec.Env','kind':'changed'}]
+
+
+def test_engine_update_preserves_the_entire_original_spec_with_version_cas(monkeypatch):
+    import copy
+    import base64
+    inspected = {'Version': {'Index': 123}, 'Spec': {'Name': 'stevinhk_core',
+        'TaskTemplate': {'ContainerSpec': {'Image': 'old', 'StopGracePeriod': 10000000000,
+            'DNSConfig': {'Nameservers': ['192.0.2.1']}, 'Env': ['KEY=private']},
+            'RestartPolicy': {'Delay': 5000000000}}, 'Networks': [{'Target':'kept'}]}}
+    original = copy.deepcopy(inspected)
+    monkeypatch.setattr(op, 'command', lambda args, **kw: 'unix:///var/run/docker.sock\n')
+    monkeypatch.delenv('DOCKER_HOST', raising=False)
+    requests = []
+    class Conn:
+        def request(self, method, path, body, headers): requests.append((method,path,body,headers))
+        def getresponse(self):
+            return SimpleNamespace(status=200, read=lambda limit: b'{"ApiVersion":"1.47"}' if len(requests)==1 else b'{}')
+        def close(self): pass
+    monkeypatch.setattr(op, 'LocalDockerConnection', Conn)
+    cfg = SimpleNamespace(ghcr_user='fixture-user', ghcr_token='fixture-secret')
+    op.update_service_image(cfg, 'stevinhk', inspected, IMAGE)
+    method, path, body, headers = requests[1]
+    assert method == 'POST' and path == '/v1.47/services/stevinhk_core/update?version=123'
+    expected = copy.deepcopy(original['Spec'])
+    expected['TaskTemplate']['ContainerSpec']['Image'] = IMAGE
+    assert json.loads(body) == expected and inspected == original
+    assert json.loads(base64.urlsafe_b64decode(headers['X-Registry-Auth'])) == {
+        'username':'fixture-user','password':'fixture-secret','serveraddress':'ghcr.io'}
+
+
+def test_engine_error_does_not_expose_response_or_credentials(monkeypatch):
+    class Conn:
+        def request(self, *args, **kw): pass
+        def getresponse(self):
+            def unread(limit): pytest.fail('Definitive error bodies must not be read')
+            return SimpleNamespace(status=409, read=unread)
+        def close(self): pass
+    monkeypatch.setattr(op, 'LocalDockerConnection', Conn)
+    with pytest.raises(RuntimeError, match=r'^Docker Engine API failed \(HTTP 409\)$'):
+        op.docker_api('POST','/services/test/update',body={},registry={'password':'private-secret'})
+
+
+@pytest.mark.parametrize('endpoint', ['tcp://remote:2375', 'unix:///other.sock'])
+def test_engine_update_refuses_a_different_docker_endpoint(monkeypatch, endpoint):
+    monkeypatch.setattr(op, 'command', lambda args, **kw: endpoint)
+    service = {'Spec': {'Name':'stevinhk_core'}}
+    with pytest.raises(RuntimeError, match='local Docker socket'):
+        op.update_service_image(None, 'stevinhk', service, IMAGE)
+
+
+def test_uncertain_post_while_old_image_is_visible_is_fenced_by_a_baseline_cas(upgrade_case, monkeypatch):
+    cfg, state, _service, _original, old = upgrade_case
+    update = op.update_service_image
+    pending = {}
+    def uncertain(cfg, org, service, image):
+        if image == IMAGE:
+            pending['version'] = service['Version']['Index']
+            raise op.DockerUpdateUncertain('original POST may still be in flight')
+        update(cfg, org, service, image)
+    monkeypatch.setattr(op, 'update_service_image', uncertain)
+    with pytest.raises(op.DockerUpdateUncertain):
+        op.upgrade_public(cfg, 'stevinhk', IMAGE, 'c' * 40, old, FIELDS)
+    assert state['updates'] == [old]
+    assert _service['Version']['Index'] > pending['version']
+    assert state['verified'][-1] == ('stevinhk_core', old, {'restored': True})
+
+
+def test_ambiguous_engine_response_rolls_back_an_applied_candidate_with_fresh_cas(upgrade_case, monkeypatch):
+    cfg, state, _service, _original, old = upgrade_case
+    update = op.update_service_image
+    def ambiguous(cfg, org, service, image):
+        update(cfg, org, service, image)
+        if image == IMAGE: raise op.DockerUpdateUncertain('connection interrupted after server accepted update')
+    monkeypatch.setattr(op, 'update_service_image', ambiguous)
+    with pytest.raises(op.DockerUpdateUncertain):
+        op.upgrade_public(cfg, 'stevinhk', IMAGE, 'c' * 40, old, FIELDS)
+    assert state['updates'] == [IMAGE, old]
+
+
+def test_rollback_refuses_to_overwrite_an_unexpected_concurrent_image(upgrade_case, monkeypatch):
+    cfg, state, service, _original, old = upgrade_case
+    def concurrent(*args):
+        service['Spec']['TaskTemplate']['ContainerSpec']['Image'] = 'someone-elses-image'
+        raise op.DockerUpdateUncertain('conflict')
+    monkeypatch.setattr(op, 'update_service_image', concurrent)
+    with pytest.raises(RuntimeError, match='changed concurrently'):
+        op.upgrade_public(cfg, 'stevinhk', IMAGE, 'c' * 40, old, FIELDS)
+    assert state['updates'] == []
+
+
+def test_rejected_initial_cas_does_not_roll_back_another_writers_same_candidate(upgrade_case, monkeypatch):
+    cfg, state, service, _original, old = upgrade_case
+    def rejected(cfg, org, inspected, image):
+        service['Spec']['TaskTemplate']['ContainerSpec']['Image'] = IMAGE
+        service['Version']['Index'] += 1
+        raise op.DockerAPIError(409)
+    monkeypatch.setattr(op, 'update_service_image', rejected)
+    with pytest.raises(op.DockerAPIError, match='409'):
+        op.upgrade_public(cfg, 'stevinhk', IMAGE, 'c' * 40, old, FIELDS)
+    assert service['Spec']['TaskTemplate']['ContainerSpec']['Image'] == IMAGE
+    assert state['updates'] == [] and state['verified'] == []
+
+
+def test_recovery_waits_for_an_automatic_rollback_to_finish(monkeypatch):
+    states = iter(['rollback_started', 'rollback_completed'])
+    seen = []
+    def command(args, **kwargs):
+        if args[:3] == ['docker','service','inspect']:
+            state = next(states); seen.append(state)
+            return json.dumps([{'Spec': {'TaskTemplate': {'ContainerSpec': {'Image': IMAGE}},
+                'Mode': {'Replicated': {'Replicas': 1}}}, 'UpdateStatus': {'State':state}}])
+        if args[:3] == ['docker','service','ps']: return 'task'
+        return json.dumps([{'Spec': {'ContainerSpec': {'Image': IMAGE}}, 'Status': {'State':'running'}}])
+    monkeypatch.setattr(op, 'command', command)
+    monkeypatch.setattr(op.time, 'sleep', lambda _: None)
+    op.verify_tasks('stevinhk_core', IMAGE, restored=True)
+    assert seen == ['rollback_started','rollback_completed']
+
+
+def test_pre_post_engine_failure_cannot_roll_back_another_writers_candidate(upgrade_case, monkeypatch):
+    cfg, state, service, _original, old = upgrade_case
+    def before_post(*args):
+        service['Spec']['TaskTemplate']['ContainerSpec']['Image'] = IMAGE
+        service['Version']['Index'] += 1
+        raise op.DockerAPIError(500)  # failure of a read, before mutation POST was attempted
+    monkeypatch.setattr(op, 'update_service_image', before_post)
+    with pytest.raises(op.DockerAPIError, match='500'):
+        op.upgrade_public(cfg, 'stevinhk', IMAGE, 'c' * 40, old, FIELDS)
+    assert state['updates'] == [] and state['verified'] == []
+
+
+@pytest.mark.parametrize('phase', ['GET', 'POST'])
+def test_only_a_mutation_post_failure_is_classified_as_uncertain(monkeypatch, phase):
+    monkeypatch.setattr(op, 'command', lambda args, **kw: 'unix:///var/run/docker.sock')
+    monkeypatch.delenv('DOCKER_HOST', raising=False)
+    def api(method, path, **kwargs):
+        if method == phase: raise op.DockerAPIError(500)
+        return {'ApiVersion':'1.47'}
+    monkeypatch.setattr(op, 'docker_api', api)
+    service = {'Version': {'Index':123}, 'Spec': {'Name':'stevinhk_core',
+        'TaskTemplate': {'ContainerSpec': {'Image':'old'}}}}
+    expected = op.DockerAPIError if phase == 'GET' else op.DockerUpdateUncertain
+    with pytest.raises(expected):
+        op.update_service_image(SimpleNamespace(ghcr_user='u',ghcr_token='s'), 'stevinhk', service, IMAGE)
