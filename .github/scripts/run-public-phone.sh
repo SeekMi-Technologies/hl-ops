@@ -3,7 +3,7 @@
 set -euo pipefail
 [[ "$GITHUB_REF_NAME" == ops/public-phone-demo || "$GITHUB_REF_NAME" == ops/public-phone-rollout ]]
 [[ "$ORG" == stevinhk || "$ORG" == stevinus ]]
-[[ "$MODE" == prepare || "$MODE" == preflight || "$MODE" == provision || "$MODE" == router || "$MODE" == verify || "$MODE" == inspect || "$MODE" == upgrade ]]
+[[ "$MODE" == prepare || "$MODE" == preflight || "$MODE" == provision || "$MODE" == router || "$MODE" == verify || "$MODE" == inspect || "$MODE" == upgrade || "$MODE" == probe ]]
 [[ "$IMAGE_TAG" =~ ^ghcr\.io/seekmi-technologies/hidden-layer@sha256:[a-f0-9]{64}$ ]]
 [[ "$BUILD_SHA" =~ ^[a-f0-9]{40}$ ]]
 [[ -z "${EXPECTED_IMAGE:-}" || "$EXPECTED_IMAGE" =~ ^ghcr\.io/seekmi-technologies/hidden-layer(@sha256:|:[A-Za-z0-9_.-]+@sha256:)[a-f0-9]{64}$ ]]
@@ -22,7 +22,7 @@ test "$(docker inspect --type task --format "{{.ServiceID}}" "$tid")" = "$sid"
 cid=$(docker inspect --type task --format "{{.Status.ContainerStatus.ContainerID}}" "$tid")
 test "$(docker inspect --format "{{.State.Running}}" "$cid")" = true
 '
-tar -cf - base.toml .sops.yaml bin bot shared orgs services/public-sip .github/scripts/public-phone-operator.py \
+tar -cf - base.toml .sops.yaml bin bot shared orgs services/public-sip .github/scripts/public-phone-operator.py .github/scripts/probe-public-phone.py \
   | timeout 120 "${SSH[@]}" "$SELECT
       docker exec \"\$cid\" mkdir -p '$ROOT_REMOTE'
       docker exec -i \"\$cid\" tar -xf - -C '$ROOT_REMOTE'"
@@ -36,6 +36,8 @@ if [[ "$MODE" == prepare ]]; then
   timeout 180 "${SSH[@]}" "$RUN" > "orgs/$ORG/secrets.enc.next"
   test -s "orgs/$ORG/secrets.enc.next"
   mv "orgs/$ORG/secrets.enc.next" "orgs/$ORG/secrets.enc"
+elif [[ "$MODE" == probe ]]; then
+  timeout 720 "${SSH[@]}" "$RUN"
 elif [[ "$MODE" == preflight || "$MODE" == verify || "$MODE" == inspect ]]; then
   timeout 180 "${SSH[@]}" "$RUN"
 else

@@ -259,3 +259,74 @@ def test_a_lost_admission_fence_prevents_a_blind_rollback_over_new_callers(upgra
     with pytest.raises(RuntimeError, match='fence was lost'):
         op.upgrade_public(cfg, 'stevinhk', IMAGE, 'c' * 40, old, FIELDS)
     assert state['updates'] == [IMAGE]
+
+
+def test_probe_uses_the_exact_worker_task_and_its_secret_shim(upgrade_case, monkeypatch):
+    cfg, state, service, _original, _old = upgrade_case
+    service['Spec']['TaskTemplate']['ContainerSpec'].update(Image=IMAGE, Command=['/bin/sh', '/hl-entry.sh'])
+    cfg.node_ssh_key_path, cfg.node_known_hosts_path, cfg.node_ssh_user = '/key', '/known', 'root'
+    real_command = op.command
+    def command(args, **kwargs):
+        if args[:3] == ['docker', 'service', 'ps']: return 'task'
+        if args[:4] == ['docker', 'inspect', '--type', 'task']:
+            return json.dumps([{'Status': {'State': 'running', 'ContainerStatus': {'ContainerID': 'f' * 64}},
+                                'Spec': service['Spec']['TaskTemplate'], 'NodeID': 'node'}])
+        if args[:3] == ['docker', 'node', 'inspect']:
+            return json.dumps([{'Status': {'Addr': '192.0.2.1'}}])
+        return real_command(args, **kwargs)
+    def run(args, **kwargs):
+        assert args[0] == 'ssh' and 'root@192.0.2.1' in args
+        assert args[-1] == 'docker exec -i ' + 'f' * 64 + ' /bin/sh /hl-entry.sh python -'
+        compile(kwargs['input'], 'probe-public-phone.py', 'exec')
+        return SimpleNamespace(returncode=0, stdout=json.dumps({'org': 'stevinhk', 'synthetic_admissions': 11}))
+    monkeypatch.setattr(op, 'command', command)
+    monkeypatch.setattr(op.subprocess, 'run', run)
+    op.probe_public(cfg, ROOT, 'stevinhk', IMAGE, 'c' * 40, FIELDS)
+
+
+def test_probe_refuses_an_image_other_than_the_deployed_reviewed_build(upgrade_case):
+    cfg, _state, _service, _original, _old = upgrade_case
+    with pytest.raises(RuntimeError, match='exact deployed candidate'):
+        op.probe_public(cfg, ROOT, 'stevinhk', IMAGE, 'c' * 40, FIELDS)
+
+
+def test_admission_probe_sends_the_required_signed_inbound_form(monkeypatch):
+    import io
+    import urllib.parse
+    spec = importlib.util.spec_from_file_location('admission_probe', ROOT / '.github/scripts/probe-public-phone.py')
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    class Validator:
+        def __init__(self, token): assert token == 'fixture-token'
+        def compute_signature(self, url, params):
+            assert url == 'https://stevinhk.hl.olatech.ai/api/phone/incoming'
+            assert params['Direction'] == 'inbound'
+            return 'signed'
+    monkeypatch.setitem(sys.modules, 'twilio.request_validator', SimpleNamespace(RequestValidator=Validator))
+    def open_request(request, timeout):
+        form = urllib.parse.parse_qs(request.data.decode(), keep_blank_values=True)
+        assert form['Direction'] == ['inbound'] and form['From'] == ['anonymous']
+        assert request.get_header('X-twilio-signature') == 'signed'
+        return io.BytesIO(b'<Response><Dial timeLimit="600"><Sip>sip:test?x-hl-org=stevinhk&amp;x-hl-admission=capability</Sip></Dial></Response>')
+    monkeypatch.setattr(probe.urllib.request, 'urlopen', open_request)
+    settings = SimpleNamespace(twilio_account_sid='AC'+'a'*32, phone_number='+852800938093',
+        phone_public_origin='https://stevinhk.hl.olatech.ai', twilio_auth_token='fixture-token', org='stevinhk')
+    assert probe.admit(settings, 'CA'+'b'*32, 'anonymous') == 'capability'
+
+
+def test_probe_grants_preserve_actual_reads_and_deny_every_other_permission():
+    spec = importlib.util.spec_from_file_location('grant_probe', ROOT / '.github/scripts/probe-public-phone.py')
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    actual = {'agent:use': 'allow', 'data:read': 'own', 'memory:recall': 'own',
+              'data:write': 'all', 'tasks:write': 'all', 'resources:write': 'allow',
+              'packages:install': 'allow', 'artifacts:write': 'all'}
+    denied = {key: 'none' if ':' in key and key.split(':')[0] in {'data','tasks','memory','artifacts'}
+              else 'deny' for key in actual}
+    original = dict(actual)
+    grant_source = probe.ReadOnlyGrants(SimpleNamespace(grants=lambda role: actual), denied)
+    result = grant_source.grants('member')
+    assert {k: result[k] for k in ('agent:use','data:read','memory:recall')} == {
+        'agent:use':'allow','data:read':'own','memory:recall':'own'}
+    assert all(result[k] == denied[k] for k in actual if k not in {'agent:use','data:read','memory:recall'})
+    assert actual == original

@@ -64,11 +64,25 @@ reviews; inspect both orgs; deploy HK then US at one immutable candidate; verify
 build, admission policy and repeated read-only tool requests. A human PSTN/audio result
 must be reported separately from application and backend probes.
 
-The scoped update delta passes 108 operator/router/config/secret regressions and shell
+The scoped update and verification delta passes 112 operator/router/config/secret regressions and shell
 syntax checks. Two fresh independent correctness and security reviews report no remaining
 introduced P0/P1 after closing the admission race. A real temporary PostgreSQL probe
 confirms write exclusion, concurrent read access, release on exit and refusal of active
 calls. The operator's psql handshake and rollback cleanup were independently replayed.
+
+Post-deploy `probe` runs inside the exact worker task through its existing secret shim.
+It creates uniquely identified synthetic admissions (six repeats, two simultaneous and
+three withheld IDs), checks 600-second TwiML and session isolation, and ends only those
+probe rows through the application API. It starts no carrier/SIP audio session. Where
+the restaurant tool is configured, three identical read-only requests use the actual
+anonymous phone pipeline and emit trace IDs without customer response data. A disposable
+pipeline uses the existing GrantSource injection to retain only the real role's agent
+use, data read and memory recall permissions; every other permission stays denied.
+No persisted policy or production runtime object is patched. Progress only establishes
+that a request returned: successful MCP output must be verified from its Langfuse trace
+before reporting a completed lookup. An org
+without that integration reports a tool-probe skip. No booking or business write is
+requested; approvals are not confirmed. Human PSTN/audio remains separate acceptance.
 
 Application commit `9c48bbf0428d83dd08a43af25b5e15ae8dc0bc42` passed full Linux CI
 39530446219 and image build 39530443648. Immutable image:

@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import shutil
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -206,6 +207,38 @@ def inspect_public(cfg, org, fields):
                       "version": public_json(org, "version"),
                       "ready": public_json(org, "readyz"),
                       "service_versions": service_versions()}, sort_keys=True), flush=True)
+
+
+def probe_public(cfg, root, org, image, build_sha, fields):
+    service, _env, _active = public_state(cfg, org, fields)
+    if service["Spec"]["TaskTemplate"]["ContainerSpec"]["Image"] != image or public_json(org, "version").get("build") != build_sha:
+        raise RuntimeError("Probe requires the exact deployed candidate")
+    tids = command(["docker", "service", "ps", "--no-trunc", "--filter", "desired-state=running", "-q", org + "_core"]).split()
+    if len(tids) != 1 or not cfg.node_ssh_key_path:
+        raise RuntimeError("Exactly one running public task and a diagnostics key are required")
+    task = json.loads(command(["docker", "inspect", "--type", "task", tids[0]]))[0]
+    if task["Status"]["State"] != "running" or task["Spec"]["ContainerSpec"]["Image"] != image:
+        raise RuntimeError("Public task image mismatch")
+    cid = task["Status"]["ContainerStatus"]["ContainerID"]
+    if not re.fullmatch(r"[a-f0-9]{64}", cid):
+        raise RuntimeError("Invalid container identity")
+    node = json.loads(command(["docker", "node", "inspect", task["NodeID"]]))[0]
+    entry = task["Spec"]["ContainerSpec"].get("Command", [])
+    if not entry or not any("hl-entry" in part for part in entry):
+        raise RuntimeError("The canonical secret entry shim is required")
+    remote = shlex.join(["docker", "exec", "-i", cid, *entry, "python", "-"])
+    result = subprocess.run(["ssh", "-i", str(cfg.node_ssh_key_path), "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=15", "-o", "StrictHostKeyChecking=accept-new",
+        "-o", "UserKnownHostsFile=" + str(cfg.node_known_hosts_path),
+        f"{cfg.node_ssh_user}@{node['Status']['Addr']}", remote],
+        input=(root / ".github/scripts/probe-public-phone.py").read_text(), timeout=600,
+        capture_output=True, text=True, check=False)
+    summary = json.loads(result.stdout.strip().splitlines()[-1])
+    print(json.dumps(summary, sort_keys=True), flush=True)
+    if result.returncode:
+        raise RuntimeError("Public phone probe did not complete; inspect the returned trace IDs")
+    if summary.get("org") != org or summary.get("synthetic_admissions") != 11:
+        raise RuntimeError("Public probe result mismatch")
 
 
 
@@ -411,7 +444,7 @@ def verify_routes(cfg, secret):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("mode", choices=("prepare", "preflight", "provision", "router", "verify", "inspect", "upgrade"))
+    p.add_argument("mode", choices=("prepare", "preflight", "provision", "router", "verify", "inspect", "upgrade", "probe"))
     p.add_argument("org", choices=sorted(TARGETS))
     p.add_argument("image")
     p.add_argument("build_sha")
@@ -450,6 +483,9 @@ def main():
         return
     if args.mode == "inspect":
         inspect_public(cfg, args.org, fields)
+        return
+    if args.mode == "probe":
+        probe_public(cfg, root, args.org, args.image, args.build_sha, fields)
         return
     for key in ("twilio_auth_token", "phone_sip_webhook_secret"):
         if not fields.get(key):

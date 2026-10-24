@@ -18,7 +18,7 @@ on:
       public_phone_mode:
         description: "Scoped public demo operation (none leaves the existing workflow unchanged)"
         type: choice
-        options: [none, preflight, prepare, provision, router, verify, inspect, upgrade]
+        options: [none, preflight, prepare, provision, router, verify, inspect, upgrade, probe]
         default: none
       mark13_live_candidate:
         description: "MARK13-only GPT-Live A1 candidate; no shared-service rollout"
@@ -222,7 +222,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref_name }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
