@@ -330,3 +330,13 @@ def test_probe_grants_preserve_actual_reads_and_deny_every_other_permission():
         'agent:use':'allow','data:read':'own','memory:recall':'own'}
     assert all(result[k] == denied[k] for k in actual if k not in {'agent:use','data:read','memory:recall'})
     assert actual == original
+
+
+def test_spec_diagnostics_report_paths_and_order_without_leaking_values():
+    before = {'TaskTemplate': {'ContainerSpec': {'Env': ['KEY=secret-a','OTHER=secret-b']}}}
+    after = {'TaskTemplate': {'ContainerSpec': {'Env': ['OTHER=secret-b','KEY=secret-a']}}}
+    changes = op.spec_differences(before, after)
+    assert changes == [{'path':'TaskTemplate.ContainerSpec.Env', 'kind':'order_only'}]
+    assert 'secret' not in json.dumps(changes)
+    after['TaskTemplate']['ContainerSpec']['Env'] = ['KEY=secret-new']
+    assert op.spec_differences(before, after) == [{'path':'TaskTemplate.ContainerSpec.Env','kind':'changed'}]

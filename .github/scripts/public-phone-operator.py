@@ -199,6 +199,24 @@ def public_state(cfg, org, fields):
     return service, env, int(active)
 
 
+def spec_differences(before, after, path=""):
+    """Report changed field paths, never environment/secret values."""
+    if before == after:
+        return []
+    if isinstance(before, dict) and isinstance(after, dict):
+        return [item for key in sorted(before.keys() | after.keys())
+                for item in spec_differences(before.get(key), after.get(key),
+                                             (path + "." + key).strip("."))]
+    item = {"path": path, "kind": "changed"}
+    if isinstance(before, list) and isinstance(after, list):
+        if sorted(json.dumps(x, sort_keys=True) for x in before) == sorted(json.dumps(x, sort_keys=True) for x in after):
+            item["kind"] = "order_only"
+    if path == "TaskTemplate.Placement.Platforms":
+        for label, values in (("before", before), ("after", after)):
+            item[label] = [{k: row.get(k) for k in ("Architecture", "OS")} for row in (values or [])]
+    return [item]
+
+
 def inspect_public(cfg, org, fields):
     service, _env, active = public_state(cfg, org, fields)
     image = service["Spec"]["TaskTemplate"]["ContainerSpec"]["Image"]
@@ -206,6 +224,7 @@ def inspect_public(cfg, org, fields):
     print(json.dumps({"org": org, "image": image, "active_calls": active,
                       "version": public_json(org, "version"),
                       "ready": public_json(org, "readyz"),
+                      "previous_spec_changes": spec_differences(service.get("PreviousSpec", {}), service["Spec"]),
                       "service_versions": service_versions()}, sort_keys=True), flush=True)
 
 
@@ -331,6 +350,7 @@ def upgrade_public(cfg, org, image, build_sha, expected, fields):
             after = json.loads(command(["docker", "service", "inspect", org + "_core"], timeout=15))[0]["Spec"]
             after["TaskTemplate"]["ContainerSpec"]["Image"] = expected
             if after != original:
+                print(json.dumps({"service_spec_changes": spec_differences(original, after)}, sort_keys=True), flush=True)
                 raise RuntimeError("A service property other than its image changed")
             check_fence()
             print(f"Verified image-only upgrade {org}: build={build_sha} max_seconds=600", flush=True)
