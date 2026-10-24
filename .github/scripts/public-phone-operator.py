@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,7 @@ import time
 import urllib.request
 import urllib.error
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 import tomllib
@@ -137,19 +139,22 @@ def ownership_guard(cfg, root, org, image, fields):
         json.dump(identity, handle, sort_keys=True)
 
 
-def verify_tasks(service_name, image, *, config_name=None, replicas=1):
+def verify_tasks(service_name, image, *, config_name=None, replicas=1, restored=False):
     """A public readyz may be served by an old task; check Swarm's actual task specs."""
+    deadline = time.monotonic() + 300
     for _ in range(60):
-        service = json.loads(command(["docker", "service", "inspect", service_name]))[0]
+        if time.monotonic() >= deadline:
+            break
+        service = json.loads(command(["docker", "service", "inspect", service_name], timeout=15))[0]
         state = service.get("UpdateStatus", {}).get("State", "")
-        if state in {"paused", "rollback_started", "rollback_paused", "rollback_completed"}:
+        if state in {"paused", "rollback_started", "rollback_paused"} or (state == "rollback_completed" and not restored):
             raise RuntimeError("Service rollout did not converge: " + state)
         if service["Spec"]["TaskTemplate"]["ContainerSpec"]["Image"] != image:
             raise RuntimeError("Service desired image mismatch")
-        task_ids = command(["docker", "service", "ps", "--no-trunc", "--filter", "desired-state=running", "-q", service_name]).split()
-        tasks = json.loads(command(["docker", "inspect", "--type", "task", *task_ids])) if task_ids else []
+        task_ids = command(["docker", "service", "ps", "--no-trunc", "--filter", "desired-state=running", "-q", service_name], timeout=15).split()
+        tasks = json.loads(command(["docker", "inspect", "--type", "task", *task_ids], timeout=15)) if task_ids else []
         desired = service["Spec"]["Mode"]["Replicated"]["Replicas"]
-        good = desired == replicas and len(tasks) == replicas and state in {"", "completed"}
+        good = desired == replicas and len(tasks) == replicas and state in ({"", "completed", "rollback_completed"} if restored else {"", "completed"})
         for task in tasks:
             container = task["Spec"]["ContainerSpec"]
             good = good and task["Status"]["State"] == "running" and container["Image"] == image
@@ -166,6 +171,145 @@ def public_json(org, path):
     req = urllib.request.Request(f"https://{org}.hl.olatech.ai/{path}", headers={"User-Agent": "curl/8.0"})
     with urllib.request.urlopen(req, timeout=10) as response:
         return json.load(response)
+
+
+def public_state(cfg, org, fields):
+    if org not in TARGETS:
+        raise RuntimeError("Only the two public demos may be inspected")
+    service = json.loads(command(["docker", "service", "inspect", org + "_core"]))[0]
+    spec = service["Spec"]
+    env = dict(row.split("=", 1) for row in spec["TaskTemplate"]["ContainerSpec"]["Env"])
+    required = {"HL_ORG": org, "HL_TENANT_ID": org, "HL_PG_USER": org,
+                "HL_PG_DBNAME": "hl_" + org, "HL_PHONE_ACCESS_MODE": "public",
+                "HL_PHONE_LIVE_MAX_SECONDS": "600"}
+    if any(env.get(key) != value for key, value in required.items()):
+        raise RuntimeError("Public service identity or duration policy mismatch")
+    if spec["Mode"].get("Replicated", {}).get("Replicas") != 1:
+        raise RuntimeError("Expected one public core replica")
+    query = ("SELECT count(*) FROM public_phone_calls WHERE "
+             "(state='admitted' AND expires>now()) OR "
+             "(state='streaming' AND started+interval '600 seconds'>now());")
+    active = command(["psql", "-h", cfg.pg_host, "-p", cfg.pg_port, "-U", org,
+                      "-d", "hl_" + org, "-At", "-v", "ON_ERROR_STOP=1", "-c", query],
+                     env={**os.environ, "PGPASSWORD": fields["pg_password"],
+                          "PGCONNECT_TIMEOUT": "10"}).strip()
+    if not active.isdigit():
+        raise RuntimeError("Could not establish active public call count")
+    return service, env, int(active)
+
+
+def inspect_public(cfg, org, fields):
+    service, _env, active = public_state(cfg, org, fields)
+    image = service["Spec"]["TaskTemplate"]["ContainerSpec"]["Image"]
+    verify_tasks(org + "_core", image)
+    print(json.dumps({"org": org, "image": image, "active_calls": active,
+                      "version": public_json(org, "version"),
+                      "ready": public_json(org, "readyz"),
+                      "service_versions": service_versions()}, sort_keys=True), flush=True)
+
+
+
+@contextmanager
+def admission_fence(cfg, org, fields):
+    """Keep public admissions out until the no-active-call image replacement finishes."""
+    proc = subprocess.Popen(
+        ["psql", "-XqAt", "-h", cfg.pg_host, "-p", cfg.pg_port, "-U", org,
+         "-d", "hl_" + org, "-v", "ON_ERROR_STOP=1"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        env={**os.environ, "PGPASSWORD": fields["pg_password"], "PGCONNECT_TIMEOUT": "10"})
+    try:
+        proc.stdin.write("BEGIN;\nSET LOCAL lock_timeout='10s';\n"
+                         "SET LOCAL statement_timeout='20s';\n"
+                         "SET LOCAL idle_in_transaction_session_timeout='30min';\n"
+                         "LOCK TABLE public_phone_calls IN SHARE MODE;\n"
+                         "SELECT count(*) FROM public_phone_calls WHERE "
+                         "(state='admitted' AND expires>now()) OR "
+                         "(state='streaming' AND started+interval '600 seconds'>now());\n")
+        proc.stdin.flush()
+        count = proc.stdout.readline().strip()
+        if count != "0" or proc.poll() is not None:
+            raise RuntimeError("Public admission fence failed or calls are active")
+        def check():
+            try:
+                proc.stdin.write("SELECT CASE WHEN EXISTS(SELECT 1 FROM pg_locks WHERE "
+                                 "pid=pg_backend_pid() AND relation='public_phone_calls'::regclass "
+                                 "AND mode='ShareLock' AND granted) THEN 'fenced' ELSE 'unfenced' END;\n")
+                proc.stdin.flush()
+                if proc.stdout.readline().strip() != "fenced" or proc.poll() is not None:
+                    raise RuntimeError("Public admission fence was lost; further image changes refused")
+            except (BrokenPipeError, OSError) as exc:
+                raise RuntimeError("Public admission fence was lost; further image changes refused") from exc
+        check()
+        yield check
+    finally:
+        if proc.poll() is None:
+            try:
+                proc.communicate("ROLLBACK;\n", timeout=10)
+            except (subprocess.TimeoutExpired, BrokenPipeError):
+                proc.kill()
+                proc.communicate()
+        else:
+            proc.communicate()
+
+
+def upgrade_public(cfg, org, image, build_sha, expected, fields):
+    """Change only the core image; the existing schema and service spec must fit."""
+    if os.environ.get("HL_FLEET_LOCK_HELD") != "1":
+        raise RuntimeError("The canonical fleet operation lock is required")
+    if org not in TARGETS or not re.fullmatch(IMAGE_RE, image):
+        raise RuntimeError("Invalid scoped upgrade target")
+    if not re.fullmatch(r"ghcr\.io/seekmi-technologies/hidden-layer(?::[A-Za-z0-9_.-]+)?@sha256:[a-f0-9]{64}", expected):
+        raise RuntimeError("An immutable expected current image is required")
+    before = service_versions()
+    service, env, active = public_state(cfg, org, fields)
+    original = service["Spec"]
+    if original["TaskTemplate"]["ContainerSpec"]["Image"] != expected or active:
+        raise RuntimeError("Current image changed or public calls are active")
+    actual = command(["docker", "run", "--rm", "--entrypoint", "python", image,
+                      "-c", "import os; print(os.environ['HL_BUILD_SHA'])"], timeout=90).strip()
+    if actual != build_sha:
+        raise RuntimeError("Candidate build does not match reviewed main")
+    pg_args = [arg for key in ("HL_PG_HOST", "HL_PG_PORT", "HL_PG_USER", "HL_PG_DBNAME")
+               for arg in ("-e", key + "=" + env[key])]
+    plan = command(["docker", "run", "--rm", "--network", "hl-data", *pg_args,
+                    "-e", "HL_PG_PASSWORD", image, "db-plan"],
+                   env={**os.environ, "HL_PG_PASSWORD": fields["pg_password"]}, timeout=120)
+    if not re.search(r"^pending=0 downtime=0 head=[a-f0-9]+\s*$", plan, re.MULTILINE):
+        raise RuntimeError("This image-only upgrade refuses pending migrations")
+    print(f"Upgrade preflight {org}: no active calls, no migration; rollback={expected}", flush=True)
+    with admission_fence(cfg, org, fields) as check_fence:
+        try:
+            check_fence()
+            command(["docker", "service", "update", "--with-registry-auth", "--detach=true",
+                     "--image", image, org + "_core"], timeout=90)
+            verify_tasks(org + "_core", image)
+            deadline, ready = time.monotonic() + 180, False
+            while time.monotonic() < deadline:
+                check_fence()
+                try:
+                    if public_json(org, "version").get("build") == build_sha and public_json(org, "readyz").get("status") == "ready":
+                        ready = True
+                        break
+                except (urllib.error.URLError, TimeoutError) as exc:
+                    log.info("Waiting for public readiness: %s", type(exc).__name__)
+                time.sleep(5)
+            if not ready:
+                raise RuntimeError("Public readiness/build verification failed")
+            after = json.loads(command(["docker", "service", "inspect", org + "_core"], timeout=15))[0]["Spec"]
+            after["TaskTemplate"]["ContainerSpec"]["Image"] = expected
+            if after != original:
+                raise RuntimeError("A service property other than its image changed")
+            check_fence()
+            print(f"Verified image-only upgrade {org}: build={build_sha} max_seconds=600", flush=True)
+        except Exception:
+            check_fence()  # never restart over a caller admitted after a lost fence
+            command(["docker", "service", "update", "--with-registry-auth", "--detach=true",
+                     "--image", expected, org + "_core"], timeout=90)
+            verify_tasks(org + "_core", expected, restored=True)
+            print(f"Restored previous image for {org}", flush=True)
+            raise
+        finally:
+            preserve_others(before, {org + "_core"})
 
 
 def router_spec(root, image):
@@ -267,10 +411,11 @@ def verify_routes(cfg, secret):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("mode", choices=("prepare", "preflight", "provision", "router", "verify"))
+    p.add_argument("mode", choices=("prepare", "preflight", "provision", "router", "verify", "inspect", "upgrade"))
     p.add_argument("org", choices=sorted(TARGETS))
     p.add_argument("image")
     p.add_argument("build_sha")
+    p.add_argument("--expected-image", default="")
     args = p.parse_args()
     if not re.fullmatch(IMAGE_RE, args.image) or not re.fullmatch(r"[a-f0-9]{40}", args.build_sha):
         raise SystemExit("Immutable image and full build SHA required")
@@ -303,6 +448,9 @@ def main():
     if args.mode == "preflight":
         preflight(cfg, root)
         return
+    if args.mode == "inspect":
+        inspect_public(cfg, args.org, fields)
+        return
     for key in ("twilio_auth_token", "phone_sip_webhook_secret"):
         if not fields.get(key):
             raise SystemExit(f"Prepare missing {key} first")
@@ -313,6 +461,22 @@ def main():
     if set(registry) != {"GHCR_USER", "GHCR_TOKEN"} or not all(isinstance(v, str) and v for v in registry.values()):
         raise SystemExit("Per-run registry credentials required")
     cfg = dataclasses.replace(cfg, ghcr_user=registry["GHCR_USER"], ghcr_token=registry["GHCR_TOKEN"])
+    if args.mode == "upgrade":
+        preflight(cfg, root)
+        if shutil.disk_usage(root).free < 3 * 1024 ** 3:
+            raise SystemExit("At least 3 GiB free on the manager is required")
+        with tempfile.TemporaryDirectory(prefix="registry-", dir=root) as registry_home:
+            previous_config = os.environ.get("DOCKER_CONFIG")
+            os.environ["DOCKER_CONFIG"] = registry_home
+            try:
+                asyncio.run(images.verify_pullable(cfg, args.image))
+                upgrade_public(cfg, args.org, args.image, args.build_sha, args.expected_image, fields)
+            finally:
+                if previous_config is None:
+                    os.environ.pop("DOCKER_CONFIG", None)
+                else:
+                    os.environ["DOCKER_CONFIG"] = previous_config
+        return
     with tempfile.TemporaryDirectory(prefix="registry-", dir=root) as registry_home:
         os.environ["HOME"] = registry_home
         os.environ["DOCKER_CONFIG"] = str(Path(registry_home) / ".docker")

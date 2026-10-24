@@ -148,3 +148,114 @@ def test_live_probe_never_admits_calls_and_requires_signature_route_and_isolatio
     else:
         op.verify_routes(cfg, secret)
         assert len(seen) == 10
+
+
+@pytest.fixture
+def upgrade_case(monkeypatch):
+    import copy
+    import io
+    old = 'ghcr.io/seekmi-technologies/hidden-layer:old@sha256:' + 'b' * 64
+    env = {'HL_ORG': 'stevinhk', 'HL_TENANT_ID': 'stevinhk', 'HL_PG_USER': 'stevinhk',
+           'HL_PG_DBNAME': 'hl_stevinhk', 'HL_PG_HOST': 'pg', 'HL_PG_PORT': '5432',
+           'HL_PHONE_ACCESS_MODE': 'public', 'HL_PHONE_LIVE_MAX_SECONDS': '600'}
+    service = {'Spec': {'Name': 'stevinhk_core', 'Mode': {'Replicated': {'Replicas': 1}},
+                       'TaskTemplate': {'ContainerSpec': {'Image': old,
+                           'Env': [k + '=' + v for k, v in env.items()],
+                           'Secrets': [{'SecretName': 'retained'}]}}}}
+    state = {'active': '0', 'plan': 'pending=0 downtime=0 head=abc123',
+             'candidate_build': 'c' * 40, 'healthy': True, 'updates': [], 'verified': []}
+    original = copy.deepcopy(service['Spec'])
+    class FenceProcess:
+        def __init__(self, args, **kwargs):
+            assert args[:2] == ['psql', '-XqAt']
+            assert kwargs['env']['PGPASSWORD'] == FIELDS['pg_password']
+            self.stdin = io.StringIO()
+            self.stdout = io.StringIO(state['active'] + '\n' + 'fenced\n' * 100)
+            self.returncode = None
+            state['fence_proc'] = self
+        def poll(self): return self.returncode
+        def communicate(self, text=None, timeout=None):
+            assert 'LOCK TABLE public_phone_calls IN SHARE MODE' in self.stdin.getvalue()
+            assert text == 'ROLLBACK;\n'
+            self.returncode = 0
+            return '', ''
+    monkeypatch.setattr(op.subprocess, 'Popen', FenceProcess)
+    monkeypatch.setenv('HL_FLEET_LOCK_HELD', '1')
+    monkeypatch.setattr(op, 'service_versions', lambda: {'stevinhk_core': 1, 'acme_core': 9})
+    monkeypatch.setattr(op.time, 'sleep', lambda _: None)
+    def command(args, **kwargs):
+        if args[:3] == ['docker', 'service', 'inspect']:
+            return json.dumps([service])
+        if args[0] == 'psql':
+            assert kwargs['env']['PGPASSWORD'] == FIELDS['pg_password']
+            return state['active']
+        if args[:3] == ['docker', 'run', '--rm']:
+            if args[-1] == 'db-plan':
+                assert kwargs['env']['HL_PG_PASSWORD'] == FIELDS['pg_password']
+                assert FIELDS['pg_password'] not in ' '.join(args)
+                if state.get('arriving_call'): state['active'] = '1'
+                return state['plan']
+            return state['candidate_build']
+        if args[:3] == ['docker', 'service', 'update']:
+            assert args[-1] == 'stevinhk_core'
+            image = args[args.index('--image') + 1]
+            state['updates'].append(image)
+            service['Spec']['TaskTemplate']['ContainerSpec']['Image'] = image
+            if image == IMAGE and state.get('lose_fence'):
+                state['fence_proc'].stdout = io.StringIO('unfenced\n' * 100)
+            return ''
+        pytest.fail(str(args))
+    def verify(name, image, **kwargs):
+        state['verified'].append((name, image, kwargs))
+    monkeypatch.setattr(op, 'command', command)
+    monkeypatch.setattr(op, 'verify_tasks', verify)
+    monkeypatch.setattr(op, 'public_json', lambda org, path:
+        {'status': 'ready'} if path == 'readyz' else
+        {'build': 'c' * 40 if state['healthy'] else 'wrong'})
+    cfg = SimpleNamespace(pg_host='pg', pg_port='5432')
+    return cfg, state, service, original, old
+
+
+def test_upgrade_changes_only_the_target_image_and_keeps_its_full_spec(upgrade_case):
+    cfg, state, service, original, old = upgrade_case
+    op.upgrade_public(cfg, 'stevinhk', IMAGE, 'c' * 40, old, FIELDS)
+    assert state['updates'] == [IMAGE]
+    after = json.loads(json.dumps(service['Spec']))
+    after['TaskTemplate']['ContainerSpec']['Image'] = old
+    assert after == original
+
+
+@pytest.mark.parametrize('failure', ['active', 'arriving_call', 'changed_image', 'pending', 'build', 'scope', 'lock'])
+def test_upgrade_fails_before_mutation_when_preflight_cannot_prove_safety(upgrade_case, monkeypatch, failure):
+    cfg, state, service, _original, old = upgrade_case
+    org = 'stevinhk'
+    if failure == 'active': state['active'] = '1'
+    if failure == 'arriving_call': state['arriving_call'] = True
+    if failure == 'changed_image': service['Spec']['TaskTemplate']['ContainerSpec']['Image'] = 'changed'
+    if failure == 'pending': state['plan'] = 'pending=1 downtime=0 head=abc123'
+    if failure == 'build': state['candidate_build'] = 'd' * 40
+    if failure == 'scope': org = 'acme'
+    if failure == 'lock': monkeypatch.delenv('HL_FLEET_LOCK_HELD')
+    with pytest.raises(RuntimeError):
+        op.upgrade_public(cfg, org, IMAGE, 'c' * 40, old, FIELDS)
+    assert state['updates'] == []
+
+
+def test_upgrade_restores_the_prior_image_if_candidate_health_cannot_be_verified(upgrade_case, monkeypatch):
+    cfg, state, _service, _original, old = upgrade_case
+    state['healthy'] = False
+    # Advance the bounded readiness window without a wall-clock wait.
+    clock = iter(range(0, 10000, 40))
+    monkeypatch.setattr(op.time, 'monotonic', lambda: next(clock))
+    with pytest.raises(RuntimeError, match='readiness'):
+        op.upgrade_public(cfg, 'stevinhk', IMAGE, 'c' * 40, old, FIELDS)
+    assert state['updates'] == [IMAGE, old]
+    assert state['verified'][-1] == ('stevinhk_core', old, {'restored': True})
+
+
+def test_a_lost_admission_fence_prevents_a_blind_rollback_over_new_callers(upgrade_case):
+    cfg, state, _service, _original, old = upgrade_case
+    state['lose_fence'] = True
+    with pytest.raises(RuntimeError, match='fence was lost'):
+        op.upgrade_public(cfg, 'stevinhk', IMAGE, 'c' * 40, old, FIELDS)
+    assert state['updates'] == [IMAGE]

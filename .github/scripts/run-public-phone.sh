@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Dispatch a single approved operator mode in a separate host-bind bundle.
 set -euo pipefail
-[[ "$GITHUB_REF_NAME" == ops/public-phone-demo ]]
+[[ "$GITHUB_REF_NAME" == ops/public-phone-demo || "$GITHUB_REF_NAME" == ops/public-phone-rollout ]]
 [[ "$ORG" == stevinhk || "$ORG" == stevinus ]]
-[[ "$MODE" == prepare || "$MODE" == preflight || "$MODE" == provision || "$MODE" == router || "$MODE" == verify ]]
+[[ "$MODE" == prepare || "$MODE" == preflight || "$MODE" == provision || "$MODE" == router || "$MODE" == verify || "$MODE" == inspect || "$MODE" == upgrade ]]
 [[ "$IMAGE_TAG" =~ ^ghcr\.io/seekmi-technologies/hidden-layer@sha256:[a-f0-9]{64}$ ]]
 [[ "$BUILD_SHA" =~ ^[a-f0-9]{40}$ ]]
+[[ -z "${EXPECTED_IMAGE:-}" || "$EXPECTED_IMAGE" =~ ^ghcr\.io/seekmi-technologies/hidden-layer(@sha256:|:[A-Za-z0-9_.-]+@sha256:)[a-f0-9]{64}$ ]]
+[[ "$MODE" != upgrade || -n "${EXPECTED_IMAGE:-}" ]]
 ROOT_REMOTE="/opt/hl-fleet/public-phone/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 install -m600 /dev/stdin key <<< "$SSH_KEY"
 trap 'rm -f key' EXIT
@@ -25,12 +27,16 @@ tar -cf - base.toml .sops.yaml bin bot shared orgs services/public-sip .github/s
       docker exec \"\$cid\" mkdir -p '$ROOT_REMOTE'
       docker exec -i \"\$cid\" tar -xf - -C '$ROOT_REMOTE'"
 RUN="${SELECT}
-docker exec -i \"\$cid\" python3 '$ROOT_REMOTE/.github/scripts/public-phone-operator.py' '$MODE' '$ORG' '$IMAGE_TAG' '$BUILD_SHA'"
+docker exec -i \"\$cid\" python3 '$ROOT_REMOTE/.github/scripts/public-phone-operator.py' '$MODE' '$ORG' '$IMAGE_TAG' '$BUILD_SHA' --expected-image '${EXPECTED_IMAGE:-}'"
+if [[ "$MODE" == upgrade ]]; then
+  RUN="${SELECT}
+docker exec -i \"\$cid\" bash -c 'set -euo pipefail; source $ROOT_REMOTE/bin/_flock.sh; test \"\${HL_FLEET_LOCK_HELD:-}\" = 1; exec python3 $ROOT_REMOTE/.github/scripts/public-phone-operator.py upgrade $ORG $IMAGE_TAG $BUILD_SHA --expected-image $EXPECTED_IMAGE'"
+fi
 if [[ "$MODE" == prepare ]]; then
   timeout 180 "${SSH[@]}" "$RUN" > "orgs/$ORG/secrets.enc.next"
   test -s "orgs/$ORG/secrets.enc.next"
   mv "orgs/$ORG/secrets.enc.next" "orgs/$ORG/secrets.enc"
-elif [[ "$MODE" == preflight || "$MODE" == verify ]]; then
+elif [[ "$MODE" == preflight || "$MODE" == verify || "$MODE" == inspect ]]; then
   timeout 180 "${SSH[@]}" "$RUN"
 else
   python3 - <<'PY' | timeout 2400 "${SSH[@]}" "$RUN"

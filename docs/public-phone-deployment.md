@@ -37,6 +37,39 @@ The owner asked to reuse the existing provider project rather than create projec
 
 ## Validation boundary
 
+### Authorized update: 2026-10-23
+
+The owner authorized merging application #939 then #971, deploying only stevinhk and
+stevinus, and verifying them. Both merges are complete; the final main build is
+81e52126fa184f181a89cec99d5270a0b6269308. The #971 integration tree is identical to
+the reviewed Linux CI tree; 438 combined regressions pass after merging #939.
+
+Extend the existing scoped operator with inspect/upgrade modes. Inspect records the
+current immutable image, build, public configuration, and active calls. Upgrade requires
+an exact current-image match, the reviewed candidate build, zero pending migrations,
+no active calls, one replica and the public 600-second policy. It updates only the
+target service image, preserving its environment, secrets, networks and configuration.
+An org-local SHARE table lock rechecks the active count and fences new admission writes
+through convergence or rollback. New calls may need to redial during this maintenance
+window; the fence is released on every exit. Readiness failure remains fail-closed.
+Fenced operations have bounded timeouts below the session lifetime and verify lock
+ownership before image changes, readiness checks and rollback. Loss of the fence stops
+further image changes rather than blindly restarting over newly admitted callers.
+On failed readiness/build/convergence checks, restore the previous image and verify it.
+All other fleet service versions must remain unchanged. No helper may rotate shared
+secrets, change routing or perform database migration in this update.
+
+Ordered work: scoped upgrade guards and regressions; independent high-risk deployment
+reviews; inspect both orgs; deploy HK then US at one immutable candidate; verify readiness,
+build, admission policy and repeated read-only tool requests. A human PSTN/audio result
+must be reported separately from application and backend probes.
+
+The scoped update delta passes 108 operator/router/config/secret regressions and shell
+syntax checks. Two fresh independent correctness and security reviews report no remaining
+introduced P0/P1 after closing the admission race. A real temporary PostgreSQL probe
+confirms write exclusion, concurrent read access, release on exit and refusal of active
+calls. The operator's psql handshake and rollback cleanup were independently replayed.
+
 Application commit `9c48bbf0428d83dd08a43af25b5e15ae8dc0bc42` passed full Linux CI
 39530446219 and image build 39530443648. Immutable image:
 `ghcr.io/seekmi-technologies/hidden-layer@sha256:70e104dfe983ae311f92394d7d41d512da0f83597e2f7aae0c42b4e640057265`.

@@ -18,7 +18,7 @@ on:
       public_phone_mode:
         description: "Scoped public demo operation (none leaves the existing workflow unchanged)"
         type: choice
-        options: [none, preflight, prepare, provision, router, verify]
+        options: [none, preflight, prepare, provision, router, verify, inspect, upgrade]
         default: none
       mark13_live_candidate:
         description: "MARK13-only GPT-Live A1 candidate; no shared-service rollout"
@@ -236,6 +236,7 @@ jobs:
           ORG: ${{ inputs.org }}
           IMAGE_TAG: ${{ inputs.image_tag }}
           BUILD_SHA: ${{ inputs.expected_build_sha }}
+          EXPECTED_IMAGE: ${{ inputs.expected_current_image }}
           SSH_KEY: ${{ secrets.SSH_KEY }}
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_HOST: ${{ secrets.SSH_HOST }}
