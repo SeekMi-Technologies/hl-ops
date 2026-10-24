@@ -1,0 +1,82 @@
+# Public phone deployment
+
+Authorized by Ziyue: push/PR, Linux CI, deploy independent public demo orgs, reuse the
+Hong Kong number, buy a new US number, connect Twilio/SIP, then human call acceptance.
+The owner asked to reuse the existing provider project rather than create projects.
+
+## Contract
+
+- stevinhk: +852800938093; stevinus: +19782051112 (purchased, $1.15/month).
+- Separate org databases, roles, JWTs, consoles, journals and per-call contexts.
+- Anonymous public SIP, 600-second call limit, no raw audio, no Docs/member tools.
+- Reuse the existing shared Live key and project. A small standalone notification
+  router at sip.hl.olatech.ai verifies provider signatures before selecting a fixed
+  HTTPS destination. It forwards original bytes and signature headers. x-hl-org is
+  only routing metadata; downstream one-use capabilities remain the authorization.
+- Missing x-hl-org routes to Acme to preserve existing verified callers. Unknown or
+  duplicate routing hints are rejected. The router cannot call accept/reject APIs.
+- One provider webhook, switched only after all three forwarding paths are tested.
+  Acme application/service/number stay unchanged; its notifications pass through
+  the new router after cutover. Rollback restores the existing Acme webhook URL.
+- Scope-limited operator workflow uses an isolated bundle and the current fleet
+  provisioning modules. It must not roll existing cores or shared infrastructure.
+  Shared helper paths are guarded to allow reads only. Snapshot other service versions
+  before and after. Fail closed on occupied org names, schema/health/build mismatch.
+- Secrets are generated/encrypted without plaintext files. Existing Twilio/signing
+  secrets are copied inside the fleet operator; only ciphertext returns to GitHub.
+- Retain databases and call evidence on rollback; disable routing/stop new services.
+
+## Backlog
+
+- [x] Public application and per-call isolation (HIDE PR #939).
+- [x] Purchase US voice number and verify HK inventory.
+- [x] Notification router, deployment profile, scoped operator and tests.
+- [x] Independent correctness and security reviews, Linux CI and immutable image.
+- [x] Provision, verify health/isolation and forwarding, switch webhook/number URLs.
+- [ ] Human PSTN acceptance; Docs MCP remains deferred to #927.
+
+## Validation boundary
+
+Application commit `9c48bbf0428d83dd08a43af25b5e15ae8dc0bc42` passed full Linux CI
+39530446219 and image build 39530443648. Immutable image:
+`ghcr.io/seekmi-technologies/hidden-layer@sha256:70e104dfe983ae311f92394d7d41d512da0f83597e2f7aae0c42b4e640057265`.
+Ops focused suite: 95 tests, including read-only live acceptance probes; Linux checks
+39532171843/39532167176 passed on `2ed99fa`.
+
+Capacity preflight 39531443959 passed for all four Landlock workers and the Postgres
+connection budget. Both orgs' credentials are prepared in encrypted storage. Initial
+HK provisioning stopped before mutation because the admin URI was passed as PGDATABASE;
+the operator now uses canonical `psql -d` connection handling. Retry 39532169630 passed:
+one running task at the exact image, independent database, owner, migration head,
+public readiness/build, and unchanged versions for all other services.
+US provisioning 39532778695 passed the same checks. SIP router deployment 39533341708
+verified two running tasks at the exact application image and hashed router config,
+public readiness, and unchanged versions for all existing services.
+
+Live verification 39533595656 passed all three signed forwarding paths and reciprocal
+demo database isolation. OpenAI's existing webhook now reads `Stevin SIP router` at
+`https://sip.hl.olatech.ai/webhook/live_sip`, retaining its signing secret and
+`live.transport.incoming` subscription. Twilio readback confirms POST
+`https://stevinhk.hl.olatech.ai/api/phone/incoming` for +852800938093 and POST
+`https://stevinus.hl.olatech.ai/api/phone/incoming` for +19782051112.
+The existing +18583844047 remains routed to Acme. The Hong Kong toll-free number
+supports domestic callers; use the US number for the user's initial acceptance.
+
+All application and operations PRs remain open; deployments use the reviewed
+immutable candidate. Human phone audio/turn-taking, hangup and reconnect isolation
+are still pending. Docs MCP remains deferred; the current prompt says it is unavailable.
+
+The `verify` mode signs malformed events without admission capabilities. It checks
+each downstream signature gate and confirms the router's selected destination in
+captured status-only logs; no call can reach dispatch. It also checks reciprocal
+database CONNECT denial between the two demo roles. This does not substitute for
+human PSTN acceptance after provider and number routing is configured.
+
+Initial complete native macOS ops run: 318 passed, 33 failed. One introduced failure
+was the existing CodeAct opt-out registry: both intentionally restricted public orgs
+are now declared there. Other failures include Bash 3.2 mapfile and stale historical
+MARK13/MARK12/memory-scope/refactor assertions; those four non-shell failures reproduce
+on untouched a183173. The new Linux gate covers the public router/operator/config
+contract and canonical secret materialization and org generation dependencies. It does
+not claim the unrelated historical full ops suite is green. HIDE's complete Linux
+quality gates remain required for the exact deployed application image.

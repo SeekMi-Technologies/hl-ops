@@ -319,8 +319,13 @@ def test_every_live_org_renders_the_fleet_envelope_or_its_declared_one():
 
 
 # CodeAct is a fleet default (base.toml [env]). Orgs that opt out of a switch, and the value
-# they render instead. Empty today; an org that must not have it adds itself here, visibly.
-CODEACT_OPT_OUTS: dict[str, dict[str, str]] = {}
+# they render instead. An org that must not have it declares the exception here.
+# Anonymous phone demos deliberately expose no code execution or member tools.
+CODEACT_OPT_OUTS: dict[str, dict[str, str]] = {
+    org: {flag: "false" for flag in (
+        "HL_CODE_EXEC_ENABLED", "HL_CODE_EXEC_DEFAULT_ON", "HL_CODE_EXEC_BRIDGE_ENABLED")}
+    for org in ("stevinhk", "stevinus")
+}
 CODEACT_FLAGS = ("HL_CODE_EXEC_ENABLED", "HL_CODE_EXEC_DEFAULT_ON",
                  "HL_CODE_EXEC_BRIDGE_ENABLED", "HL_CLI_SANDBOX_ENABLED")
 
