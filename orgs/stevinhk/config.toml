@@ -20,7 +20,11 @@ HL_WEB_LIVE_ENABLED = "false"
 HL_CODE_EXEC_ENABLED = "false"
 HL_CODE_EXEC_DEFAULT_ON = "false"
 HL_CODE_EXEC_BRIDGE_ENABLED = "false"
-HL_WA_ENABLED = "false"
+# Shared multi-core HIDE-whatsapp service. The tenant-specific bearer is mounted
+# from stevinhk's encrypted `wa_bridge_token` secret. Linked by a one-off exact-spec
+# update of stevinhk_core (not deploy.sh); see the PR for the procedure.
+HL_WA_ENABLED = "true"
+HL_WA_BRIDGE_URL = "http://acme-wa:8091"
 HL_GITHUB_TARGET_REPO = ""
 HL_INGEST_REPO = ""
 HL_CORS_ORIGINS = "https://stevinhk.hl.olatech.ai"
