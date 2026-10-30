@@ -126,7 +126,7 @@ def test_web_live_defaults_on_without_enabling_phone_for_new_or_existing_orgs():
     # Acme explicitly enables phone ingress; an ordinary existing org still
     # inherits the browser-only fleet default.
     for org in ("neworgprobe", "gingersoft"):
-        env = render._merge_env(org, "example.test")
+        env = render._merge_env(org, "hl.example.test")
         assert env["HL_WEB_LIVE_ENABLED"] == "true"
         assert env["HL_AUTH_ENABLED"] == "true"
         assert env["HL_PUBLIC_URL"] == f"https://{org}.hl.example.test"
@@ -639,3 +639,44 @@ def test_every_core_runs_with_mem0_telemetry_off():
     env = json.loads(out)["services"]["core"]["environment"]
     assert env["MEM0_TELEMETRY"] == "false"
     assert render._pg_core_ceiling(env) == 8
+
+
+def test_org_on_the_legacy_domain_renders_only_its_own_router():
+    # Moving the fleet to per-org domains must not touch an org that has not moved.
+    assert render._core_labels("acme", "hl.olatech.ai", "hl.olatech.ai") == {
+        "traefik.enable": "true",
+        "traefik.http.routers.acme.rule": "Host(`acme.hl.olatech.ai`)",
+        "traefik.http.routers.acme.entrypoints": "websecure",
+        "traefik.http.routers.acme.tls": "true",
+        "traefik.http.services.acme.loadbalancer.server.port": "8080",
+    }
+
+
+def test_moved_org_redirects_its_old_host_but_serves_webhooks_directly():
+    labels = render._core_labels("acme", "stevin.app", "hl.olatech.ai")
+    assert labels["traefik.http.routers.acme.rule"] == "Host(`acme.stevin.app`)"
+
+    assert labels["traefik.http.routers.acme-legacy.rule"] == "Host(`acme.hl.olatech.ai`)"
+    assert labels["traefik.http.routers.acme-legacy.middlewares"] == "acme-legacy"
+    middleware = "traefik.http.middlewares.acme-legacy.redirectregex"
+    assert labels[f"{middleware}.regex"] == "^https?://acme.hl.olatech.ai/(.*)"
+    # `docker stack deploy` turns $$ into the literal ${1} Traefik expects.
+    assert labels[f"{middleware}.replacement"] == "https://acme.stevin.app/$${1}"
+    assert labels[f"{middleware}.permanent"] == "false"
+
+    hooks = "traefik.http.routers.acme-legacy-hooks"
+    assert "Host(`acme.hl.olatech.ai`)" in labels[f"{hooks}.rule"]
+    assert "PathPrefix(`/webhook/`)" in labels[f"{hooks}.rule"]
+    assert "PathPrefix(`/api/phone/`)" in labels[f"{hooks}.rule"]
+    assert f"{hooks}.middlewares" not in labels
+    # Traefik's default priority is rule length: the hooks router must outrank the redirect.
+    assert len(labels[f"{hooks}.rule"]) > len(labels["traefik.http.routers.acme-legacy.rule"])
+
+    # Several routers share the service, so each must name it.
+    for router in ("acme", "acme-legacy", "acme-legacy-hooks"):
+        assert labels[f"traefik.http.routers.{router}.service"] == "acme"
+
+
+def test_a_deployed_domain_override_wins_in_deploy_sh():
+    script = (ROOT / "bin" / "deploy.sh").read_text()
+    assert '_read_domain "$HERE/orgs/$ORG/config.toml"' in script

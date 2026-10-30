@@ -48,5 +48,5 @@ def test_fleet_probe_fails_closed(monkeypatch):
 
 def test_deploy_smoke_uses_readiness_not_liveness():
     script = (ROOT / "bin" / "deploy.sh").read_text()
-    assert 'url="https://${ORG}.hl.${DOMAIN}/readyz"' in script
-    assert 'url="https://${ORG}.hl.${DOMAIN}/healthz"' not in script
+    assert 'url="https://${ORG}.${DOMAIN}/readyz"' in script
+    assert 'url="https://${ORG}.${DOMAIN}/healthz"' not in script

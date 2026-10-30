@@ -93,5 +93,8 @@ if [[ -n "$admin_email" && -n "$admin_pw" ]]; then
     "$IMAGE_TAG" add-admin || echo "(add-admin skipped/exists)"
 fi
 
-DOMAIN="$(sed -n 's/^[[:space:]]*domain[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$HERE/base.toml" | head -1)"
-echo "provisioned $ORG → https://${ORG}.hl.${DOMAIN:-<DOMAIN>}"
+# The org's own [deploy].domain wins over the fleet's, as in render.py.
+_read_domain() { sed -n 's/^[[:space:]]*domain[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | head -1; }
+DOMAIN="$(_read_domain "$HERE/orgs/$ORG/config.toml")"
+: "${DOMAIN:=$(_read_domain "$HERE/base.toml")}"
+echo "provisioned $ORG → https://${ORG}.${DOMAIN:-<DOMAIN>}"
