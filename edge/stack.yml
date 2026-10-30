@@ -8,7 +8,7 @@ version: "3.8"
 services:
   edge:
     # Built by hl-edge CI on push to main. Pinned so a redeploy never picks up a new build.
-    image: ghcr.io/seekmi-technologies/hl-edge:SET_TO_BUILT_SHA
+    image: ghcr.io/seekmi-technologies/hl-edge:5fbb771
     environment:
       # The domain orgs live on. Must equal the fleet's HL_SSO_BROKER_ORG_BASE_DOMAIN: change
       # both together, or brokered sign-ins land on the wrong host.
