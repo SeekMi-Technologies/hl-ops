@@ -1,0 +1,36 @@
+# hl-edge — the fleet's one public callback host (connect.stevin.app). Deploy from the repo root:
+#   docker stack deploy --with-registry-auth --detach=false -c edge/stack.yml hl-edge
+#
+# Holds no keys: it reads the org slug from the OAuth state and 302s the callback to the org,
+# which verifies the signature itself. Slack ingress needs a DB and secrets (not wired yet).
+version: "3.8"
+
+services:
+  edge:
+    # Built by hl-edge CI on push to main. Pinned so a redeploy never picks up a new build.
+    image: ghcr.io/seekmi-technologies/hl-edge:SET_TO_BUILT_SHA
+    environment:
+      # The domain orgs live on. Must equal the fleet's HL_SSO_BROKER_ORG_BASE_DOMAIN: change
+      # both together, or brokered sign-ins land on the wrong host.
+      HLEDGE_ORG_BASE_DOMAIN: hl.olatech.ai
+    networks:
+      - traefik-public
+    deploy:
+      replicas: 1
+      placement:
+        constraints: ["node.role == manager"]
+      restart_policy:
+        condition: any
+      resources:
+        limits: { memory: 256M }
+        reservations: { memory: 64M }
+      labels:
+        traefik.enable: "true"
+        traefik.http.routers.hl-edge.rule: "Host(`connect.stevin.app`)"
+        traefik.http.routers.hl-edge.entrypoints: websecure
+        traefik.http.routers.hl-edge.tls: "true"
+        traefik.http.services.hl-edge.loadbalancer.server.port: "8090"
+
+networks:
+  traefik-public:
+    external: true
