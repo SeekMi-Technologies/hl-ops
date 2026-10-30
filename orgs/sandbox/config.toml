@@ -19,6 +19,8 @@ HL_CORS_ORIGINS = "https://sandbox.hl.olatech.ai"
 # An org that must NOT have CodeAct overrides here, e.g. HL_CODE_EXEC_ENABLED = "false".
 
 [deploy]
+# On the new domain ahead of the fleet (OLA-15). The old host redirects: render.py _core_labels.
+domain = "stevin.app"
 # image_channel: "main" (default — follows the shared fleet image via `upgrade all`)
 # or "org" (this org runs a custom org/<org> code branch; upgrades are manual).
 # "org" here: this org runs the org/sandbox branch (main + the CodeAct stack), so a fleet
