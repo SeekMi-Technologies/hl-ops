@@ -51,7 +51,10 @@ source "$HERE/bin/_pgenv.sh"
 source "$HERE/bin/_blob.sh"
 # The box's system python is too old for tomllib (3.11+); read the one scalar we need with sed
 # instead. render.py itself runs under the app image's Python 3.12 (below).
-DOMAIN="$(sed -n 's/^[[:space:]]*domain[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$HERE/base.toml" | head -1)"
+# The org's own [deploy].domain wins over the fleet's, as in render.py.
+_read_domain() { sed -n 's/^[[:space:]]*domain[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | head -1; }
+DOMAIN="$(_read_domain "$HERE/orgs/$ORG/config.toml")"
+: "${DOMAIN:=$(_read_domain "$HERE/base.toml")}"
 : "${DOMAIN:=<DOMAIN>}"
 
 # Ensure the shared embedder exists before any org stack points HL_EMBEDDING_BASE_URL at it.
@@ -277,7 +280,7 @@ done
 
 # Smoke: readiness must include the org's operational Postgres connection. /healthz is
 # dependency-free liveness and can stay green while every authenticated route is blocked.
-url="https://${ORG}.hl.${DOMAIN}/readyz"
+url="https://${ORG}.${DOMAIN}/readyz"
 echo "smoke: $url"
 for i in $(seq 1 30); do
   if curl -fsS --max-time 5 "$url" >/dev/null 2>&1; then echo "healthy"; exit 0; fi

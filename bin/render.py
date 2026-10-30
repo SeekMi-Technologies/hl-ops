@@ -119,7 +119,7 @@ def _merge_env(org: str, domain: str) -> dict[str, str]:
     env["LANGFUSE_TRACING_ENVIRONMENT"] = org
     env["HL_PG_DBNAME"] = f"hl_{org}"
     env["HL_PG_USER"] = org  # provision.sh creates a scoped role named <org> (pw = pg_password)
-    env.setdefault("HL_PUBLIC_URL", f"https://{org}.hl.{domain}")
+    env.setdefault("HL_PUBLIC_URL", f"https://{org}.{domain}")
     env["HL_HTTP_HOST"] = "0.0.0.0"
     env["HL_HTTP_PORT"] = "8080"
     # Shared PG is attached to the `hl-data` overlay, so every node reaches it by container name
@@ -430,6 +430,47 @@ def _service(
     return svc
 
 
+def _core_labels(org: str, domain: str, legacy_domain: str = "") -> dict[str, str]:
+    """Traefik routes by label on the core service only (:8080 console). Feishu runs over
+    an OUTBOUND websocket inside `hl run`, so no other ingress is needed.
+
+    An org that has moved off legacy_domain keeps its old host: browsers are redirected
+    (sign-in would otherwise fail, the nonce cookie being host-only), while the paths outside
+    senders call are served directly, because a POST sender may not follow a redirect. The
+    hooks router wins on rule length, Traefik's default priority.
+    """
+    host = f"{org}.{domain}"
+    labels = {
+        "traefik.enable": "true",
+        f"traefik.http.routers.{org}.rule": f"Host(`{host}`)",
+        f"traefik.http.routers.{org}.entrypoints": "websecure",
+        f"traefik.http.routers.{org}.tls": "true",
+        f"traefik.http.services.{org}.loadbalancer.server.port": "8080",
+    }
+    if not legacy_domain or legacy_domain == domain:
+        return labels
+    old = f"{org}.{legacy_domain}"
+    redirect, hooks = f"{org}-legacy", f"{org}-legacy-hooks"
+    labels.update({
+        f"traefik.http.routers.{org}.service": org,
+        f"traefik.http.routers.{redirect}.rule": f"Host(`{old}`)",
+        f"traefik.http.routers.{redirect}.entrypoints": "websecure",
+        f"traefik.http.routers.{redirect}.tls": "true",
+        f"traefik.http.routers.{redirect}.service": org,
+        f"traefik.http.routers.{redirect}.middlewares": redirect,
+        f"traefik.http.middlewares.{redirect}.redirectregex.regex": f"^https?://{old}/(.*)",
+        # $$: `docker stack deploy` interpolates the rendered file, and Traefik needs a literal ${1}.
+        f"traefik.http.middlewares.{redirect}.redirectregex.replacement": f"https://{host}/$${{1}}",
+        f"traefik.http.middlewares.{redirect}.redirectregex.permanent": "false",
+        f"traefik.http.routers.{hooks}.rule":
+            f"Host(`{old}`) && (PathPrefix(`/webhook/`) || PathPrefix(`/api/phone/`))",
+        f"traefik.http.routers.{hooks}.entrypoints": "websecure",
+        f"traefik.http.routers.{hooks}.tls": "true",
+        f"traefik.http.routers.{hooks}.service": org,
+    })
+    return labels
+
+
 def main() -> None:
     global ORG, IMAGE_TAG, PLACEMENT_HOSTNAME, PLACEMENT_LABELS, CORE_NODE_ROLE
     global CORE_LIMIT_MB, CORE_RESERVE_MB, UPDATE_ORDER
@@ -446,7 +487,7 @@ def main() -> None:
     if UPDATE_ORDER not in ("start-first", "stop-first"):
         sys.exit(f"{ORG}: [deploy].update_order must be start-first or stop-first, "
                  f"got {UPDATE_ORDER!r}")
-    domain = fleet.get("domain", "<DOMAIN>")
+    domain = org_deploy.get("domain", fleet.get("domain", "<DOMAIN>"))
 
     env = _merge_env(ORG, domain)
     budget = pg_budget(ROOT)
@@ -460,17 +501,7 @@ def main() -> None:
             sys.exit(f"{ORG}: Ola runtime requires node_hostname and stop-first updates")
         env["HL_OLA_RUNTIME_LOCK_DIR"] = "/app/data/ola-runtime"
     secret_defs, mounts = _secret_defs(ORG)
-    host = f"{ORG}.hl.{domain}"
-
-    # Traefik routes by label on the core service only (:8080 console). Feishu runs over
-    # an OUTBOUND websocket inside `hl run`, so no other ingress is needed.
-    core_labels = {
-        "traefik.enable": "true",
-        f"traefik.http.routers.{ORG}.rule": f"Host(`{host}`)",
-        f"traefik.http.routers.{ORG}.entrypoints": "websecure",
-        f"traefik.http.routers.{ORG}.tls": "true",
-        f"traefik.http.services.{ORG}.loadbalancer.server.port": "8080",
-    }
+    core_labels = _core_labels(ORG, domain, fleet.get("legacy_domain", ""))
 
     stack = {
         # Latest main runs ONE service — `hl run` starts all configured channels (Feishu WS +

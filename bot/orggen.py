@@ -25,7 +25,7 @@ NEW_ORG_SLUG_RE = re.compile(r"^[a-z][a-z0-9]{1,29}$")
 # Names that collide with fleet services, swarm stacks, or hostname conventions.
 RESERVED = {
     "traefik", "embedder", "shared", "base", "bot", "hl", "www", "api", "main",
-    "fleetbot", "postgres", "pgvector", "hl-edge", "connect",
+    "fleetbot", "postgres", "pgvector", "hl-edge", "connect", "sip",
 }
 
 CONFIG_TEMPLATE = """\

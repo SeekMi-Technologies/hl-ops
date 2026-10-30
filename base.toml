@@ -4,9 +4,13 @@
 # public_url, pg wiring, auth) so they are NOT set here.
 
 [fleet]
-# The apex the wildcard rides on. Orgs resolve to <org>.hl.<domain>. FILL THIS IN before first
-# deploy (Cloudflare *.hl.<domain> record + Traefik wildcard cert must match).
-domain = "olatech.ai"
+# The domain the wildcard rides on. Orgs resolve to <org>.<domain>. FILL THIS IN before first
+# deploy (the Cloudflare *.<domain> record must match). An org moves ahead of the fleet with
+# [deploy].domain in its own config.toml.
+domain = "hl.olatech.ai"
+# Where orgs used to live. An org on any other domain keeps answering here: browsers are
+# redirected to the new host and webhook paths are served directly (render.py _core_labels).
+legacy_domain = "hl.olatech.ai"
 registry = "ghcr.io/seekmi-technologies/hidden-layer"
 # Node role an org core may run on — ONE fleet-wide policy, not a per-org hostname pin (a missing
 # pin is what let a new core co-schedule with the embedder on the manager and global-OOM the node,
