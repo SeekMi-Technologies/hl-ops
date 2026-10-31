@@ -159,6 +159,8 @@ def enable(cfg, root, org, expected, image, build):
         raise RuntimeError("Unknown org")
     if not re.fullmatch(IMAGE, expected):
         raise RuntimeError("Exact current image digest required")
+    if org in PUBLIC and not image:
+        raise RuntimeError("Public recording requires its reviewed compatible image and build")
     if image and (org not in PUBLIC or not re.fullmatch(IMAGE, image) or not re.fullmatch(r"[a-f0-9]{40}", build)):
         raise RuntimeError("Only reviewed public images may be upgraded")
     service = inspect(org + "_core")
@@ -196,9 +198,6 @@ def enable(cfg, root, org, expected, image, build):
             command([*args, "db-upgrade"], env=pg_env)
         if database(cfg, org, env, password, "SELECT version_num FROM alembic_version") != REVISION:
             raise RuntimeError("Public migration head mismatch")
-    elif org in PUBLIC:
-        if database(cfg, org, env, password, "SELECT to_regclass('public_phone_audio_chunks') IS NOT NULL") != "t":
-            raise RuntimeError("Public audio storage migration required before enabling")
     target = candidate_spec(original, image)
     with fence(env, password, org in PUBLIC) as check:
         check()

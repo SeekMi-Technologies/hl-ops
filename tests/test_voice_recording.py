@@ -53,3 +53,11 @@ def test_audit_requires_actual_running_task_image_and_flag(monkeypatch, state, r
 def test_config_redeploy_never_strips_an_immutable_image():
     workflow = (SCRIPT.parents[1] / "workflows/deploy.yml").read_text()
     assert "IMAGE_TAG%%@" not in workflow
+
+
+@pytest.mark.parametrize("org", ["stevinhk", "stevinus"])
+def test_public_recording_cannot_enable_an_old_image_after_a_migration(tmp_path, org):
+    (tmp_path / "orgs" / org).mkdir(parents=True)
+    (tmp_path / "orgs" / org / "config.toml").touch()
+    with pytest.raises(RuntimeError, match="compatible image"):
+        voice.enable(None, tmp_path, org, "ghcr.io/seekmi-technologies/hidden-layer@sha256:" + "a" * 64, "", "")
