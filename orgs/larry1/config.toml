@@ -14,8 +14,8 @@ HL_ACTIVITY_TIMEZONE = "Asia/Shanghai"
 # and any of the Twilio settings below or the twilio_auth_token secret is missing.
 HL_PHONE_VERIFICATION_ENABLED = "true"
 # Twilio signs callbacks against this origin; must equal the org's public HTTPS URL.
-# Twilio number Voice webhook → https://larry1.hl.olatech.ai/api/phone/incoming (HTTP POST).
-HL_PHONE_PUBLIC_ORIGIN = "https://larry1.hl.olatech.ai"
+# Twilio number Voice webhook → https://larry1.stevin.app/api/phone/incoming (HTTP POST).
+HL_PHONE_PUBLIC_ORIGIN = "https://larry1.stevin.app"
 # The purchased Twilio Voice number (E.164). Identifiers below are not secrets.
 HL_PHONE_NUMBER = "+18583844047"
 HL_TWILIO_ACCOUNT_SID = "AC538ef247b3cd370fe3bfeae7c50d6b45"
