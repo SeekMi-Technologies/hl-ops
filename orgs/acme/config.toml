@@ -23,7 +23,7 @@ HL_PHONE_TRUST_ATTESTED_CALLER_ID = "true"
 HL_PHONE_LIVE_ENABLED = "true"
 HL_PHONE_LIVE_MAX_SECONDS = "0"
 HL_PHONE_LIVE_ADMIT_SECONDS = "60"
-HL_PHONE_PUBLIC_ORIGIN = "https://acme.hl.olatech.ai"
+HL_PHONE_PUBLIC_ORIGIN = "https://acme.stevin.app"
 HL_PHONE_SIP_ENABLED = "true"
 HL_PHONE_SIP_URI = "sip:proj_KEPpFD4Biei5tZ850B0rwsNb@sip.api.openai.com;transport=tls;secure=true"
 HL_LIVE_MODEL = "gpt-live-1"
@@ -62,8 +62,8 @@ HL_WA_BRIDGE_URL = "http://acme-wa:8091"
 # HL_PUBLIC_URL = "https://acme.hl.<DOMAIN>"
 
 [deploy]
-# Not moved yet (OLA-15): stays on the old domain until its move is done by hand.
-domain = "hl.olatech.ai"
+# On the new domain ahead of the fleet (OLA-15). The old host redirects: render.py _core_labels.
+domain = "stevin.app"
 # Temporary incident placement: vmi3575323 rejects replacement tasks with ENOSPC.
 # Keep Acme on its current healthy Landlock worker and replace it stop-first while
 # repairing the SIP signing key. Restore unpinned/start-first placement only after
