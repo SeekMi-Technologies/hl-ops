@@ -26,5 +26,7 @@ HL_INGEST_REPO = ""
 HL_CORS_ORIGINS = "https://stevinhk.hl.olatech.ai"
 
 [deploy]
+# Not moved yet (OLA-15): stays on the old domain until its move is done by hand.
+domain = "hl.olatech.ai"
 image_channel = "org"
 node_labels = ["landlock=true"]

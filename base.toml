@@ -5,9 +5,9 @@
 
 [fleet]
 # The domain the wildcard rides on. Orgs resolve to <org>.<domain>. FILL THIS IN before first
-# deploy (the Cloudflare *.<domain> record must match). An org moves ahead of the fleet with
+# deploy (the Cloudflare *.<domain> record must match). An org stays elsewhere with
 # [deploy].domain in its own config.toml.
-domain = "hl.olatech.ai"
+domain = "stevin.app"
 # Where orgs used to live. An org on any other domain keeps answering here: browsers are
 # redirected to the new host and webhook paths are served directly (render.py _core_labels).
 legacy_domain = "hl.olatech.ai"

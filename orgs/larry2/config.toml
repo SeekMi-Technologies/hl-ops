@@ -46,6 +46,8 @@ HL_INGEST_BRANCH = "main"
 HL_CORS_ORIGINS = "https://larry2.hl.olatech.ai"
 
 [deploy]
+# Not moved yet (OLA-15): stays on the old domain until its move is done by hand.
+domain = "hl.olatech.ai"
 # Custom org/larry2 code branch; upgrades are manual.
 image_channel = "org"
 # The runtime lease requires the old task to stop before replacement starts.

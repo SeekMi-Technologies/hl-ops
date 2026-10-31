@@ -13,7 +13,7 @@ services:
       HL_TENANT_ID: ${ORG}
       LANGFUSE_TRACING_ENVIRONMENT: ${ORG}
       HL_PG_DBNAME: hl_${ORG}
-      HL_PUBLIC_URL: https://${ORG}.hl.${DOMAIN}
+      HL_PUBLIC_URL: https://${ORG}.${DOMAIN}
       HL_AUTH_ENABLED: "true"
       # … all other non-secret HL_* keys …
     secrets: [feishu_app_secret, feishu_encrypt_key, feishu_verification_token,
@@ -40,9 +40,9 @@ services:
       # overrides both in its config.toml [deploy]. Raising the limit without the reservation
       # is refused by render.py.
       resources: { limits: { memory: ${CORE_LIMIT_MB}M }, reservations: { memory: ${CORE_RESERVE_MB}M } }
-      labels:                             # Traefik discovers these → <org>.hl.<domain>
+      labels:                             # Traefik discovers these → <org>.<domain>
         traefik.enable: "true"
-        traefik.http.routers.${ORG}.rule: Host(`${ORG}.hl.${DOMAIN}`)
+        traefik.http.routers.${ORG}.rule: Host(`${ORG}.${DOMAIN}`)
         traefik.http.routers.${ORG}.entrypoints: websecure
         traefik.http.routers.${ORG}.tls: "true"
         traefik.http.services.${ORG}.loadbalancer.server.port: "8080"
