@@ -20,6 +20,8 @@ HL_CORS_ORIGINS = "https://gingiris.hl.olatech.ai"
 # HL_PUBLIC_URL = "https://acme.hl.<DOMAIN>"
 
 [deploy]
+# On the new domain ahead of the fleet (OLA-15). The old host redirects: render.py _core_labels.
+domain = "stevin.app"
 # Pin DROPPED 2026-08-31, taking the 2026-07-15 note below at its word.
 #
 # box3 is 1.82 GiB and was carrying gingiris AND iris — 2 x 640M reserved before this
