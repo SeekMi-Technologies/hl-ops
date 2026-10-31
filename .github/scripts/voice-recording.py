@@ -173,6 +173,9 @@ def enable(cfg, root, org, expected, image, build):
         raise RuntimeError("Current image or identity changed")
     if original["Mode"].get("Replicated", {}).get("Replicas") != 1:
         raise RuntimeError("Expected one existing replica")
+    endpoint = command(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"])
+    if endpoint != "unix:///var/run/docker.sock" or os.environ.get("DOCKER_HOST", endpoint) != endpoint:
+        raise RuntimeError("Recording update requires the local fleet manager socket")
     import sys
     sys.path.insert(0, str(root))
     # Decrypt only this org; never emit plaintext, including subprocess failures.
@@ -181,12 +184,14 @@ def enable(cfg, root, org, expected, image, build):
     fields = dict(line.split("=", 1) for line in plaintext.splitlines() if "=" in line and not line.startswith("#"))
     password = fields["pg_password"]
     if image:
+        command(["docker", "login", "ghcr.io", "--username", cfg.ghcr_user, "--password-stdin"], input=cfg.ghcr_token)
         actual = command(["docker", "run", "--rm", "--entrypoint", "python", image,
                           "-c", "import os; print(os.environ['HL_BUILD_SHA'])"])
         if actual != build:
             raise RuntimeError("Candidate build SHA mismatch")
         pgargs = [arg for key in ("HL_PG_HOST", "HL_PG_PORT", "HL_PG_USER", "HL_PG_DBNAME") for arg in ("-e", key + "=" + env[key])]
-        args = ["docker", "run", "--rm", "--network", "hl-data", *pgargs, "-e", "HL_PG_PASSWORD", image]
+        args = ["docker", "run", "--rm", "--network", "hl-data", *pgargs, "-e", "HL_PG_PASSWORD",
+                "-e", "PGOPTIONS=-c lock_timeout=10s -c statement_timeout=120s", image]
         pg_env = {**os.environ, "HL_PG_PASSWORD": password}
         plan = command([*args, "db-plan"], env=pg_env)
         if not re.search(r"^pending=[01] downtime=0 head=" + REVISION + r"\s*$", plan, re.MULTILINE):
