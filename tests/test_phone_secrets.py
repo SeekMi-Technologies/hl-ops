@@ -45,7 +45,7 @@ def test_larry1_renders_phone_env_without_token_in_environment():
     core = stack["services"]["core"]
     env = core["environment"]
     assert env["HL_PHONE_VERIFICATION_ENABLED"] == "true"
-    assert env["HL_PHONE_PUBLIC_ORIGIN"] == "https://larry1.hl.olatech.ai"
+    assert env["HL_PHONE_PUBLIC_ORIGIN"] == "https://larry1.stevin.app"
     assert env["HL_PUBLIC_URL"] == env["HL_PHONE_PUBLIC_ORIGIN"]
     assert env["HL_AUTH_ENABLED"] == "true"
     assert "HL_TWILIO_AUTH_TOKEN" not in env

@@ -33,6 +33,8 @@ HL_INGEST_BRANCH = "main"
 HL_CORS_ORIGINS = "https://mark13.hl.olatech.ai"
 
 [deploy]
+# Not moved yet (OLA-15): stays on the old domain until its move is done by hand.
+domain = "hl.olatech.ai"
 # Keep this canary off fleet-wide shared-main upgrades. Only an explicitly reviewed
 # MARK13 candidate workflow may change its core image.
 image_channel = "org"

@@ -62,6 +62,8 @@ HL_WA_BRIDGE_URL = "http://acme-wa:8091"
 # HL_PUBLIC_URL = "https://acme.hl.<DOMAIN>"
 
 [deploy]
+# Not moved yet (OLA-15): stays on the old domain until its move is done by hand.
+domain = "hl.olatech.ai"
 # Temporary incident placement: vmi3575323 rejects replacement tasks with ENOSPC.
 # Keep Acme on its current healthy Landlock worker and replace it stop-first while
 # repairing the SIP signing key. Restore unpinned/start-first placement only after

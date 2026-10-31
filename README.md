@@ -15,7 +15,7 @@ container**.
                         sops-decrypt ─▶ docker secrets ─▶ render.py ─▶ ssh manager:
                         docker stack deploy acme         (rolling update + /readyz smoke)
                                      │
-   Cloudflare *.hl.<domain> ─▶ Traefik (wildcard cert) ─▶ Host(`acme.hl.<domain>`) ─▶ core:8080
+   Cloudflare *.<domain> ─▶ Traefik (wildcard cert) ─▶ Host(`acme.<domain>`) ─▶ core:8080
         shared Postgres: db hl_acme   ·   shared pgvector: hl_mem_acme
 ```
 
@@ -62,10 +62,10 @@ push, then `repository_dispatch` → this repo).
 
 1. **Swarm** — on the manager: `docker swarm init --advertise-addr <tailscale-ip>`; join workers.
 2. **Overlay net** — `docker network create -d overlay --attachable traefik-public`.
-3. **Cloudflare** — DNS `*.hl.<domain>` → manager ingress IP, **proxied**, SSL **Full**. Create a
-   Cloudflare **Origin CA** wildcard cert for `*.hl.<domain>`.
+3. **Cloudflare** — DNS `*.<domain>` → manager ingress IP, **proxied**, SSL **Full**. Create a
+   Cloudflare **Origin CA** wildcard cert for `*.<domain>`.
    `docker secret create hl_wildcard_cert origin-cert.pem` and `… hl_wildcard_key origin-key.pem`.
-4. **Traefik** — `docker stack deploy -c traefik/stack.yml traefik`; hit `https://x.hl.<domain>`
+4. **Traefik** — `docker stack deploy -c traefik/stack.yml traefik`; hit `https://x.<domain>`
    → Traefik 404 proves routing + TLS.
 5. **Shared datastores** — `shared-postgres/docker-compose.yml` → `/srv/shared-postgres/` on the
    manager with a `.env` (`POSTGRES_USER`/`POSTGRES_PASSWORD`, not committed), `docker compose up -d`.
@@ -146,7 +146,7 @@ push, then `repository_dispatch` → this repo).
    `PG_ADMIN_URL=… PG_HOST=… bin/provision.sh <org> ghcr.io/seekmi-technologies/hidden-layer:main-<sha>`
    — creates DB `hl_<org>` + role, materializes secrets, `hl init-db`, deploys, bootstraps admin.
    Idempotent.
-4. **Verify + connect** — `curl https://<org>.hl.<domain>/readyz` → 200; log into the console;
+4. **Verify + connect** — `curl https://<org>.<domain>/readyz` → 200; log into the console;
    **Connect Feishu** (the link opens Feishu's page — create or pick an app; the bot comes online
    with no restart), plus Composio/GitHub/Notion — all Tier A live config.
    While on Feishu's app page, grant the **message resource download** scope (`im:resource`).
@@ -175,7 +175,7 @@ push, then `repository_dispatch` → this repo).
    `twilio_auth_token=...` inside the org's `sops` editor. The app
    fails closed at boot when the flag is on and the token is missing, so add the secret in the
    same commit as the flag. Then point the Twilio number's Voice webhook (HTTP POST) at
-   `https://<org>.hl.<domain>/api/phone/incoming`.
+   `https://<org>.<domain>/api/phone/incoming`.
 7. Per-org **code** branch only if this org needs different Python: `git checkout -b org/<org> main`
    in the code repo. Otherwise it runs `main`'s image.
 
@@ -218,7 +218,7 @@ boot-DDL path reaches the right head carrying tables a later revision had remove
 
 ## D. Edit config
 
-- **Most edits (Tier A, live):** the web console at `<org>.hl.<domain>` — connections, tool
+- **Most edits (Tier A, live):** the web console at `<org>.<domain>` — connections, tool
   allowlists, RBAC. Immediate, no deploy.
 - **Deploy config (Tier B):** edit `orgs/<org>/config.toml`, commit, push → hl-ops re-renders +
   redeploys (no rebuild).
