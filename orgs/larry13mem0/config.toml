@@ -24,7 +24,7 @@ HL_PHONE_TRUST_ATTESTED_CALLER_ID = "true"
 HL_PHONE_LIVE_ENABLED = "true"
 HL_PHONE_LIVE_MAX_SECONDS = "0"
 HL_PHONE_LIVE_ADMIT_SECONDS = "60"
-HL_PHONE_PUBLIC_ORIGIN = "https://larry13mem0.hl.olatech.ai"
+HL_PHONE_PUBLIC_ORIGIN = "https://larry13mem0.stevin.app"
 
 # Match the existing Larry browser Live experience on both experimental orgs.
 HL_WEB_LIVE_ENABLED = "true"
