@@ -166,7 +166,10 @@ def enable(cfg, root, org, expected, image, build):
     service = inspect(org + "_core")
     original = service["Spec"]
     env = environment(original)
-    if original["TaskTemplate"]["ContainerSpec"]["Image"] != expected or env.get("HL_ORG") != org:
+    identity = env.get("HL_ORG", env.get("LANGFUSE_TRACING_ENVIRONMENT"))
+    if (original["TaskTemplate"]["ContainerSpec"]["Image"] != expected or identity != org
+            or env.get("HL_TENANT_ID") != org or env.get("HL_PG_USER") != org
+            or env.get("HL_PG_DBNAME") != "hl_" + org):
         raise RuntimeError("Current image or identity changed")
     if original["Mode"].get("Replicated", {}).get("Replicas") != 1:
         raise RuntimeError("Expected one existing replica")
