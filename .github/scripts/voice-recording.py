@@ -233,7 +233,10 @@ def main():
     args = parser.parse_args()
     if args.mode == "audit":
         names = command(["docker", "service", "ls", "--format", "{{.Name}}"]).splitlines()
-        for name in sorted(n for n in names if n.endswith("_core")):
+        selected = sorted(n for n in names if n.endswith("_core") and (not args.org or n == args.org + "_core"))
+        if not selected:
+            raise RuntimeError("No matching online core")
+        for name in selected:
             print(json.dumps(snapshot(name)), flush=True)
         return
     root = Path(__file__).resolve().parents[2]
