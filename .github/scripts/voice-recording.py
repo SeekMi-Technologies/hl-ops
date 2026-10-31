@@ -242,7 +242,13 @@ def main():
         if not selected:
             raise RuntimeError("No matching online core")
         for name in selected:
-            print(json.dumps(snapshot(name)), flush=True)
+            result = snapshot(name)
+            if args.org:
+                logs = command(["docker", "service", "logs", "--raw", "--tail", "100", name])
+                result["recent_error_types"] = sorted(set(re.findall(r"\b[A-Za-z_]+(?:Error|Exception)\b", logs)))
+                result["recording_settings_refused"] = "Audio recording requires" in logs
+                result["update_state"] = inspect(name).get("UpdateStatus", {}).get("State", "")
+            print(json.dumps(result), flush=True)
         return
     root = Path(__file__).resolve().parents[2]
     import sys
