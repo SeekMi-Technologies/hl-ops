@@ -5,7 +5,6 @@
 [env]
 HL_OLA_API_ENABLED = "true"
 HL_OLA_API_ACCEPTING = "true"
-HL_PUBLIC_URL = "https://steve.hl.olatech.ai"
 
 # Feishu is connected AFTER deploy from the web console ("Connect Feishu").
 # GitHub action target + ingest scope for this org.
