@@ -63,6 +63,8 @@ HL_INGEST_BRANCH = "main"
 HL_CORS_ORIGINS = "https://larry1.hl.olatech.ai"
 
 [deploy]
+# On the new domain ahead of the fleet (OLA-15). The old host redirects: render.py _core_labels.
+domain = "stevin.app"
 image_channel = "org"
 # The core holds a single-runtime PostgreSQL advisory lease (runtime/lease.py); a
 # start-first replacement cannot acquire it while the old task runs, exits 1, and rolls back.
