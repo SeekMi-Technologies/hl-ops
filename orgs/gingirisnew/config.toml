@@ -15,6 +15,8 @@ HL_INGEST_BRANCH = "main"
 HL_CORS_ORIGINS = "https://gingirisnew.hl.olatech.ai"
 
 [deploy]
+# On the new domain ahead of the fleet (OLA-15). The old host redirects: render.py _core_labels.
+domain = "stevin.app"
 # image_channel: "main" (default — follows the shared fleet image via `upgrade all`)
 # or "org" (this org runs a custom org/<org> code branch; upgrades are manual).
 image_channel = "main"
