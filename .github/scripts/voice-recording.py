@@ -64,6 +64,14 @@ def readiness(org):
         return False
 
 
+def packaged_capabilities(image):
+    return json.loads(command(["docker", "run", "--rm", "--entrypoint", "python", image, "-c",
+        ("import json, os; from hidden_layer.config import Settings; "
+         "print(json.dumps({'recording': 'realtime_audio_recording_enabled' in Settings.model_fields, "
+         "'web_voice': 'web_live_enabled' in Settings.model_fields, "
+         "'phone_voice': 'phone_live_enabled' in Settings.model_fields, 'build': os.environ.get('HL_BUILD_SHA')}))")]))
+
+
 def snapshot(name):
     service = inspect(name)
     spec = service["Spec"]
@@ -103,12 +111,7 @@ def upgrade_inventory(org):
         raise RuntimeError("Unrecognized schema revision")
     command(["docker", "login", "ghcr.io", "--username", cfg.ghcr_user, "--password-stdin"], input=cfg.ghcr_token)
     image = inspect(org + "_core")["Spec"]["TaskTemplate"]["ContainerSpec"]["Image"]
-    capability = json.loads(command(["docker", "run", "--rm", "--entrypoint", "python", image, "-c",
-        ("import json, os; from hidden_layer.config import Settings; "
-        "print(json.dumps({'recording': 'realtime_audio_recording_enabled' in Settings.model_fields, "
-        "'web_voice': 'web_live_enabled' in Settings.model_fields, "
-        "'phone_voice': 'phone_live_enabled' in Settings.model_fields, 'build': os.environ.get('HL_BUILD_SHA')}))")]))
-    return {"schema_heads": heads, "packaged_capabilities": capability}
+    return {"schema_heads": heads, "packaged_capabilities": packaged_capabilities(image)}
 
 
 def database(cfg, org, env, password, query):
@@ -306,6 +309,12 @@ def main():
     parser.add_argument("--build", default="")
     args = parser.parse_args()
     if args.mode == "audit":
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from bot.config import load
+        cfg = load()
+        command(["docker", "login", "ghcr.io", "--username", cfg.ghcr_user, "--password-stdin"], input=cfg.ghcr_token)
+        capabilities = {}
         names = command(["docker", "service", "ls", "--format", "{{.Name}}"]).splitlines()
         selected = sorted(n for n in names if n.endswith("_core") and (not args.org or n == args.org + "_core"))
         if not selected:
@@ -318,6 +327,11 @@ def main():
                 result["recording_settings_refused"] = "Audio recording requires" in logs
                 result["update_state"] = inspect(name).get("UpdateStatus", {}).get("State", "")
                 result.update(upgrade_inventory(args.org))
+            else:
+                image = result["image"]
+                if image not in capabilities:
+                    capabilities[image] = packaged_capabilities(image)
+                result["packaged_capabilities"] = capabilities[image]
             print(json.dumps(result), flush=True)
         return
     root = Path(__file__).resolve().parents[2]
