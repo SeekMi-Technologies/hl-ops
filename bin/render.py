@@ -103,7 +103,15 @@ SHARED_SECRETS = {
     # button on /login; absent → no button.
     "google_client_id": "google_client_id",
     "google_client_secret": "google_client_secret",
+    # The Google Workspace sending account (yuandong@ + app password, From the noreply@ alias),
+    # mounted onto the SAME files as the Zoho pair it replaces. New names because every running
+    # core mounts smtp_username/password and swarm cannot change an in-use secret.
+    "smtp_google_username": "smtp_username",
+    "smtp_google_password": "smtp_password",
 }
+# Both Google SMTP secrets present → they replace the Zoho pair and base.toml [mail_google]
+# overlays [env], so host, account and From switch together on each org's next deploy.
+GOOGLE_SMTP = ("smtp_google_username", "smtp_google_password")
 
 
 def _load_toml(path: Path) -> dict:
@@ -118,6 +126,8 @@ def _merge_env(org: str, domain: str) -> dict[str, str]:
     an HL_* env var. A few are computed so the operator never hand-writes them."""
     base = _load_toml(ROOT / "base.toml").get("env", {})
     org_cfg = _load_toml(ROOT / "orgs" / org / "config.toml").get("env", {})
+    if all(_has(k) for k in GOOGLE_SMTP):
+        base = {**base, **_load_toml(ROOT / "base.toml").get("mail_google", {})}
     env = {**base, **org_cfg}
     # Computed, non-overridable — the per-org identity + wiring the substrate owns.
     env["HL_TENANT_ID"] = org
@@ -161,10 +171,13 @@ def _secret_defs(
             continue
         defs[name] = {"external": True}
         mounts.append({"source": name, "target": target})
+    google_smtp = all(_has(k) for k in GOOGLE_SMTP)
     for key, target in SHARED_SECRETS.items():
         if only_targets is not None and target not in only_targets:
             continue
         if not _has(key):  # shared secrets keep their bare name
+            continue
+        if (key in GOOGLE_SMTP) != google_smtp and target.startswith("smtp_"):
             continue
         defs[key] = {"external": True}
         mounts.append({"source": key, "target": target})

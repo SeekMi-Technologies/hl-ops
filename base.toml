@@ -219,3 +219,12 @@ HL_CODE_EXEC_SKILL_HELPERS_ENABLED = "true"
 # render.py sets HL_BLOB_BUCKET only for an org whose keys exist, so this endpoint alone
 # turns nothing on.
 HL_BLOB_ENDPOINT = "https://usc1.contabostorage.com"
+
+# Google Workspace sending account, overlaid on [env] only when BOTH shared secrets
+# smtp_google_username / smtp_google_password exist (bin/render.py GOOGLE_SMTP); until then an
+# org keeps the Zoho block above. Same SMTP_SSL port 465. The From is a verified send-as alias
+# of the authenticated account (yuandong@stevinhq.com). Delete the Zoho block and secrets once
+# every org has redeployed.
+[mail_google]
+HL_SMTP_HOST = "smtp.gmail.com"
+HL_MAIL_FROM = "Stevin <noreply@stevinhq.com>"
