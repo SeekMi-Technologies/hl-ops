@@ -12,7 +12,7 @@ on:
       recording_operation:
         description: "Voice recording operation (enable is one guarded existing core)"
         type: choice
-        options: [none, audit, enable]
+        options: [none, audit, enable, lock]
         default: none
       org:
         description: "Existing org for enable"
@@ -47,6 +47,7 @@ jobs:
           BUILD: ${{ inputs.candidate_build }}
         run: bash .github/scripts/run-voice-recording.sh
       - name: Inspect manager disk usage
+        if: ${{ inputs.recording_operation == 'none' || inputs.recording_operation == '' }}
         env:
           SSH_KEY: ${{ secrets.SSH_KEY }}
         run: |

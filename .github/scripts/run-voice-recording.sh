@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ "$MODE" == audit || "$MODE" == enable ]]
+[[ "$MODE" == audit || "$MODE" == enable || "$MODE" == lock ]]
 [[ -z "$ORG" || "$ORG" =~ ^[a-z][a-z0-9]*$ ]]
 [[ -z "$EXPECTED" || "$EXPECTED" =~ ^ghcr\.io/seekmi-technologies/hidden-layer(:[A-Za-z0-9_.-]+)?@sha256:[a-f0-9]{64}$ ]]
 [[ -z "$CANDIDATE" || "$CANDIDATE" =~ ^ghcr\.io/seekmi-technologies/hidden-layer(:[A-Za-z0-9_.-]+)?@sha256:[a-f0-9]{64}$ ]]
@@ -11,9 +11,10 @@ install -m600 /dev/stdin key <<< "$SSH_KEY"
 trap 'rm -f key' EXIT
 SSH=(ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=15 \
      -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "$SSH_USER@$SSH_HOST")
-if [[ "$MODE" == audit ]]; then
+if [[ "$MODE" == audit || "$MODE" == lock ]]; then
   timeout 45 "${SSH[@]}" 'python3 -' < .github/scripts/fleet-lock-info.py
 fi
+if [[ "$MODE" == lock ]]; then exit 0; fi
 SELECT='set -eu
 tid=$(docker service ps --no-trunc --filter desired-state=running --format "{{.ID}}" fleetbot_bot)
 test -n "$tid"; test "$(printf "%s\n" "$tid" | wc -l)" -eq 1
