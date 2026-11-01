@@ -12,7 +12,7 @@ services:
     environment:
       # The domain orgs live on. Must equal the fleet's HL_SSO_BROKER_ORG_BASE_DOMAIN: change
       # both together, or brokered sign-ins land on the wrong host.
-      HLEDGE_ORG_BASE_DOMAIN: hl.olatech.ai
+      HLEDGE_ORG_BASE_DOMAIN: stevin.app
     networks:
       - traefik-public
     deploy:

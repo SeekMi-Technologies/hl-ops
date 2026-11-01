@@ -169,6 +169,15 @@ HL_MAIL_BACKEND = "smtp"
 HL_MAIL_FROM = "Ola <ola@olatech.ai>"
 HL_SMTP_HOST = "smtp.zoho.com"
 HL_SMTP_PORT = "465"
+
+# --- Sign in with Google via the hl-edge callback broker (app PRs #999, #1000). ---
+# One fleet OAuth client (shared secrets google_client_id / google_client_secret) whose only
+# redirect URI is the broker's; hl-edge 302s the callback to https://<org>.<base domain>.
+# HL_SSO_BROKER_ORG_BASE_DOMAIN MUST equal edge/stack.yml HLEDGE_ORG_BASE_DOMAIN. An org whose
+# browser host is not <org>.<that domain> (still on hl.olatech.ai, or a custom HL_PUBLIC_URL)
+# gets sso_unavailable for Google; Feishu / Lark keep their own per-org callback either way.
+HL_SSO_BROKER_URL = "https://connect.stevin.app"
+HL_SSO_BROKER_ORG_BASE_DOMAIN = "stevin.app"
 HL_LOG_LEVEL = "INFO"
 
 # --- CodeAct, fleet-wide (2026-09-14). Four switches, one decision. ---
