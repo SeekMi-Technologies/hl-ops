@@ -176,6 +176,13 @@ def enable(cfg, root, org, expected, image, build):
     endpoint = command(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"])
     if endpoint != "unix:///var/run/docker.sock" or os.environ.get("DOCKER_HOST", endpoint) != endpoint:
         raise RuntimeError("Recording update requires the local fleet manager socket")
+    command(["docker", "login", "ghcr.io", "--username", cfg.ghcr_user, "--password-stdin"], input=cfg.ghcr_token)
+    probe_image = image or expected
+    supported = command(["docker", "run", "--rm", "--entrypoint", "python", probe_image, "-c",
+                         "from hidden_layer.config import Settings; "
+                         "print(int('realtime_audio_recording_enabled' in Settings.model_fields))"])
+    if supported != "1":
+        raise RuntimeError("Running image has no voice recording implementation; application upgrade requires separate preflight")
     import sys
     sys.path.insert(0, str(root))
     # Decrypt only this org; never emit plaintext, including subprocess failures.
@@ -184,7 +191,6 @@ def enable(cfg, root, org, expected, image, build):
     fields = dict(line.split("=", 1) for line in plaintext.splitlines() if "=" in line and not line.startswith("#"))
     password = fields["pg_password"]
     if image:
-        command(["docker", "login", "ghcr.io", "--username", cfg.ghcr_user, "--password-stdin"], input=cfg.ghcr_token)
         actual = command(["docker", "run", "--rm", "--entrypoint", "python", image,
                           "-c", "import os; print(os.environ['HL_BUILD_SHA'])"])
         if actual != build:
