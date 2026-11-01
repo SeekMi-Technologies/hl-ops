@@ -11,10 +11,19 @@ install -m600 /dev/stdin key <<< "$SSH_KEY"
 trap 'rm -f key' EXIT
 SSH=(ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=15 \
      -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "$SSH_USER@$SSH_HOST")
-if [[ "$MODE" == audit || "$MODE" == lock ]]; then
+if [[ "$MODE" == audit ]]; then
   timeout 45 "${SSH[@]}" 'python3 -' < .github/scripts/fleet-lock-info.py
 fi
-if [[ "$MODE" == lock ]]; then exit 0; fi
+if [[ "$MODE" == lock ]]; then
+  timeout 60 "${SSH[@]}" 'set -eu
+    image=$(docker service inspect --format "{{.Spec.TaskTemplate.ContainerSpec.Image}}" fleetbot_bot)
+    test -n "$image"
+    docker run --rm -i --read-only --network none --pid host --cap-drop ALL \
+      --security-opt no-new-privileges=true \
+      --mount type=bind,src=/opt/hl-fleet/.fleet-op.lock,dst=/opt/hl-fleet/.fleet-op.lock,readonly \
+      -e FLEET_LOCK_SCAN_FDS=1 --entrypoint python3 "$image" -' < .github/scripts/fleet-lock-info.py
+  exit 0
+fi
 SELECT='set -eu
 tid=$(docker service ps --no-trunc --filter desired-state=running --format "{{.ID}}" fleetbot_bot)
 test -n "$tid"; test "$(printf "%s\n" "$tid" | wc -l)" -eq 1
