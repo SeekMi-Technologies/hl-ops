@@ -10,7 +10,7 @@ HL_PHONE_ALLOWED_PREFIXES = '["+1", "+852"]'
 HL_PHONE_LIVE_ENABLED = "true"
 HL_PHONE_LIVE_MAX_SECONDS = "600"
 HL_PHONE_LIVE_ADMIT_SECONDS = "60"
-HL_PHONE_PUBLIC_ORIGIN = "https://stevinus.hl.olatech.ai"
+HL_PHONE_PUBLIC_ORIGIN = "https://stevinus.stevin.app"
 HL_PHONE_SIP_ENABLED = "true"
 HL_PHONE_SIP_URI = "sip:proj_KEPpFD4Biei5tZ850B0rwsNb@sip.api.openai.com;transport=tls;secure=true"
 HL_LIVE_MODEL = "gpt-live-1"
@@ -26,7 +26,5 @@ HL_INGEST_REPO = ""
 HL_CORS_ORIGINS = "https://stevinus.hl.olatech.ai"
 
 [deploy]
-# Not moved yet (OLA-15): stays on the old domain until its move is done by hand.
-domain = "hl.olatech.ai"
 image_channel = "org"
 node_labels = ["landlock=true"]
