@@ -84,6 +84,32 @@ def snapshot(name):
     }
 
 
+def upgrade_inventory(org):
+    """Read only revision/capability metadata; never return credentials or call content."""
+    import sys
+    root = Path(__file__).resolve().parents[2]
+    sys.path.insert(0, str(root))
+    from bot.config import load
+    cfg = load()
+    env = environment(inspect(org + "_core")["Spec"])
+    if env.get("HL_PG_USER") != org or env.get("HL_PG_DBNAME") != "hl_" + org:
+        raise RuntimeError("Audit database identity mismatch")
+    plain = command(["sops", "--decrypt", "--input-type", "dotenv", "--output-type", "dotenv",
+                     str(root / "orgs" / org / "secrets.enc")], env={**os.environ, "SOPS_AGE_KEY": cfg.age_key})
+    fields = dict(line.split("=", 1) for line in plain.splitlines() if "=" in line and not line.startswith("#"))
+    heads = database(cfg, org, env, fields["pg_password"], "SELECT version_num FROM alembic_version ORDER BY version_num").splitlines()
+    if any(not re.fullmatch(r"[a-f0-9]{12}", head) for head in heads):
+        raise RuntimeError("Unrecognized schema revision")
+    command(["docker", "login", "ghcr.io", "--username", cfg.ghcr_user, "--password-stdin"], input=cfg.ghcr_token)
+    image = inspect(org + "_core")["Spec"]["TaskTemplate"]["ContainerSpec"]["Image"]
+    capability = json.loads(command(["docker", "run", "--rm", "--entrypoint", "python", image, "-c",
+        "import json, os; from hidden_layer.config import Settings; "
+        "print(json.dumps({'recording': 'realtime_audio_recording_enabled' in Settings.model_fields, "
+        "'web_voice': 'web_live_enabled' in Settings.model_fields, "
+        "'phone_voice': 'phone_live_enabled' in Settings.model_fields, 'build': os.environ.get('HL_BUILD_SHA')}))"]))
+    return {"schema_heads": heads, "packaged_capabilities": capability}
+
+
 def database(cfg, org, env, password, query):
     return command(["psql", "-XqAt", "-h", env["HL_PG_HOST"], "-p", env["HL_PG_PORT"],
                     "-U", env["HL_PG_USER"], "-d", env["HL_PG_DBNAME"], "-v", "ON_ERROR_STOP=1", "-c", query],
@@ -256,6 +282,7 @@ def main():
                 result["recent_error_types"] = sorted(set(re.findall(r"\b[A-Za-z_]+(?:Error|Exception)\b", logs)))
                 result["recording_settings_refused"] = "Audio recording requires" in logs
                 result["update_state"] = inspect(name).get("UpdateStatus", {}).get("State", "")
+                result.update(upgrade_inventory(args.org))
             print(json.dumps(result), flush=True)
         return
     root = Path(__file__).resolve().parents[2]
