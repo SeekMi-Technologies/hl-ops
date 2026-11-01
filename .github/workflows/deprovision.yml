@@ -39,21 +39,25 @@ jobs:
           source bin/_reserved.sh
           hl_refuse_reserved "$ORG"
 
-      - name: Ship this checkout to the manager
+      # Once only, outside the checkout: rsync below ships the whole workspace, and on the
+      # ubuntu-26.04 image a second `install` over an existing file fails.
+      - name: Write the SSH key
         env:
           SSH_KEY: ${{ secrets.SSH_KEY }}
+        run: |
+          install -m600 /dev/stdin "$RUNNER_TEMP/ssh_key" <<< "$SSH_KEY"
+
+      - name: Ship this checkout to the manager
+        env:
           SSH_TARGET: ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}
         run: |
-          install -m600 /dev/stdin key <<< "$SSH_KEY"
-          rsync -az -e "ssh -i key -o StrictHostKeyChecking=accept-new" \
+          rsync -az -e "ssh -i $RUNNER_TEMP/ssh_key -o StrictHostKeyChecking=accept-new" \
             --exclude .git ./ "$SSH_TARGET:~/hl-ops/"
 
       - name: Deprovision on the manager
         env:
-          SSH_KEY: ${{ secrets.SSH_KEY }}
           SSH_TARGET: ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}
         run: |
-          install -m600 /dev/stdin key <<< "$SSH_KEY"
           # $ORG passed the slug regex above, so it is safe inside the remote command.
-          ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+          ssh -i "$RUNNER_TEMP/ssh_key" -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
             -o ConnectTimeout=15 "$SSH_TARGET" "bash ~/hl-ops/bin/ci-deprovision.sh '$ORG'"
