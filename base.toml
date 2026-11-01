@@ -109,6 +109,10 @@ pg_reserved_connections = 30
 # it the console shows setup guidance and remains usable. An org can explicitly opt out.
 HL_WEB_LIVE_ENABLED = "true"
 
+# Retain caller and assistant audio for voice sessions across the fleet. The existing
+# per-org voice admission settings and transcript redaction policy still apply.
+HL_REALTIME_AUDIO_RECORDING_ENABLED = "true"
+
 # Model pins + platform defaults — same for all orgs (shared-config quadrant).
 HL_DEEPSEEK_MODEL = "deepseek/deepseek-v4-flash"
 

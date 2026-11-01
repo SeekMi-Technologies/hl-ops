@@ -74,7 +74,11 @@ jobs:
           else
             # A config/secret push: deduce which org dir changed, redeploy at its CURRENT image.
             org="$(git diff --name-only ${{ github.event.before }} ${{ github.sha }} \
-                    | sed -n 's#^orgs/\([^/]*\)/.*#\1#p' | sort -u | head -1)"
+                    | sed -n 's#^orgs/\([^/]*\)/.*#\1#p' | sort -u)"
+            if [ "$(printf '%s\n' "$org" | wc -l)" -gt 1 ]; then
+              echo "Multiple orgs changed; dispatch each explicitly after reviewed preflight."
+              exit 0
+            fi
             [ -n "$org" ] || { echo "no org dir changed; nothing to deploy"; exit 0; }
             image_tag="CURRENT"   # deploy.sh resolves running image
           fi
@@ -196,14 +200,12 @@ jobs:
           # Ship the repo to the manager and run deploy.sh there (docker + sops + swarm live there).
           rsync -az -e "ssh -i key -o StrictHostKeyChecking=accept-new" \
             --exclude .git ./ "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:~/hl-ops/"
-          # Acme and Steve can use digest-only images; preserve their immutable references.
-          # Other orgs retain the existing tag-based config redeploy behavior.
+          # A config edit must preserve every org's exact running image, including digest.
           ssh -i key -o StrictHostKeyChecking=accept-new \
             "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
             "export SOPS_AGE_KEY='$SOPS_AGE_KEY'; cd ~/hl-ops && \
              if [ '$IMAGE_TAG' = 'CURRENT' ]; then \
                IMAGE_TAG=\$(docker service inspect --format '{{ (index .Spec.TaskTemplate.ContainerSpec.Image) }}' ${ORG}_core 2>/dev/null); \
-               if [ '$ORG' != 'steve' ] && [ '$ORG' != 'acme' ]; then IMAGE_TAG=\${IMAGE_TAG%%@*}; fi; \
                if [ -z \"\$IMAGE_TAG\" ]; then \
                  echo \"org $ORG not provisioned yet (no ${ORG}_core service); skipping — onboard via the fleet bot or bin/provision.sh\"; \
                  exit 0; \

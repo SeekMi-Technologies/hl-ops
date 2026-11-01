@@ -101,7 +101,8 @@ def test_actual_renderer_provides_independent_public_phone_contract(org, number)
     assert env['HL_PHONE_NUMBER'] == number
     assert env['HL_PHONE_ACCESS_MODE'] == 'public'
     assert env['HL_AUTH_ENABLED'] == env['HL_PHONE_SIP_ENABLED'] == 'true'
-    assert env['HL_PHONE_VERIFICATION_ENABLED'] == env['HL_REALTIME_AUDIO_RECORDING_ENABLED'] == 'false'
+    assert env['HL_PHONE_VERIFICATION_ENABLED'] == 'false'
+    assert env['HL_REALTIME_AUDIO_RECORDING_ENABLED'] == 'true'
     assert env['HL_PHONE_LIVE_MAX_SECONDS'] == '600'
     assert env['HL_CODE_EXEC_ENABLED'] == env['HL_WA_ENABLED'] == 'false'
     mounted = spec['services']['core']['secrets']

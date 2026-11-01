@@ -8,7 +8,8 @@ The owner asked to reuse the existing provider project rather than create projec
 
 - stevinhk: +852800938093; stevinus: +19782051112 (purchased, $1.15/month).
 - Separate org databases, roles, JWTs, consoles, journals and per-call contexts.
-- Anonymous public SIP, 600-second call limit, no raw audio, no Docs/member tools.
+- Anonymous public SIP, 600-second call limit, raw audio retained under the fleet recording
+  policy, no Docs/member tools.
 - Reuse the existing shared Live key and project. A small standalone notification
   router at sip.hl.olatech.ai verifies provider signatures before selecting a fixed
   HTTPS destination. It forwards original bytes and signature headers. x-hl-org is
