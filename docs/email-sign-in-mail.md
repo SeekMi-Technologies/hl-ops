@@ -36,6 +36,13 @@ password missing refuses to start. So:
    on the first org: a boot failure here means step 2 was incomplete, and reverting the line
    restores `log` without touching secrets.
 
+Moving to Google Workspace (smtp.gmail.com:465, account `yuandong@stevinhq.com` + app
+password, From `Stevin <noreply@stevinhq.com>`): set the NEW shared slots `smtp_google_username`
+/ `smtp_google_password` (workflow sources `SHARED_SMTP_GOOGLE_*`), then `secrets.sh shared`.
+`render.py` mounts them onto the same `smtp_*` files and overlays `base.toml [mail_google]`
+only when both exist, so each org switches account, host and From together on its next deploy.
+Remove the Zoho block and secrets once every org has redeployed.
+
 Rotation: rotate the provider password, re-encrypt, `secrets.sh shared` — an in-use docker
 secret is kept until the services release it, so follow with a rolling redeploy.
 
