@@ -35,6 +35,8 @@ SETTABLE = (
     "smtp_username",
     "smtp_password",
     "google_api_key",
+    "google_client_id",
+    "google_client_secret",
 )
 REQUIRED = ("deepseek_api_key",)
 

@@ -114,6 +114,8 @@ esac
     ('smtp_username', 'HL_SMTP_USERNAME'),
     ('smtp_password', 'HL_SMTP_PASSWORD'),
     ('google_api_key', 'HL_GOOGLE_API_KEY'),
+    ('google_client_id', 'HL_GOOGLE_CLIENT_ID'),
+    ('google_client_secret', 'HL_GOOGLE_CLIENT_SECRET'),
 ])
 def test_entrypoint_exports_optional_key_without_printing_it(tmp_path, name, variable):
     secret_dir = tmp_path / "secrets"

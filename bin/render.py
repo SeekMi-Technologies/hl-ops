@@ -98,6 +98,11 @@ SHARED_SECRETS = {
     # The key IS the switch: gemini cards enter the selection surface only where it is set.
     # Absent → no Google vendor; an org can still bring its own via customer_keys["google"].
     "google_api_key": "google_api_key",
+    # Sign in with Google: ONE OAuth client for the fleet (the stevin GCP project), its
+    # callback brokered by hl-edge (base.toml HL_SSO_BROKER_URL). Both set = the Google
+    # button on /login; absent → no button.
+    "google_client_id": "google_client_id",
+    "google_client_secret": "google_client_secret",
 }
 
 
