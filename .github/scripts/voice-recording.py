@@ -22,11 +22,11 @@ PUBLIC = {"stevinhk", "stevinus"}
 REVISION = "556c8c7495f5"
 
 
-def command(args, **kwargs):
+def command(args, *, merge_output=False, **kwargs):
     result = subprocess.run(args, capture_output=True, text=True, timeout=180, **kwargs)
     if result.returncode:
         raise RuntimeError(f"{args[0]} failed (exit {result.returncode})")
-    return result.stdout.strip()
+    return (result.stdout + result.stderr if merge_output else result.stdout).strip()
 
 
 def inspect(name):
@@ -221,7 +221,9 @@ def enable(cfg, root, org, expected, image, build):
             if current["Spec"] != target:
                 raise RuntimeError("Unexpected concurrent service mutation")
             result = snapshot(org + "_core")
-            if result["converged"] and result["ready"] and state in {"", "completed"}:
+            # All desired tasks have passed Docker health and use the new spec; Swarm
+            # may continue its observation window after the old task has exited.
+            if result["converged"] and result["ready"] and state in {"", "completed", "updating"}:
                 print(json.dumps(result), flush=True)
                 return
             time.sleep(5)
@@ -244,7 +246,7 @@ def main():
         for name in selected:
             result = snapshot(name)
             if args.org:
-                logs = command(["docker", "service", "logs", "--raw", "--tail", "100", name])
+                logs = command(["docker", "service", "logs", "--raw", "--tail", "100", name], merge_output=True)
                 result["recent_error_types"] = sorted(set(re.findall(r"\b[A-Za-z_]+(?:Error|Exception)\b", logs)))
                 result["recording_settings_refused"] = "Audio recording requires" in logs
                 result["update_state"] = inspect(name).get("UpdateStatus", {}).get("State", "")

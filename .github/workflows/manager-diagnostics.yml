@@ -1,4 +1,5 @@
 name: manager diagnostics
+run-name: "Voice recording ${{ inputs.recording_operation || 'diagnostic' }} ${{ inputs.org }}"
 
 on:
   workflow_dispatch:
