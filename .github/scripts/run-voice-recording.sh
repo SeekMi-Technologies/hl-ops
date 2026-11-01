@@ -18,7 +18,7 @@ test "$(docker inspect --type task --format "{{.Status.State}}" "$tid")" = runni
 cid=$(docker inspect --type task --format "{{.Status.ContainerStatus.ContainerID}}" "$tid")
 test "$(docker inspect --format "{{.State.Running}}" "$cid")" = true
 '
-tar -cf - base.toml .sops.yaml bin bot shared orgs .github/scripts/voice-recording.py \
+tar -cf - base.toml .sops.yaml bin bot shared orgs .github/scripts/voice-recording.py .github/scripts/verify-public-audio.py \
   | timeout 120 "${SSH[@]}" "$SELECT
       docker exec \"\$cid\" mkdir -p '$bundle'
       docker exec -i \"\$cid\" tar -xf - -C '$bundle'"

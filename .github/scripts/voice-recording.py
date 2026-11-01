@@ -9,6 +9,7 @@ import http.client
 import json
 import os
 import re
+import shlex
 import socket
 import subprocess
 import time
@@ -23,7 +24,7 @@ REVISION = "556c8c7495f5"
 
 
 def command(args, *, merge_output=False, **kwargs):
-    result = subprocess.run(args, capture_output=True, text=True, timeout=180, **kwargs)
+    result = subprocess.run(args, capture_output=True, text=True, timeout=180, check=False, **kwargs)
     if result.returncode:
         raise RuntimeError(f"{args[0]} failed (exit {result.returncode})")
     return (result.stdout + result.stderr if merge_output else result.stdout).strip()
@@ -103,10 +104,10 @@ def upgrade_inventory(org):
     command(["docker", "login", "ghcr.io", "--username", cfg.ghcr_user, "--password-stdin"], input=cfg.ghcr_token)
     image = inspect(org + "_core")["Spec"]["TaskTemplate"]["ContainerSpec"]["Image"]
     capability = json.loads(command(["docker", "run", "--rm", "--entrypoint", "python", image, "-c",
-        "import json, os; from hidden_layer.config import Settings; "
+        ("import json, os; from hidden_layer.config import Settings; "
         "print(json.dumps({'recording': 'realtime_audio_recording_enabled' in Settings.model_fields, "
         "'web_voice': 'web_live_enabled' in Settings.model_fields, "
-        "'phone_voice': 'phone_live_enabled' in Settings.model_fields, 'build': os.environ.get('HL_BUILD_SHA')}))"]))
+        "'phone_voice': 'phone_live_enabled' in Settings.model_fields, 'build': os.environ.get('HL_BUILD_SHA')}))")]))
     return {"schema_heads": heads, "packaged_capabilities": capability}
 
 
@@ -187,6 +188,8 @@ def enable(cfg, root, org, expected, image, build):
         raise RuntimeError("Exact current image digest required")
     if org in PUBLIC and not image:
         raise RuntimeError("Public recording requires its reviewed compatible image and build")
+    if org in PUBLIC and not cfg.node_ssh_key_path:
+        raise RuntimeError("Public recording requires the configured runtime diagnostics key")
     if image and (org not in PUBLIC or not re.fullmatch(IMAGE, image) or not re.fullmatch(r"[a-f0-9]{40}", build)):
         raise RuntimeError("Only reviewed public images may be upgraded")
     service = inspect(org + "_core")
@@ -205,8 +208,8 @@ def enable(cfg, root, org, expected, image, build):
     command(["docker", "login", "ghcr.io", "--username", cfg.ghcr_user, "--password-stdin"], input=cfg.ghcr_token)
     probe_image = image or expected
     supported = command(["docker", "run", "--rm", "--entrypoint", "python", probe_image, "-c",
-                         "from hidden_layer.config import Settings; "
-                         "print(int('realtime_audio_recording_enabled' in Settings.model_fields))"])
+                         ("from hidden_layer.config import Settings; "
+                         "print(int('realtime_audio_recording_enabled' in Settings.model_fields))")])
     if supported != "1":
         raise RuntimeError("Running image has no voice recording implementation; application upgrade requires separate preflight")
     import sys
@@ -262,6 +265,38 @@ def enable(cfg, root, org, expected, image, build):
         raise RuntimeError("Recording rollout convergence timed out")
 
 
+def verify_public_audio(cfg, root, org, image, build):
+    running = tasks(org + "_core")
+    if org not in PUBLIC or len(running) != 1:
+        raise RuntimeError("Public audio probe requires one running public task")
+    task = running[0]
+    container = task["Spec"]["ContainerSpec"]
+    cid = task["Status"].get("ContainerStatus", {}).get("ContainerID", "")
+    entry = container.get("Command", [])
+    if (task["Status"]["State"] != "running" or container["Image"] != image
+            or not re.fullmatch(r"[a-f0-9]{64}", cid)
+            or not entry or not any("hl-entry" in part for part in entry)):
+        raise RuntimeError("Public audio probe task identity or secret entry shim mismatch")
+    node = json.loads(command(["docker", "node", "inspect", task["NodeID"]]))[0]
+    remote = shlex.join(["docker", "exec", "-i", cid, *entry, "python", "-", org, build])
+    result = subprocess.run(["ssh", "-i", str(cfg.node_ssh_key_path), "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
+        "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=" + str(cfg.node_known_hosts_path),
+        f"{cfg.node_ssh_user}@{node['Status']['Addr']}", remote],
+        input=(root / ".github/scripts/verify-public-audio.py").read_text(),
+        capture_output=True, text=True, timeout=240, check=False)
+    if result.returncode:
+        print(json.dumps({"org": org, "audio_verification": "failed",
+                          "error_types": sorted(set(re.findall(r"\b[A-Za-z_]+(?:Error|Exception)\b", result.stderr)))}), flush=True)
+        raise RuntimeError("Public audio verification failed; recording deployment remains available")
+    summary = json.loads(result.stdout.strip().splitlines()[-1])
+    if (summary.get("org") != org or summary.get("kind") != "synthetic_audio_verification"
+            or summary.get("audio_segments") != 3 or summary.get("audio_exported") != 3
+            or not summary.get("checksum_verified") or not summary.get("public_isolation_verified")):
+        raise RuntimeError("Public audio verification summary mismatch")
+    print(json.dumps(summary), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["audit", "enable"])
@@ -291,7 +326,10 @@ def main():
     from bot.config import load
     with open("/opt/hl-fleet/.fleet-op.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        enable(load(), root, args.org, args.expected, args.image, args.build)
+        cfg = load()
+        enable(cfg, root, args.org, args.expected, args.image, args.build)
+        if args.org in PUBLIC:
+            verify_public_audio(cfg, root, args.org, args.image, args.build)
 
 
 if __name__ == "__main__":
