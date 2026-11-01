@@ -11,6 +11,9 @@ install -m600 /dev/stdin key <<< "$SSH_KEY"
 trap 'rm -f key' EXIT
 SSH=(ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=15 \
      -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "$SSH_USER@$SSH_HOST")
+if [[ "$MODE" == audit ]]; then
+  timeout 45 "${SSH[@]}" 'python3 -' < .github/scripts/fleet-lock-info.py
+fi
 SELECT='set -eu
 tid=$(docker service ps --no-trunc --filter desired-state=running --format "{{.ID}}" fleetbot_bot)
 test -n "$tid"; test "$(printf "%s\n" "$tid" | wc -l)" -eq 1
