@@ -9,7 +9,8 @@ set -euo pipefail
 bundle="/opt/hl-fleet/voice-recording/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 install -m600 /dev/stdin key <<< "$SSH_KEY"
 trap 'rm -f key' EXIT
-SSH=(ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST")
+SSH=(ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=15 \
+     -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "$SSH_USER@$SSH_HOST")
 SELECT='set -eu
 tid=$(docker service ps --no-trunc --filter desired-state=running --format "{{.ID}}" fleetbot_bot)
 test -n "$tid"; test "$(printf "%s\n" "$tid" | wc -l)" -eq 1
