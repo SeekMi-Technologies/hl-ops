@@ -262,7 +262,9 @@ def test_approve_claims_then_deploys_with_the_customer_as_admin(env):
                              "github_repo": "", "image": "ghcr.io/x/hl:main-abc",
                              "chat_id": OPS, "signup_id": "a1b2c3d4-0000"}
     assert action.requester_open_id == "ou_op"
-    assert "Approved" in str(env.channel.updates[0][1])
+    first, last = str(env.channel.updates[0][1]), str(env.channel.updates[-1][1])
+    assert "Checking" in first, "the tap is answered before the slow checks"
+    assert "Approved" in last
     assert "a1b2c3d4-0000" not in env.flow.running
 
 
@@ -286,6 +288,22 @@ def test_approve_precheck_failure_leaves_the_request_open(env):
     assert "already exists" in texts(env)[0]
 
 
+def test_failed_precheck_on_a_card_puts_the_buttons_back(env):
+    env.api.add(slug_requested="kuei")
+    run(env.flow.approve("a1b2c3d4-0000", "ou_op", message_id="om_card"))
+    first, last = env.channel.updates[0][1], env.channel.updates[-1][1]
+    assert "Checking" in str(first)
+    assert "Approve failed" in str(last) and "'Approve'" in str(last), "review card restored"
+    assert env.api.rows["a1b2c3d4-0000"]["status"] == "verified"
+
+
+def test_tap_on_a_request_no_longer_open_closes_the_card(env):
+    env.api.add(status="provisioning")
+    run(env.flow.approve("a1b2c3d4-0000", "ou_op", message_id="om_card"))
+    assert "Not awaiting review" in str(env.channel.updates[-1][1])
+    assert env.deploy.executed == []
+
+
 def test_approve_with_an_operator_slug(env):
     env.api.add(slug_requested="kuei")
     run(env.flow.approve("a1b2c3d4-0000", "ou_op", slug="kuei2"))
@@ -296,7 +314,8 @@ def test_reject_queues_decline_through_the_store(env):
     env.api.add()
     run(env.flow.reject("a1b2c3d4-0000", "ou_op", message_id="om_card"))
     assert env.api.rows["a1b2c3d4-0000"]["status"] == "rejected"
-    assert "Rejected" in str(env.channel.updates[0][1])
+    assert "Rejecting" in str(env.channel.updates[0][1]), "the tap is answered at once"
+    assert "Rejected" in str(env.channel.updates[-1][1])
     run(env.flow.reject("a1b2c3d4-0000", "ou_op"))
     assert "already rejected" in texts(env)[-1] or "not_found" in texts(env)[-1]
 

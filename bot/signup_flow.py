@@ -154,8 +154,9 @@ class SignupFlow:
             line = f"{count} orgs · ❌ {exc}"
         return line, problem
 
-    def _review_card(self, row: dict[str, Any]) -> dict[str, Any]:
+    def _review_card(self, row: dict[str, Any], extra_problem: str = "") -> dict[str, Any]:
         capacity, problem = self._capacity(row["slug_requested"])
+        problem = " ".join(filter(None, [extra_problem, problem]))
         return cards.signup_review(
             row=row, console=gitops.org_url(self.cfg.repo_dir, row["slug_requested"]),
             capacity=capacity, problem=problem)
@@ -206,10 +207,20 @@ class SignupFlow:
 
     async def approve(self, sid: str, operator: str, *, slug: str | None = None,
                       message_id: str | None = None) -> None:
+        if message_id:
+            # Answer the tap at once. The checks below (git refresh, GHCR, image pull) take
+            # tens of seconds; a card that sits unchanged that long reads as broken.
+            await self.channel.update_card(message_id, cards.signup_closed(
+                sid=sid, title="⏳ Checking before onboarding…",
+                status=f"<at id={operator}></at> approved. Checking the subdomain, Postgres "
+                       f"capacity and the image — this card updates when that is done."))
         row = await self._fresh_row(sid)
         if row is None or row["status"] != "verified":
             status = row["status"] if row else "unknown or no longer open"
             await self._ops(f"❌ signup `{sid[:8]}` is not awaiting review ({status}).")
+            if message_id:
+                await self.channel.update_card(message_id, cards.signup_closed(
+                    sid=sid, title="Not awaiting review", status=f"Status: {status}."))
             return
         slug = (slug or row["slug_requested"]).strip().lower()
         company = row["company"]
@@ -230,6 +241,9 @@ class SignupFlow:
             await images.verify_pullable(self.cfg, image)
         except (orggen.OrgGenError, images.ImageError) as exc:
             await self._ops(f"❌ can't approve {cards.md_escape(company)} yet: {exc}")
+            if message_id:  # put the buttons back, with the reason on the card
+                await self.channel.update_card(message_id, self._review_card(
+                    row, extra_problem=f"Approve failed: {cards.md_escape(str(exc), 200)}."))
             return
 
         result = await self.api.transition(sid, "approve", operator=operator, slug=slug)
@@ -237,6 +251,9 @@ class SignupFlow:
             reason = (f"already {result.body.get('status')}" if result.conflict
                       else f"{result.status} {result.body.get('error')}")
             await self._ops(f"❌ approve {cards.md_escape(company)}: {reason}")
+            if message_id:
+                await self.channel.update_card(message_id, cards.signup_closed(
+                    sid=sid, title="Not approved", status=f"{reason}."))
             return
 
         self.state.busy_orgs.add(slug)
@@ -258,6 +275,9 @@ class SignupFlow:
             self.running.discard(sid)
 
     async def reject(self, sid: str, operator: str, *, message_id: str | None = None) -> None:
+        if message_id:  # answer the tap at once, as approve does
+            await self.channel.update_card(message_id, cards.signup_closed(
+                sid=sid, title="⏳ Rejecting…", status=f"<at id={operator}></at> rejected."))
         row = await self._fresh_row(sid)
         result = await self.api.transition(sid, "reject", operator=operator)
         company = cards.md_escape(row["company"]) if row else sid[:8]
@@ -265,6 +285,9 @@ class SignupFlow:
             reason = (f"already {result.body.get('status')}" if result.conflict
                       else f"{result.status} {result.body.get('error')}")
             await self._ops(f"❌ reject {company}: {reason}")
+            if message_id:
+                await self.channel.update_card(message_id, cards.signup_closed(
+                    sid=sid, title="Not rejected", status=f"{reason}."))
             return
         if message_id:
             await self.channel.update_card(message_id, cards.signup_decided(
