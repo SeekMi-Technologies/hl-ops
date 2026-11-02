@@ -128,6 +128,7 @@ class FleetBot:
                 await self.send(chat_id, "❌ self-serve signups are not enabled on this bot")
                 return
             sid = str(value.get("id", ""))
+            log.info("signup card %s on %s by %s", value.get("decision"), sid[:8], operator)
             if value.get("decision") == "approve":
                 await self.signup_flow.approve(sid, operator, message_id=ev.message_id)
             elif value.get("decision") == "reject":
