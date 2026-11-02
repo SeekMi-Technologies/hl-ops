@@ -45,6 +45,8 @@ HELP = """\
 `stats` — node + host + per-stack resource usage
 `logs <org> [lines]` — tail the org core's logs
 `history [org] [n]` — recent fleet operations + how long they took
+`signups` — open self-serve requests from stevinhq.com (review cards post themselves)
+`signup approve <id> [slug]` / `signup reject <id>` / `signup reopen <id>` — act on one
 `help` — this message
 
 Tip: type `/` in the chat box to pick commands from the panel (Feishu ≥7.70) —
@@ -253,6 +255,40 @@ async def _history(bot: "FleetBot", chat_id: str, _sender: str, args: list[str])
     await bot.send_card(chat_id, cards.op_history(records=records, org=org))
 
 
+async def _signups(bot: "FleetBot", chat_id: str, _sender: str, _args: list[str]) -> None:
+    if bot.signup_flow is None:
+        await bot.send(chat_id, "self-serve signups are not enabled on this bot")
+        return
+    await bot.signup_flow.refresh()
+    await bot.send(chat_id, bot.signup_flow.summary())
+
+
+async def _signup(bot: "FleetBot", chat_id: str, sender: str, args: list[str]) -> None:
+    usage = "usage: `signup approve <id> [slug]` | `signup reject <id>` | `signup reopen <id>`"
+    flow = bot.signup_flow
+    if flow is None:
+        await bot.send(chat_id, "self-serve signups are not enabled on this bot")
+        return
+    if len(args) < 2 or args[0] not in ("approve", "reject", "reopen"):
+        await bot.send(chat_id, usage)
+        return
+    verb, ref = args[0], args[1]
+    if verb == "reopen":
+        # An expired request is no longer in the open list: take the full id from its card.
+        await flow.reopen(ref)
+        return
+    await flow.refresh()
+    matches = flow.find(ref)
+    if len(matches) != 1:
+        await bot.send(chat_id, f"❌ `{ref}` matches {len(matches)} open requests — "
+                                "use more of the id (≥6 chars), see `signups`")
+        return
+    if verb == "approve":
+        await flow.approve(matches[0], sender, slug=args[2] if len(args) > 2 else None)
+    else:
+        await flow.reject(matches[0], sender)
+
+
 COMMANDS: dict[str, Command] = {
     "help": Command("help", _help, "help", dm_ok=True,
                     panel=PanelSpec("show all commands and usage",
@@ -320,6 +356,13 @@ COMMANDS: dict[str, Command] = {
                                        "calendar-line_outlined",
                                        "最近操作记录 [org] [n]")),
 }
+COMMANDS["signups"] = Command(
+    "signups", _signups, "signups", dm_ok=True,
+    panel=PanelSpec("open self-serve signup requests", "file-link-sheet_outlined", "待审核的自助开通申请"))
+COMMANDS["signup"] = Command(
+    "signup", _signup, "signup approve <id> [slug] | reject <id> | reopen <id>",
+    panel=PanelSpec("act on a signup — approve|reject|reopen <id>", "ai-edit-continue_outlined",
+                    "处理开通申请 approve|reject|reopen <id>"))
 COMMANDS["list"] = COMMANDS["ls"]  # alias — typed only, not on the "/" panel
 
 

@@ -10,6 +10,8 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .mailer import SmtpSettings
+
 SECRETS_DIR = Path(os.environ.get("FLEETBOT_SECRETS_DIR", "/run/secrets"))
 
 
@@ -82,6 +84,15 @@ class Config:
     dry_run: bool = False
     poll_interval_s: float = field(default=5.0)
 
+    # --- self-serve registration (#160): OFF unless both are set ---
+    signup_api_url: str = ""   # e.g. https://stevinhq.com (the landing page's /api/ops/*)
+    signup_token: str = ""     # bearer token; same value as the Pages secret OPS_API_TOKEN
+    smtp: SmtpSettings = field(default_factory=SmtpSettings)
+
+    @property
+    def signups_enabled(self) -> bool:
+        return bool(self.signup_api_url and self.signup_token)
+
     @property
     def remote_stats_enabled(self) -> bool:
         return self.node_ssh_key_path is not None
@@ -141,4 +152,12 @@ def load() -> Config:
         metrics_path=Path(os.environ.get(
             "FLEETBOT_METRICS_PATH", str(repo_dir.parent / "fleetbot-metrics.json"))),
         dry_run=os.environ.get("FLEETBOT_DRY_RUN", "") not in ("", "0", "false"),
+        signup_api_url=os.environ.get("FLEETBOT_SIGNUP_API", "").rstrip("/"),
+        signup_token=_secret("fleetbot_signup_token", required=False),
+        smtp=SmtpSettings(
+            host=os.environ.get("FLEETBOT_SMTP_HOST", SmtpSettings.host),
+            port=int(os.environ.get("FLEETBOT_SMTP_PORT", SmtpSettings.port)),
+            sender=os.environ.get("FLEETBOT_SMTP_FROM", SmtpSettings.sender),
+            reply_to=os.environ.get("FLEETBOT_SMTP_REPLY_TO", SmtpSettings.reply_to),
+        ),
     )
