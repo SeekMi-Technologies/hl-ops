@@ -402,6 +402,36 @@ already holds. Mitigations built in: the dedicated restricted key, a TOFU-pinned
 degrades to a note and never hangs `stats`. Leave it disabled to keep `stats`
 manager-local — capacity + task placement for every node still show without it.
 
+**Self-serve registration (opt-in, #160):** customers request a workspace on
+stevinhq.com/get-started (stevin-landing `functions/api`). The landing page stores requests
+in Cloudflare D1; the bot polls it **outbound** every 15s (`bot/signup_flow.py`), so the
+manager still takes no inbound traffic.
+- **Review:** each email-verified request becomes an Approve/Reject card in the ops chat.
+  The card shows the requested subdomain, its URL, the chat platform and Postgres capacity.
+  It expires after 48h unreviewed; `signup reopen <id>` brings it back.
+- **Approve:** pre-checks slug, Postgres budget, busy and image, then claims the request
+  with a compare-and-swap on the store. It then runs the normal onboarding with the
+  customer's email as admin and **no password DM**: the owner signs in by emailed code or
+  Google. A restart, a stale card or a double tap cannot deploy twice.
+- **Live:** once `/readyz` passes **and** a sign-in-able owner row exists, the request is
+  marked ready, which queues the welcome email. A failed deploy tells ops and emails nobody;
+  `retry <org>` finishes it.
+- **Email:** the landing page renders every customer email; the bot only sends them, over
+  `smtp.gmail.com:587` as `Stevin <noreply@stevinhq.com>`, reply-to support@. Credentials
+  are the shared `smtp_google_*` secrets, decrypted from `shared/secrets.enc` with the age
+  key, so there is no second copy. Dry-run bots log instead of sending.
+- **Daily:** purge requests that were rejected or expired over 90 days ago, and run the idle
+  check. An org with no `usage_events_local` activity for 30 days gets one "still using
+  Stevin?" email to its owner plus an ops note. Nothing is deleted.
+- **Commands:** `signups`; `signup approve <id> [slug]` (subdomain override);
+  `signup reject <id>`; `signup reopen <id>`.
+- **Enable:**
+  1. Create the token: `docker secret create fleetbot_signup_token -`. Set its SHA-256
+     (hex) as the Pages secret `OPS_API_TOKEN_SHA256`; Cloudflare keeps only the hash.
+  2. `FLEETBOT_SIGNUP_API` and `fleetbot_signup_token` are in `bot/stack.yml`.
+  3. Run `docker stack deploy -c bot/stack.yml fleetbot`.
+  It has been on since 2026-11-02. Comment both out to turn it off.
+
 ---
 
 ## Config taxonomy (why each value lives where)

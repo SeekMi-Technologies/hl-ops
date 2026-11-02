@@ -25,7 +25,7 @@ def test_desired_covers_every_command_but_not_aliases():
     assert set(wanted) == {
         "help", "deploy", "retry", "redeploy", "upgrade", "delete", "rehearse",
         "backup", "restore", "schema", "backups", "ls", "status", "stats",
-        "logs", "history"}
+        "logs", "history", "signups", "signup"}
     assert "list" not in wanted          # the ls alias stays typed-only
 
 

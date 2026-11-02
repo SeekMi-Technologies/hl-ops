@@ -147,15 +147,16 @@ def upgrade_progress(*, image: str, states: list[tuple[str, ...]], note: str = "
 
 
 def success(*, org: str, console: str, admin_email: str, image: str,
-            duration_s: float | None = None, readyz_ok: bool | None = None) -> dict[str, Any]:
+            duration_s: float | None = None, readyz_ok: bool | None = None,
+            admin_note: str | None = None) -> dict[str, Any]:
+    admin_note = admin_note or "password DM'd to the requester — rotate after first login"
     took = f" · ⏱ {duration_s:g}s" if duration_s is not None else ""
     card = (
         new_card()
         .header(title=f"✅ {org} is live", template="green")
         .markdown(
             f"**Console:** {console}\n"
-            f"**Admin:** {admin_email} (password DM'd to the requester — rotate after "
-            f"first login)\n"
+            f"**Admin:** {admin_email} ({admin_note})\n"
             f"**Image:** `{image}`{took}\n\n"
             f"**Next step for the org:** log into the console and click **Connect Feishu** "
             f"— the link creates/picks their Feishu app and the bot comes online with no "
@@ -459,6 +460,86 @@ def decided(*, title: str, approved: bool, status: str) -> dict[str, Any]:
         .header(title=f"{mark} — {title}"[:120],
                 template="green" if approved else "red")
         .markdown(status)
+        .build()
+        .data
+    )
+
+
+# ------------------------------------------------------------ self-serve signups (#160)
+
+_MD_SPECIAL = "\\`*_~[]()#>|!"
+
+
+def plain(value: str, limit: int = 80) -> str:
+    """Customer text in a plain_text field (card titles): one line, no escaping needed."""
+    return " ".join(str(value).split())[:limit]
+
+
+def md_escape(value: str, limit: int = 300) -> str:
+    """Customer-typed text inside a card: no markdown, no <at>/<font> tags, one line."""
+    text = " ".join(str(value).split())[:limit]
+    text = text.replace("<", "‹").replace(">", "›")
+    return "".join(f"\\{c}" if c in _MD_SPECIAL else c for c in text)
+
+
+_PLATFORMS = {"feishu": "Feishu", "lark": "Lark", "other": "⚠️ other (not Feishu/Lark)"}
+
+
+def signup_review(*, row: dict[str, Any], console: str, capacity: str,
+                  problem: str = "") -> dict[str, Any]:
+    """The approval card for one verified request. Taps carry the request id, not a
+    pending token: the landing store is the source of truth, so the card survives a
+    bot restart and a second tap can never deploy twice (compare-and-swap)."""
+    sid = row["id"]
+    use_case = md_escape(row.get("use_case") or "—", 500)
+    body = (
+        f"**Company:** {md_escape(row['company'])}\n"
+        f"**Contact:** {md_escape(row['contact'])} · {md_escape(row['email'])}\n"
+        f"**Subdomain:** `{row['slug_requested']}` → {console}\n"
+        f"**Chat:** {_PLATFORMS.get(row.get('platform', ''), md_escape(row.get('platform', '')))}"
+        f" · **Team:** {md_escape(row.get('team_size', ''))}\n"
+        f"**Use case:** {use_case}\n\n"
+        f"**Capacity:** {capacity}"
+    )
+    if problem:
+        body += f"\n\n⚠️ {problem}"
+    card = (
+        new_card()
+        .header(title=f"New signup: {plain(row['company'])}"[:120],
+                template="orange" if problem else "blue")
+        .markdown(body)
+        .buttons([
+            {"label": "Approve", "style": "primary",
+             "action": {"fb": "signup", "decision": "approve", "id": sid}},
+            {"label": "Reject", "style": "danger",
+             "action": {"fb": "signup", "decision": "reject", "id": sid}},
+        ])
+        .note([{"tag": "plain_text", "content":
+                f"id {sid} · expires 48h after posting · other subdomain: "
+                f"signup approve {sid[:8]} <slug>"}])
+    )
+    return card.build().data
+
+
+def signup_decided(*, company: str, approved: bool, status: str) -> dict[str, Any]:
+    mark = "✅ Approved" if approved else "❌ Rejected"
+    return (
+        new_card()
+        .header(title=f"{mark} — {plain(company)}"[:120],
+                template="green" if approved else "red")
+        .markdown(status)
+        .build()
+        .data
+    )
+
+
+def signup_closed(*, sid: str, title: str, status: str) -> dict[str, Any]:
+    """A review card that can no longer be acted on (expired, handled elsewhere)."""
+    return (
+        new_card()
+        .header(title=title[:120], template="grey")
+        .markdown(status)
+        .note([{"tag": "plain_text", "content": f"id {sid}"}])
         .build()
         .data
     )

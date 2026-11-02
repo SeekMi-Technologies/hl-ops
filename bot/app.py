@@ -21,7 +21,10 @@ from .config import Config, load
 from .delete_flow import DeleteFlow
 from .deploy_flow import DeployFlow
 from .metrics import MetricsStore
+from .mailer import Mailer, read_credentials
 from .schema_flow import SchemaFlow
+from .signup_api import SignupApi
+from .signup_flow import SignupFlow
 from .state import RunState
 from .upgrade_flow import UpgradeFlow
 from . import cards
@@ -44,6 +47,14 @@ class FleetBot:
         self.upgrade_flow = UpgradeFlow(cfg, self, self.state, self.metrics)
         self.delete_flow = DeleteFlow(cfg, self, self.state, self.metrics)
         self.schema_flow = SchemaFlow(cfg, self, self.state, self.metrics)
+        self.signup_flow: SignupFlow | None = None
+        if cfg.signups_enabled:
+            self.signup_flow = SignupFlow(
+                cfg, self, self.state, self.deploy_flow,
+                SignupApi(cfg.signup_api_url, cfg.signup_token),
+                Mailer(cfg.smtp, lambda: read_credentials(cfg.repo_dir, cfg.age_key),
+                       dry_run=cfg.dry_run))
+        self._signup_task: asyncio.Task | None = None
         self._sdk: Any = None
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -100,7 +111,7 @@ class FleetBot:
 
     async def _handle_card_action(self, ev: Any) -> None:
         value = getattr(ev.action, "value", None)
-        if not (isinstance(value, dict) and value.get("fb") == "confirm"):
+        if not (isinstance(value, dict) and value.get("fb") in ("confirm", "signup")):
             return
         operator = getattr(getattr(ev, "operator", None), "open_id", "") or ""
         chat_id = ev.chat_id or operator
@@ -108,6 +119,19 @@ class FleetBot:
         if denial:
             if operator:
                 await self.send(operator, f"🚫 {denial}")
+            return
+
+        if value["fb"] == "signup":
+            # Self-serve review card: the request id IS the state (landing store,
+            # compare-and-swap), so there is no pending token to expire or lose.
+            if self.signup_flow is None:
+                await self.send(chat_id, "❌ self-serve signups are not enabled on this bot")
+                return
+            sid = str(value.get("id", ""))
+            if value.get("decision") == "approve":
+                await self.signup_flow.approve(sid, operator, message_id=ev.message_id)
+            elif value.get("decision") == "reject":
+                await self.signup_flow.reject(sid, operator, message_id=ev.message_id)
             return
 
         token = str(value.get("token", ""))
@@ -171,6 +195,9 @@ class FleetBot:
         log.info("fleet bot online (ops chat %s, %d operators%s)",
                  self.cfg.ops_chat_id, len(self.cfg.allowed_open_ids),
                  ", DRY RUN" if self.cfg.dry_run else "")
+        if self.signup_flow is not None:
+            # Held on self: an unreferenced task can be garbage-collected mid-flight.
+            self._signup_task = asyncio.create_task(self.signup_flow.run())
         while True:
             await asyncio.sleep(3600)  # Phase-3 monitor loop hooks in here
 

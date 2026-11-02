@@ -35,6 +35,10 @@ class DeployFlow:
         self.channel = channel
         self.state = state
         self.metrics = metrics
+        # Set by SignupFlow when self-serve registration is on (#160). A deploy whose
+        # params carry "signup_id" reports its outcome there and sends NO password DM:
+        # the customer owner signs in by emailed code or Google.
+        self.signup_hooks = None
 
     # ------------------------------------------------------------ command entry
 
@@ -131,17 +135,27 @@ class DeployFlow:
     async def execute(self, action: PendingAction) -> None:
         """Runs after an authorized Confirm tap. Owns busy_orgs cleanup."""
         org = action.params["org"]
+        signup_id = action.params.get("signup_id")
         try:
             if action.kind == "deploy":
                 await self._execute_deploy(action)
             else:  # retry | redeploy share the "existing org" path
                 await self._execute_existing(action)
+        except Exception as exc:
+            # e.g. a GitError on push: it only reaches a log line otherwise, which would
+            # strand a signup in "provisioning" with nobody told.
+            if signup_id and self.signup_hooks:
+                await self.signup_hooks.deploy_finished(
+                    signup_id, org, False, f"{type(exc).__name__}: {exc}")
+            raise
         finally:
             self.state.busy_orgs.discard(org)
 
     async def _execute_deploy(self, action: PendingAction) -> None:
         p = action.params
         org, chat_id, image = p["org"], p["chat_id"], p["image"]
+        signup_id = p.get("signup_id")
+        hooks = self.signup_hooks if signup_id else None
 
         # 1. Generate org files in the fresh clone; re-validate post-refresh (a racing
         #    manual onboarding may have landed since the confirm card went out).
@@ -154,15 +168,19 @@ class DeployFlow:
             )
         except orggen.OrgGenError as exc:
             await self.channel.send(chat_id, f"❌ {exc}")
+            if hooks:
+                await hooks.deploy_finished(signup_id, org, False, str(exc))
             return
 
-        # 2. Audit trail BEFORE provisioning: the commit names the requester.
+        # 2. Audit trail BEFORE provisioning: the commit names the requester (and, for a
+        #    self-serve request, its id — never the customer's details).
         if self.cfg.dry_run:
             sha = "dry-run"
         else:
+            via = f"signup {signup_id}, approved by" if signup_id else "requested by"
             sha = await gitops.commit_and_push(self.cfg, paths=[f"orgs/{org}"],
                 message=f"[skip ci] onboard {org} via fleet bot "
-                        f"(requested by {action.requester_open_id})")
+                        f"({via} {action.requester_open_id})")
 
         progress_id = await self.channel.send_card(chat_id, cards.progress(
             title=f"Onboarding {org}", done=["queued"], current="db",
@@ -175,6 +193,9 @@ class DeployFlow:
                                  kind="deploy", retry_kind="retry",
                                  requester=action.requester_open_id)
         if record is None:
+            if hooks:
+                await hooks.deploy_finished(signup_id, org, False,
+                                            "provisioning failed — see the failure card")
             return
 
         # 4. Belt-and-braces beyond deploy.sh's own smoke — the result folds into the
@@ -185,7 +206,15 @@ class DeployFlow:
             org=org, console=console,
             admin_email=generated.admin_email, image=image,
             duration_s=record.duration_s, readyz_ok=ready,
+            admin_note=("customer owner — signs in by emailed code or Google; welcome "
+                        "email follows once the owner account is confirmed")
+            if hooks else None,
         ))
+        if hooks:
+            # 5'. Self-serve: no password anywhere. The hook confirms /readyz + the owner
+            #     row, then marks the request ready, which queues the welcome email.
+            await hooks.deploy_finished(signup_id, org, True)
+            return
         # 5. The password reaches chat exactly once per run: a DM to the requester.
         await self._dm_credentials(
             action.requester_open_id, org,
@@ -210,7 +239,12 @@ class DeployFlow:
                 chat_id, f"✅ `{org}` {action.kind} done in {record.duration_s:g}s — "
                          f"{gitops.org_url(self.cfg.repo_dir, org)}/readyz is ready")
             if action.kind == "retry":
-                await self._dm_creds_after_retry(action, org, chat_id)
+                if self.signup_hooks and self.signup_hooks.is_signup_org(org):
+                    # A self-serve org: finish the request (welcome email), never DM
+                    # the customer's password to an operator.
+                    await self.signup_hooks.retry_finished(org)
+                else:
+                    await self._dm_creds_after_retry(action, org, chat_id)
 
     async def _dm_creds_after_retry(self, action: PendingAction, org: str,
                                     chat_id: str) -> None:
