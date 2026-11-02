@@ -146,9 +146,8 @@ def upgrade_progress(*, image: str, states: list[tuple[str, ...]], note: str = "
     return card.build().data
 
 
-def success(*, org: str, domain: str, admin_email: str, image: str,
+def success(*, org: str, console: str, admin_email: str, image: str,
             duration_s: float | None = None, readyz_ok: bool | None = None) -> dict[str, Any]:
-    console = f"https://{org}.hl.{domain}"
     took = f" · ⏱ {duration_s:g}s" if duration_s is not None else ""
     card = (
         new_card()
@@ -366,7 +365,7 @@ def fleet_ls(*, rows: list[Any], shared: list[Any], latest_tag: str | None,
     return card.build().data
 
 
-def org_status(*, status: Any, domain: str) -> dict[str, Any]:
+def org_status(*, status: Any, console: str) -> dict[str, Any]:
     """`status <org>` — detail card built from a fleet_status.OrgStatus."""
     running = [t for t in status.tasks if t.desired == "Running"]
     failed = [t for t in status.tasks if t.error][-5:]
@@ -376,7 +375,7 @@ def org_status(*, status: Any, domain: str) -> dict[str, Any]:
     card = (
         new_card()
         .header(title=f"{status.org} — status"[:120], template=template)
-        .markdown(f"**Console** https://{status.org}.hl.{domain}")
+        .markdown(f"**Console** {console}")
         .note([
             {"tag": "plain_text", "content": f"channel {status.channel}"},
             {"tag": "plain_text", "content": f"image {status.tag or 'not provisioned'}"},

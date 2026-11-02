@@ -89,14 +89,33 @@ def list_orgs(repo_dir: Path) -> list[str]:
                   if (p / "config.toml").exists())
 
 
-def image_channel(repo_dir: Path, org: str) -> str:
-    """[deploy].image_channel from the org's config.toml — "main" unless it opts out."""
+def _load_toml(path: Path) -> dict:
     import tomllib
 
-    cfg_path = repo_dir / "orgs" / org / "config.toml"
     try:
-        with cfg_path.open("rb") as fh:
-            data = tomllib.load(fh)
-        return str(data.get("deploy", {}).get("image_channel", "main"))
+        with path.open("rb") as fh:
+            return tomllib.load(fh)
     except FileNotFoundError:
-        return "main"
+        return {}
+
+
+def image_channel(repo_dir: Path, org: str) -> str:
+    """[deploy].image_channel from the org's config.toml — "main" unless it opts out."""
+    data = _load_toml(repo_dir / "orgs" / org / "config.toml")
+    return str(data.get("deploy", {}).get("image_channel", "main"))
+
+
+def org_domain(repo_dir: Path, org: str) -> str:
+    """The domain an org's console is served on: the org's own [deploy].domain, else
+    base.toml [fleet].domain — the same rule bin/render.py and provision.sh/deploy.sh
+    apply, so the bot names the host Traefik actually routes. An org that does not exist
+    yet (a deploy confirm card) resolves to the fleet domain, which is where it will land."""
+    own = _load_toml(repo_dir / "orgs" / org / "config.toml").get("deploy", {}).get("domain")
+    if own:
+        return str(own)
+    return str(_load_toml(repo_dir / "base.toml").get("fleet", {}).get("domain", "<DOMAIN>"))
+
+
+def org_url(repo_dir: Path, org: str) -> str:
+    """https://<org>.<domain> — the org's console (and HL_PUBLIC_URL, render.py)."""
+    return f"https://{org}.{org_domain(repo_dir, org)}"

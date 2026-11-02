@@ -68,7 +68,7 @@ class DeployFlow:
         await self.channel.send_card(chat_id, cards.confirm_action(
             title=f"Onboard new org: {org}",
             body_md=(
-                f"**Org:** `{org}` → https://{org}.hl.{self.cfg.domain}\n"
+                f"**Org:** `{org}` → {gitops.org_url(self.cfg.repo_dir, org)}\n"
                 f"**Admin:** {admin_email}\n"
                 f"**Target repo:** {github_repo}\n"
                 f"**Image:** `{resolved}`\n\n"
@@ -148,7 +148,8 @@ class DeployFlow:
         await gitops.refresh(self.cfg)
         try:
             generated = orggen.generate(
-                repo_dir=self.cfg.repo_dir, org=org, domain=self.cfg.domain,
+                repo_dir=self.cfg.repo_dir, org=org,
+                domain=gitops.org_domain(self.cfg.repo_dir, org),
                 admin_email=p["admin_email"], github_repo=p["github_repo"],
             )
         except orggen.OrgGenError as exc:
@@ -178,9 +179,10 @@ class DeployFlow:
 
         # 4. Belt-and-braces beyond deploy.sh's own smoke — the result folds into the
         #    success card as a ⚠️ note rather than a separate chat message.
-        ready = self.cfg.dry_run or await fleet_status.readyz_ok(org, self.cfg.domain)
+        console = gitops.org_url(self.cfg.repo_dir, org)
+        ready = self.cfg.dry_run or await fleet_status.readyz_ok(console)
         await self.channel.send_card(chat_id, cards.success(
-            org=org, domain=self.cfg.domain,
+            org=org, console=console,
             admin_email=generated.admin_email, image=image,
             duration_s=record.duration_s, readyz_ok=ready,
         ))
@@ -206,7 +208,7 @@ class DeployFlow:
         if record is not None:
             await self.channel.send(
                 chat_id, f"✅ `{org}` {action.kind} done in {record.duration_s:g}s — "
-                         f"https://{org}.hl.{self.cfg.domain}/readyz is ready")
+                         f"{gitops.org_url(self.cfg.repo_dir, org)}/readyz is ready")
             if action.kind == "retry":
                 await self._dm_creds_after_retry(action, org, chat_id)
 
@@ -234,7 +236,7 @@ class DeployFlow:
         await self.channel.send(
             open_id,
             f"One-time admin credentials for **{org}** "
-            f"(https://{org}.hl.{self.cfg.domain}):\n"
+            f"({gitops.org_url(self.cfg.repo_dir, org)}):\n"
             f"email: `{email}`\npassword: `{password}`\n\n"
             f"Rotate it after first login (Account page).",
         )
