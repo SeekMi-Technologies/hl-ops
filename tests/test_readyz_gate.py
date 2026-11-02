@@ -30,9 +30,9 @@ def test_fleet_probe_targets_readyz(monkeypatch):
 
     monkeypatch.setattr(fleet_status.urllib.request, "urlopen", urlopen)
 
-    assert asyncio.run(fleet_status.readyz_ok("mark12", "olatech.ai", timeout=3.0))
+    assert asyncio.run(fleet_status.readyz_ok("https://mark12.stevin.app", timeout=3.0))
     assert seen == {
-        "url": "https://mark12.hl.olatech.ai/readyz",
+        "url": "https://mark12.stevin.app/readyz",
         "agent": "hl-fleetbot/1.0",
         "timeout": 3.0,
     }
@@ -43,7 +43,7 @@ def test_fleet_probe_fails_closed(monkeypatch):
         raise TimeoutError("database unavailable")
 
     monkeypatch.setattr(fleet_status.urllib.request, "urlopen", fail)
-    assert not asyncio.run(fleet_status.readyz_ok("mark12", "olatech.ai"))
+    assert not asyncio.run(fleet_status.readyz_ok("https://mark12.stevin.app"))
 
 
 def test_deploy_smoke_uses_readiness_not_liveness():

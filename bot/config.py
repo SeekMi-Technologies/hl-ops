@@ -64,7 +64,8 @@ class Config:
     repo_dir: Path      # working clone of hl-ops (volume)
     remote_url: str     # ssh remote for pushes
     registry: str       # e.g. ghcr.io/seekmi-technologies/hidden-layer
-    domain: str         # fleet apex, e.g. olatech.ai
+    # No domain here: an org's host comes from the repo (gitops.org_url), the same
+    # [deploy].domain → base.toml [fleet].domain rule render.py applies.
 
     # --- optional: live per-worker stats over SSH (absent key ⇒ manager-local only) ---
     # Node capacity + task placement always come from the manager; this key only unlocks
@@ -132,7 +133,6 @@ def load() -> Config:
             "FLEETBOT_REMOTE_URL", "git@github.com:SeekMi-Technologies/hl-ops.git"
         ),
         registry=registry,
-        domain=os.environ.get("FLEETBOT_DOMAIN", "olatech.ai"),
         node_ssh_user=os.environ.get("FLEETBOT_NODE_SSH_USER", "hlops"),
         node_ssh_key_path=(node_key if (node_key := SECRETS_DIR / "fleetbot_node_ssh_key")
                            .exists() else None),

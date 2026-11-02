@@ -18,7 +18,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Awaitable, Callable
 
-from . import cards, fleet_status
+from . import cards, fleet_status, gitops
 
 if TYPE_CHECKING:
     from .app import FleetBot
@@ -202,7 +202,8 @@ async def _status(bot: "FleetBot", chat_id: str, _sender: str, args: list[str]) 
     if status is None:
         await bot.send(chat_id, f"❌ unknown org `{args[0]}` — try `ls`")
         return
-    await bot.send_card(chat_id, cards.org_status(status=status, domain=bot.cfg.domain))
+    await bot.send_card(chat_id, cards.org_status(
+        status=status, console=gitops.org_url(bot.cfg.repo_dir, status.org)))
 
 
 async def _stats(bot: "FleetBot", chat_id: str, _sender: str, _args: list[str]) -> None:

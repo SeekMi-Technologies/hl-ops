@@ -21,7 +21,6 @@ services:
       FLEETBOT_REPO_DIR: /opt/hl-fleet/hl-ops
       FLEETBOT_REMOTE_URL: git@github.com:SeekMi-Technologies/hl-ops.git
       FLEETBOT_REGISTRY: ghcr.io/seekmi-technologies/hidden-layer
-      FLEETBOT_DOMAIN: olatech.ai
       FLEETBOT_PG_HOST: shared-postgres-pgvector
       FLEETBOT_GHCR_USER: "binghan1227"            # user the read:packages token belongs to (EDIT)
       FLEETBOT_NODE_SSH_USER: "root"               # ssh user for per-worker live `stats` (key in each worker's root authorized_keys)

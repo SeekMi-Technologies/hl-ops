@@ -43,7 +43,7 @@ HL_INGEST_ROOT = ""            # "" = whole repo; a subtree to scope
 HL_INGEST_BRANCH = "main"
 
 # Browser origin allowed to call the API (the org's own console).
-HL_CORS_ORIGINS = "https://{org}.hl.{domain}"
+HL_CORS_ORIGINS = "https://{org}.{domain}"
 
 [deploy]
 # image_channel: "main" (default — follows the shared fleet image via `upgrade all`)

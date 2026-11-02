@@ -13,6 +13,7 @@ import logging
 import os
 import urllib.request
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from . import gitops, images
 from .config import Config
@@ -399,15 +400,16 @@ async def service_logs(org: str, service: str, lines: int) -> str:
 # ------------------------------------------------------------------- readyz
 
 
-async def readyz_ok(org: str, domain: str, timeout: float = 5.0) -> bool:
-    """Probe operational Postgres readiness. Never raises — any failure is False."""
+async def readyz_ok(console_url: str, timeout: float = 5.0) -> bool:
+    """Probe operational Postgres readiness at an org's console URL (gitops.org_url).
+    Never raises — any failure is False."""
 
     def probe() -> bool:
         try:
             # Cloudflare fronts the consoles and 403s the default Python-urllib
             # User-Agent (bot protection) — send our own, like curl does.
             req = urllib.request.Request(
-                f"https://{org}.hl.{domain}/readyz",
+                f"{console_url}/readyz",
                 headers={"User-Agent": "hl-fleetbot/1.0"})
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.status == 200
@@ -417,9 +419,10 @@ async def readyz_ok(org: str, domain: str, timeout: float = 5.0) -> bool:
     return await asyncio.get_running_loop().run_in_executor(None, probe)
 
 
-async def readyz_many(orgs: list[str], domain: str) -> dict[str, bool]:
+async def readyz_many(repo_dir: Path, orgs: list[str]) -> dict[str, bool]:
     """Concurrent probes — wall time ≈ one probe timeout regardless of org count."""
-    results = await asyncio.gather(*(readyz_ok(org, domain) for org in orgs))
+    results = await asyncio.gather(
+        *(readyz_ok(gitops.org_url(repo_dir, org)) for org in orgs))
     return dict(zip(orgs, results))
 
 
@@ -467,7 +470,7 @@ async def gather_ls(cfg: Config) -> tuple[list[OrgRow], list[ServiceInfo], str |
 
     services_res, health, latest_res = await asyncio.gather(
         service_ls(),
-        readyz_many(orgs, cfg.domain),
+        readyz_many(cfg.repo_dir, orgs),
         _latest_main_tag_safe(cfg),
         return_exceptions=True,
     )
@@ -522,7 +525,7 @@ async def gather_status(cfg: Config, org: str) -> OrgStatus | None:
     tag_ref, tasks, healthy = await asyncio.gather(
         images.current_image(org),
         _stack_ps_safe(org),
-        readyz_ok(org, cfg.domain),
+        readyz_ok(gitops.org_url(cfg.repo_dir, org)),
     )
     if not known and tag_ref is None:
         return None
