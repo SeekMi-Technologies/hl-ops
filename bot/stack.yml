@@ -25,10 +25,11 @@ services:
       FLEETBOT_GHCR_USER: "binghan1227"            # user the read:packages token belongs to (EDIT)
       FLEETBOT_NODE_SSH_USER: "root"               # ssh user for per-worker live `stats` (key in each worker's root authorized_keys)
       FLEETBOT_DRY_RUN: "0"
-      # Self-serve registration (#160) — OFF until BOTH this and the fleetbot_signup_token
-      # secret below exist. Mail goes out as base.toml [mail_google]'s sender using the
-      # shared smtp_google_* secrets (decrypted with the age key above); no new mail secret.
-      # FLEETBOT_SIGNUP_API: "https://stevinhq.com"
+      # Self-serve registration (#160) — ON: needs BOTH this and the fleetbot_signup_token
+      # secret below (comment both out to turn it off). Mail goes out as base.toml
+      # [mail_google]'s sender using the shared smtp_google_* secrets (decrypted with the age
+      # key above); no new mail secret.
+      FLEETBOT_SIGNUP_API: "https://stevinhq.com"
     secrets:
       - fleetbot_feishu_app_secret
       # ssh refuses a world-readable private key; docker defaults secrets to 0444
@@ -45,10 +46,9 @@ services:
       # `fleetbot_node_ssh_key` external secret (create it from the key on the manager).
       - source: fleetbot_node_ssh_key
         mode: 0o400
-      # Self-serve registration: bearer token for stevinhq.com /api/ops/* — the same value
-      # as the Pages secret OPS_API_TOKEN (≥32 chars). Uncomment with its `secrets:` entry
-      # once created: `docker secret create fleetbot_signup_token -`.
-      # - fleetbot_signup_token
+      # Self-serve registration: bearer token for stevinhq.com /api/ops/*. Cloudflare holds
+      # only its SHA-256 (Pages secret OPS_API_TOKEN_SHA256). Created 2026-11-02.
+      - fleetbot_signup_token
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       # Host bind, identical path both sides — required for deploy.sh's `-v $HERE:/ops`
@@ -78,4 +78,4 @@ secrets:
   fleetbot_ghcr_token: { external: true }
   fleetbot_contabo_env: { external: true }
   fleetbot_node_ssh_key: { external: true }   # per-worker stats — README §G (create on manager)
-  # fleetbot_signup_token: { external: true } # self-serve registration (#160)
+  fleetbot_signup_token: { external: true }   # self-serve registration (#160)

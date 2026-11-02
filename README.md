@@ -426,11 +426,11 @@ manager still takes no inbound traffic.
 - **Commands:** `signups`; `signup approve <id> [slug]` (subdomain override);
   `signup reject <id>`; `signup reopen <id>`.
 - **Enable:**
-  1. Create the token: `docker secret create fleetbot_signup_token -`, with the same value
-     as the Pages secret `OPS_API_TOKEN`.
-  2. Uncomment `fleetbot_signup_token` and `FLEETBOT_SIGNUP_API` in `bot/stack.yml`.
+  1. Create the token: `docker secret create fleetbot_signup_token -`. Set its SHA-256
+     (hex) as the Pages secret `OPS_API_TOKEN_SHA256`; Cloudflare keeps only the hash.
+  2. `FLEETBOT_SIGNUP_API` and `fleetbot_signup_token` are in `bot/stack.yml`.
   3. Run `docker stack deploy -c bot/stack.yml fleetbot`.
-  Without both, the loop is off.
+  It has been on since 2026-11-02. Comment both out to turn it off.
 
 ---
 
