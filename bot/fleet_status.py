@@ -400,9 +400,13 @@ async def service_logs(org: str, service: str, lines: int) -> str:
 # ------------------------------------------------------------------- readyz
 
 
-async def readyz_ok(console_url: str, timeout: float = 5.0) -> bool:
+async def readyz_ok(console_url: str, timeout: float = 10.0) -> bool:
     """Probe operational Postgres readiness at an org's console URL (gitops.org_url).
-    Never raises — any failure is False."""
+    Never raises — any failure is False.
+
+    10 s, not 5: this probe crosses Cloudflare → Traefik on the manager → the overlay over
+    Tailscale to a Contabo worker → the core → shared Postgres back on the manager. acme
+    answered 200 in 9.6 s and read as "not ready" in ls/status (hl-ops #162)."""
 
     def probe() -> bool:
         try:
