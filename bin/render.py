@@ -413,7 +413,11 @@ def _service(
             "test": ["CMD-SHELL", f"curl -fsS --max-time 5 http://localhost:{port}/readyz || exit 1"],
             "interval": "10s",
             "timeout": "5s",
-            "retries": 6,
+            # 90 s of CONSECUTIVE failures before swarm kills a running core. At 6 (60 s) a
+            # core whose shared Postgres sat behind a Tailscale flap, or whose pool was busy,
+            # was killed while healthy (hl-ops #162: acme exit 137, OOMKilled=false) — and a
+            # restart fixes neither. `monitor` (below) must outlast start_period + retries*interval.
+            "retries": 9,
             # Generous: a cold core loads the fastembed model before it can answer /readyz.
             # Too short here and swarm would kill a task that was merely still booting.
             "start_period": "120s",
@@ -431,9 +435,11 @@ def _service(
             "order": order,
             "failure_action": "pause" if NO_ROLLBACK else "rollback",
             "delay": "5s",
-            # Longer than start_period, or the monitor window closes while the new task is
-            # still legitimately booting and every deploy "succeeds" without being checked.
-            "monitor": "180s",
+            # Longer than start_period + retries*interval (120 s + 9*10 s = 210 s), or the
+            # monitor window closes while the new task is still legitimately booting — or
+            # before swarm has had the chance to call it unhealthy — and every deploy
+            # "succeeds" without being checked.
+            "monitor": "240s",
             "max_failure_ratio": 0,
         }
         svc["deploy"]["rollback_config"] = {
@@ -441,7 +447,7 @@ def _service(
             "order": order,
             "failure_action": "pause",
             "delay": "5s",
-            "monitor": "180s",
+            "monitor": "240s",
         }
     if labels:
         svc["deploy"]["labels"] = labels

@@ -376,6 +376,18 @@ def test_core_is_health_gated_on_readyz():
     # A cold core loads the fastembed model before it can answer. Too short a start_period and
     # swarm kills a task that was only still booting.
     assert health["start_period"] == "120s"
+    # A running core is killed only after 90 s of consecutive failures (hl-ops #162).
+    assert health["retries"] == 9
+
+
+def test_monitor_outlasts_the_unhealthy_verdict():
+    """swarm calls a new task unhealthy at start_period + retries*interval at the latest. A
+    monitor window shorter than that closes first and the deploy "succeeds" unchecked."""
+    core = _core("iris")
+    health, update = core["healthcheck"], core["deploy"]["update_config"]
+    secs = lambda v: int(v.rstrip("s"))  # noqa: E731
+    verdict = secs(health["start_period"]) + health["retries"] * secs(health["interval"])
+    assert secs(update["monitor"]) > verdict
 
 
 def test_core_rolls_start_first_and_rolls_back():
@@ -384,7 +396,7 @@ def test_core_rolls_start_first_and_rolls_back():
     assert deploy["update_config"]["failure_action"] == "rollback"
     # The monitor window must outlast the healthcheck's start_period, or it closes while the
     # new task is still legitimately booting and every deploy "succeeds" unchecked.
-    assert deploy["update_config"]["monitor"] == "180s"
+    assert deploy["update_config"]["monitor"] == "240s"
     # Rolling back a rollback is a loop.
     assert deploy["rollback_config"]["failure_action"] == "pause"
 
