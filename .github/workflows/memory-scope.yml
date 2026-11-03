@@ -57,7 +57,7 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
         run: |
           install -m600 /dev/stdin key <<< "$SSH_KEY"
-          rsync -az -e "ssh -i key -o StrictHostKeyChecking=accept-new" \
+          rsync -az -e "ssh -i key -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=accept-new" \
             --exclude .git ./ "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:~/hl-ops/"
           printf -v user_q '%q' "$GHCR_USER"
           printf -v org_q '%q' "$ORG"
@@ -65,5 +65,5 @@ jobs:
           printf -v confirmation_q '%q' "$CONFIRMATION"
           printf -v run_q '%q' "$GITHUB_RUN_ID"
           remote="docker login ghcr.io -u $user_q --password-stdin >/dev/null && cd ~/hl-ops && bin/memory-scope.sh $org_q $mode_q $confirmation_q $run_q"
-          printf '%s' "$GHCR_TOKEN" | ssh -i key -o StrictHostKeyChecking=accept-new \
+          printf '%s' "$GHCR_TOKEN" | ssh -i key -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=accept-new \
             "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" "$remote"
