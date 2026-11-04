@@ -41,6 +41,9 @@ jobs:
   deploy:
     if: ${{ !inputs.public_phone_mode || inputs.public_phone_mode == 'none' }}
     runs-on: ubuntu-latest
+    # The fleet flock waits up to 900 s (bin/_flock.sh), then a roll + readyz window. Without
+    # a bound, a dead ssh hangs the job for GitHub's 6 h default.
+    timeout-minutes: 45
     environment: production
     steps:
       - uses: actions/checkout@v4
@@ -89,10 +92,13 @@ jobs:
         run: |
           install -m600 /dev/stdin key <<< "$SSH_KEY"
           # Ship the repo to the manager and run deploy.sh there (docker + sops + swarm live there).
-          rsync -az -e "ssh -i key -o StrictHostKeyChecking=accept-new" \
+          # ServerAlive*: deploy.sh can sit silent for minutes (waiting on the fleet flock behind
+          # another deploy). The runner's NAT drops idle TCP after ~4 min and sshd sends no
+          # keepalives, so the session died on the manager while this step hung (2026-11-03).
+          rsync -az -e "ssh -i key -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=accept-new" \
             --exclude .git ./ "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:~/hl-ops/"
           # A config edit must preserve every org's exact running image, including digest.
-          ssh -i key -o StrictHostKeyChecking=accept-new \
+          ssh -i key -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=accept-new \
             "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
             "export SOPS_AGE_KEY='$SOPS_AGE_KEY'; cd ~/hl-ops && \
              if [ '$IMAGE_TAG' = 'CURRENT' ]; then \
