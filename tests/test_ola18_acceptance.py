@@ -74,6 +74,39 @@ def test_capacity_is_read_only_and_requires_real_headroom(available,disk,passes)
         with pytest.raises(RuntimeError):operator.capacity(cfg,ROOT,SimpleNamespace(command=command))
     assert all(args[0] in {"ssh","docker","psql"} for args in calls)
     assert not any("update" in args or "create" in args for args in calls)
+    assert all("-n" in args for args in calls if args[0] == "ssh")
+
+
+def test_worker_diagnostics_leave_caller_input_intact(tmp_path):
+    # An actual child ssh substitute drains stdin unless passed OpenSSH's -n flag.
+    ssh = tmp_path/"ssh"
+    ssh.write_text("#!/usr/bin/env python3\nimport sys\n"
+        "if '-n' not in sys.argv: sys.stdin.read()\n"
+        "print('fs 99999999 1 9000000 1% /docker')\n"
+        "print('Mem: 8192 100 100 0 0 4000')\n")
+    ssh.chmod(0o700)
+    driver = '''
+import importlib.util,json,subprocess,sys
+from pathlib import Path
+from types import SimpleNamespace
+root=Path(sys.argv[1])
+spec=importlib.util.spec_from_file_location('operator',root/'.github/scripts/ola18-operator.py')
+operator=importlib.util.module_from_spec(spec);spec.loader.exec_module(operator)
+node={'Spec':{'Role':'worker','Availability':'active','Labels':{'landlock':'true'}},'Status':{'State':'ready','Addr':'192.0.2.1'},'Description':{'Hostname':'free-worker'}}
+def command(args):
+ if args[0]=='psql':return '200|20'
+ if args[:3]==['docker','node','ls']:return 'nodeid'
+ if args[:3]==['docker','node','inspect']:return json.dumps([node])
+ if args[:3]==['docker','service','ps']:return 'sandbox-worker'
+ return subprocess.check_output(args,text=True)
+cfg=SimpleNamespace(pg_admin_url='test',node_ssh_key_path=Path('key'),node_known_hosts_path=Path('known'),node_ssh_user='test')
+operator.capacity(cfg,root,SimpleNamespace(command=command))
+assert json.load(sys.stdin)=={'sentinel':'input-must-remain'}
+'''
+    result = subprocess.run([__import__('sys').executable,"-c",driver,str(ROOT)],
+        input=json.dumps({"sentinel":"input-must-remain"}),capture_output=True,text=True,
+        env={**os.environ,"PATH":str(tmp_path)+os.pathsep+os.environ['PATH']})
+    assert result.returncode == 0,result.stderr
 
 
 def test_real_multi_org_config_push_selects_no_automatic_deployment(tmp_path):

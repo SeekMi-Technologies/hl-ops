@@ -83,7 +83,7 @@ def capacity(cfg, root, common):
                 node["Status"].get("State") != "ready" or
                 node["Spec"].get("Labels", {}).get("landlock") != "true"):
             continue
-        raw = common.command(["ssh", "-i", str(cfg.node_ssh_key_path), "-o", "BatchMode=yes",
+        raw = common.command(["ssh", "-n", "-i", str(cfg.node_ssh_key_path), "-o", "BatchMode=yes",
             "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new",
             "-o", "UserKnownHostsFile="+str(cfg.node_known_hosts_path),
             cfg.node_ssh_user+"@"+node["Status"]["Addr"],
@@ -140,6 +140,12 @@ def main():
     parser.add_argument("build", nargs="?", default="")
     args = parser.parse_args()
     validate(args.mode,args.image,args.build)
+    # Consume the caller's registry payload before any subprocess can inherit stdin.
+    registry = json.load(sys.stdin) if args.mode == "provision" else None
+    if args.mode == "provision" and (not isinstance(registry,dict) or
+            set(registry) != {"GHCR_USER","GHCR_TOKEN"} or
+            not all(isinstance(v,str) and v for v in registry.values())):
+        raise RuntimeError("per-run registry credentials required")
     root = Path(__file__).resolve().parents[2]
     sys.path.insert(0,str(root))
     from bot import config, images, provisioner
@@ -160,9 +166,6 @@ def main():
     org_cfg = tomllib.loads((root / "orgs" / TARGET / "config.toml").read_text())
     if org_cfg["deploy"].get("node_hostname") not in safe_nodes:
         raise RuntimeError("acceptance org must be pinned to a worker with verified headroom")
-    registry = json.load(sys.stdin)
-    if set(registry) != {"GHCR_USER","GHCR_TOKEN"} or not all(registry.values()):
-        raise RuntimeError("per-run registry credentials required")
     cfg = dataclasses.replace(cfg,ghcr_user=registry["GHCR_USER"],ghcr_token=registry["GHCR_TOKEN"])
     redacted_out = Redacted(sys.stdout,[*fields.values(),cfg.age_key,cfg.ghcr_token])
     redacted_err = Redacted(sys.stderr,[*fields.values(),cfg.age_key,cfg.ghcr_token])
@@ -171,6 +174,7 @@ def main():
             os.environ["HOME"] = home
             os.environ["DOCKER_CONFIG"] = str(Path(home) / ".docker")
             logging.basicConfig(level=logging.INFO,stream=sys.stdout)
+            print("OLA18_STAGE image_verification",flush=True)
             asyncio.run(images.verify_pullable(cfg,args.image))
             common.command(["docker","pull",args.image])
             actual = common.command(["docker","run","--rm","--entrypoint","python",args.image,
@@ -180,8 +184,11 @@ def main():
             before = common.service_versions()
             common.OWNERSHIP_DIR = Path("/opt/hl-fleet/ola18/ownership")
             try:
+                print("OLA18_STAGE ownership_guard",flush=True)
                 common.ownership_guard(cfg,root,TARGET,args.image,fields)
+                print("OLA18_STAGE shared_guard",flush=True)
                 guard_shared(root,env,common)
+                print("OLA18_STAGE provision",flush=True)
                 asyncio.run(provisioner.provision(cfg,TARGET,args.image,
                     lambda stage:print("stage="+stage,flush=True)))
                 common.verify_tasks(TARGET+"_core",args.image)
