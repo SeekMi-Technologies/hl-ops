@@ -1,57 +1,57 @@
 # Per-org Slack sign-in credentials
 
-Slack OIDC uses an optional **per-org** confidential client, delivered as Docker
-secrets. The shared callback broker is transport, not a reason to distribute a
-test app's credentials to every org. No Slack keys are added to SHARED_SECRETS.
+Slack OIDC uses optional per-org Docker secrets. The shared callback broker does
+not require a shared OAuth client. No Slack keys are added to SHARED_SECRETS.
+The org-secret workflow accepts slack_client_id and slack_client_secret; values
+travel through stdin, SOPS ciphertext and per-org secret mounts, never config
+TOML, command arguments, PR prose or logs. Entry exports HL_SLACK_CLIENT_ID and
+HL_SLACK_CLIENT_SECRET; database maintenance tasks receive neither.
 
-For the selected org, save the app's existing Client ID and Client Secret as
-temporary repository Actions secrets named `<ORG>_SLACK_CLIENT_ID` and
-`<ORG>_SLACK_CLIENT_SECRET` (upper-case org). Do not paste values into workflow
-inputs, config TOML, command arguments, PRs or logs. Send values over stdin to
-`gh secret set`, or use GitHub's secret-entry UI.
+## Independent OLA-18 acceptance
 
-Run the existing **org secret** workflow twice with the selected org and keys
-`slack_client_id` / `slack_client_secret`, leaving overwrite false for initial
-setup. Each workflow writes only that org's SOPS ciphertext to main. Remove the
-temporary Actions source secrets after successful encryption. The ciphertext
-commit does not itself deploy the org.
+The owner selected a new ola18test org after the original sandbox candidate was
+found to have in-progress tasks and was identified as another developer's org.
+No candidate image, test account or Slack binding was deployed to sandbox. This
+change restores sandbox/secrets.enc byte-for-byte to its pre-test-preparation
+blob, alongside adding ola18test. The existing multiple-org config-push guard
+selects no automatic deployment; its actual shell is exercised by a test.
+Provision ola18test explicitly only after reviewing this change.
 
-Deploy only the selected org with a reviewed, pinned HIDE image that implements
-Slack OIDC (OLA-18). The normal deploy materializes `<org>_slack_client_id` and
-`<org>_slack_client_secret`; render mounts those into the org core, and the
-entrypoint exports HL_SLACK_CLIENT_ID / HL_SLACK_CLIENT_SECRET. Database-only
-maintenance tasks receive neither credential. Missing keys leave Slack disabled.
-No other org receives these keys or a shared fallback.
+ola18test has a fresh database/role, JWT/admin credentials, artifact storage and
+service. Its SOPS-encrypted credentials include Ola SSO Test's client pair. It
+is excluded from fleet-wide image upgrades; code execution, CLI sandbox and
+browser/phone voice admission are disabled. The registered callback remains
+https://connect.stevin.app/auth/sso/slack/callback with openid/profile/email.
 
-The app must register the fleet's HTTPS broker callback:
-https://connect.stevin.app/auth/sso/slack/callback . Use only openid/profile/email.
-Verify the selected org's public URL, broker config and Secure cookies. Test an
-existing, setup-complete account: sign in with its existing method, link Slack
-on Account, then log out and sign in with Slack alone. Confirm the original
-canonical person and role persist, with no automatic account creation, email
-linking or mailbox-ownership stamp. The broker must return to the selected org.
+The OLA-18 Slack SSO acceptance workflow has five manual modes:
 
-Record the prior image/digest and schema plan before deployment. Rollback
-disables/detaches this org's Slack pair and restores the prior reviewed image
-when schema compatibility permits; preserve account aliases and existing login
-methods. Other orgs and shared OAuth providers need no changes.
+- preflight: read the PG budget, eligible workers' real free memory/disk, and
+  sandbox placement. Require at least 2 GiB available memory and 3 GiB disk; the
+  acceptance org must use a different worker from sandbox.
+- provision: require an immutable reviewed image and full code SHA, plus a pin
+  to a worker that still has headroom. Use an isolated fleet-operator bundle and
+  the normal provisioning scripts. Ownership markers refuse existing unrelated
+  resources. Shared secret rotation and embedder mutation are blocked. Audit
+  other services' version indexes before/after; only ola18test_core may change.
+- inspect: content-free DB/identity/task counts plus exact image/config.
+- prepare: require the inspected exact image and temporary OLA18TEST_PASSWORD
+  Actions source (at least 24 characters). Create only the named member fixture
+  ola18-slack-20261104@example.invalid through HIDE auth.create_user before OAuth.
+  Reuse it only when the existing role/password match; never reset credentials.
+- proof: read the original fixture ID/role/eligibility, unchanged email and
+  verification flags, aggregate counts and hashes of Slack subjects.
 
-## Sandbox acceptance fixture and proof
+Inspection/fixture tasks are private, bounded one-shots with only their own DB
+secret and, during prepare, a temporary password secret. They inherit the org
+placement, publish no port and are removed afterward. The workflow serializes
+with deploy-ola18test. Remove the temporary Actions password source after prepare;
+local test logins stay in ignored mode-0600 files.
 
-The manual **sandbox Slack SSO check** workflow is deliberately fixed to sandbox.
-`inspect` records its exact image and content-free database counts; `prepare`
-requires that exact image plus the temporary SANDBOX_OLA18_TEST_PASSWORD Actions
-secret (at least 24 characters). It creates only the member fixture
-ola18-slack-20261104@example.invalid via HIDE's normal account API before OAuth.
-An existing fixture is reused only if its role and password already match; no
-existing credentials, roles or aliases are overwritten. `proof` requires the
-exact deployed image and reports the same person's ID/role/eligibility, unchanged
-email/verification flags and hashes of Slack subjects, plus aggregate counts.
+Verify no automatic Slack admission first, then password login, Account linking
+through the shared broker, logout and Slack-only login. Compare browser and DB
+canonical identity, role, person/alias counts and email-ownership state.
+The successful local direct-HTTPS test alone is not shared-broker acceptance.
 
-The private one-shot task inherits sandbox placement, mounts only its database
-secret (plus the temporary fixture password during prepare), and is removed
-after completion. Its temporary Docker password secret is removed too. It has
-no published port, Slack client credentials, agent runtime or employee data dump.
-The workflow shares deploy-sandbox concurrency with normal deployments. Remove
-the Actions password source after prepare succeeds; keep the local test login
-only in ignored, mode-0600 evidence storage until acceptance cleanup is decided.
+Rollback affects only ola18test: disable/detach its Slack pair and restore its
+exact prior image when schema-compatible. Preserve identities unless explicitly
+retiring the disposable test org. No existing developer org needs a rollout.

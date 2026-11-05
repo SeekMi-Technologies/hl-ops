@@ -328,6 +328,8 @@ CODEACT_OPT_OUTS: dict[str, dict[str, str]] = {
 }
 CODEACT_FLAGS = ("HL_CODE_EXEC_ENABLED", "HL_CODE_EXEC_DEFAULT_ON",
                  "HL_CODE_EXEC_BRIDGE_ENABLED", "HL_CLI_SANDBOX_ENABLED")
+# Dedicated login-only OLA-18 acceptance org. All four execution switches stay off.
+CODEACT_OPT_OUTS["ola18test"] = {flag: "false" for flag in CODEACT_FLAGS}
 
 
 def test_every_live_org_renders_codeact_on_or_its_declared_opt_out():

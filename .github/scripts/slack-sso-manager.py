@@ -1,4 +1,4 @@
-"""Bounded sandbox-only OLA-18 fixture/proof runner; manager Python 3.6 compatible.
+"""Bounded ola18test-only OLA-18 fixture/proof runner; manager Python 3.6 compatible.
 
 No provider credentials, database passwords or session tokens are printed. The only
 database mutation is creating the named member fixture before OAuth, through HIDE's
@@ -24,7 +24,7 @@ try:
     mode = sys.argv[1]
     account = "ola18-slack-20261104@example.invalid"
     conninfo = make_conninfo(host=os.environ["HL_PG_HOST"],
-        port=os.environ["HL_PG_PORT"], dbname="hl_sandbox", user="sandbox",
+        port=os.environ["HL_PG_PORT"], dbname="hl_ola18test", user="ola18test",
         password=Path("/run/secrets/pg_password").read_text())
     with ConnectionPool(conninfo, kwargs={"row_factory":dict_row,
             "prepare_threshold":None}) as pool:
@@ -89,33 +89,34 @@ def validate(payload):
 
 def main(payload):
     mode = validate(payload)
-    service = json.loads(run(["docker", "service", "inspect", "sandbox_core"]))[0]
+    service = json.loads(run(["docker", "service", "inspect", "ola18test_core"]))[0]
     template = service["Spec"]["TaskTemplate"]
     container = template["ContainerSpec"]
     image = container["Image"]
-    if not image.startswith("ghcr.io/seekmi-technologies/hidden-layer:"):
-        raise ValueError("unexpected sandbox image registry")
+    if not (image.startswith("ghcr.io/seekmi-technologies/hidden-layer:") or
+            image.startswith("ghcr.io/seekmi-technologies/hidden-layer@sha256:")):
+        raise ValueError("unexpected ola18test image registry")
     if payload.get("expected_image") and image != payload["expected_image"]:
-        raise ValueError("sandbox image changed since inspection")
+        raise ValueError("ola18test image changed since inspection")
     env = dict(x.split("=", 1) for x in container.get("Env", []) if "=" in x)
-    if env.get("HL_PG_DBNAME") != "hl_sandbox" or env.get("HL_PG_USER") != "sandbox":
-        raise ValueError("sandbox database identity mismatch")
+    if env.get("HL_PG_DBNAME") != "hl_ola18test" or env.get("HL_PG_USER") != "ola18test":
+        raise ValueError("ola18test database identity mismatch")
     mounts = {s["SecretName"]: s.get("File", {}).get("Name")
               for s in container.get("Secrets", [])}
-    if mounts.get("sandbox_pg_password") != "pg_password":
-        raise ValueError("sandbox database secret mismatch")
+    if mounts.get("ola18test_pg_password") != "pg_password":
+        raise ValueError("ola18test database secret mismatch")
     print("OLA18_SERVICE " + json.dumps({"image":image,
         "public_url":env.get("HL_PUBLIC_URL"),
         "broker_url":env.get("HL_SSO_BROKER_URL"),
         "slack_mounts":sorted(k for k in mounts if "slack_client" in k)}),flush=True)
-    name = "ola18-sandbox-check-" + str(payload["run_id"])
+    name = "ola18-sso-check-" + str(payload["run_id"])
     secret = name + "-password"
     created_service = created_secret = False
     try:
         args = ["docker", "service", "create", "--detach=true", "--name", name,
             "--with-registry-auth", "--restart-condition", "none", "--network", "hl-data",
             "--limit-memory", "256M", "--reserve-memory", "128M",
-            "--secret", "source=sandbox_pg_password,target=pg_password",
+            "--secret", "source=ola18test_pg_password,target=pg_password",
             "--entrypoint", "python"]
         for constraint in template.get("Placement", {}).get("Constraints", []):
             args += ["--constraint", constraint]
@@ -135,11 +136,11 @@ def main(payload):
                     if line.startswith(("OLA18_PROOF ", "OLA18_CHECK_FAILED ")):
                         print(line,flush=True)
                 if not state.startswith("Complete") or "OLA18_PROOF " not in logs:
-                    raise RuntimeError("sandbox proof task failed")
+                    raise RuntimeError("ola18test proof task failed")
                 break
             time.sleep(2)
         else:
-            raise RuntimeError("sandbox proof task timed out")
+            raise RuntimeError("ola18test proof task timed out")
     finally:
         if created_service:
             run(["docker", "service", "rm", name])

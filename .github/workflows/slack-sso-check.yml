@@ -1,32 +1,39 @@
-name: sandbox Slack SSO check
+name: OLA-18 Slack SSO acceptance
 on:
   workflow_dispatch:
     inputs:
       mode:
         type: choice
-        options: [inspect, prepare, proof]
+        options: [preflight, provision, inspect, prepare, proof]
         default: inspect
       expected_image:
-        description: "Exact inspected sandbox image; required for prepare/proof"
+        description: "Exact inspected ola18test image; required for prepare/proof"
+        default: ""
+      image_tag:
+        description: "Immutable reviewed image for provisioning"
+        default: ""
+      build_sha:
+        description: "Full reviewed code SHA for provisioning"
         default: ""
 permissions:
   contents: read
 concurrency:
-  group: deploy-sandbox
+  group: deploy-ola18test
   cancel-in-progress: false
 jobs:
   check:
+    if: ${{ inputs.mode == 'inspect' || inputs.mode == 'prepare' || inputs.mode == 'proof' }}
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
-      - name: Sandbox-only fixture or content-free proof
+      - name: ola18test-only fixture or content-free proof
         env:
           SSH_KEY: ${{ secrets.SSH_KEY }}
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_HOST: ${{ secrets.SSH_HOST }}
-          TEST_PASSWORD: ${{ secrets.SANDBOX_OLA18_TEST_PASSWORD }}
+          TEST_PASSWORD: ${{ secrets.OLA18TEST_PASSWORD }}
           MODE: ${{ inputs.mode }}
           EXPECTED_IMAGE: ${{ inputs.expected_image }}
         run: |
@@ -58,6 +65,24 @@ jobs:
                       if value:
                           detail = detail.replace(value, "[redacted]")
                   print(detail[-2000:],end="")
-                  print("Sandbox operator failed; exit",result.returncode)
+                  print("OLA-18 test operator failed; exit",result.returncode)
                   raise SystemExit(result.returncode)
           PY
+  provision:
+    if: ${{ inputs.mode == 'preflight' || inputs.mode == 'provision' }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dedicated OLA-18 org operation
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          GHCR_USER: ${{ secrets.GHCR_USER }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+          MODE: ${{ inputs.mode }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          BUILD_SHA: ${{ inputs.build_sha }}
+        run: bash .github/scripts/run-ola18-sso.sh

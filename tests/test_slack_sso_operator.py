@@ -14,7 +14,7 @@ SCRIPT = ROOT / ".github/scripts/slack-sso-manager.py"
 spec = importlib.util.spec_from_file_location("slack_sso_manager", SCRIPT)
 operator = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(operator)
-IMAGE = "ghcr.io/seekmi-technologies/hidden-layer:sandbox-test@sha256:abc"
+IMAGE = "ghcr.io/seekmi-technologies/hidden-layer:ola18test-test@sha256:abc"
 
 
 def test_manager_compatibility_and_manual_read_only_workflow():
@@ -24,9 +24,9 @@ def test_manager_compatibility_and_manual_read_only_workflow():
                    Loader=yaml.BaseLoader)
     assert set(wf["on"]) == {"workflow_dispatch"}
     assert wf["permissions"] == {"contents": "read"}
-    assert wf["concurrency"]["group"] == "deploy-sandbox"
+    assert wf["concurrency"]["group"] == "deploy-ola18test"
     assert wf["jobs"]["check"]["environment"] == "production"
-    assert set(wf["on"]["workflow_dispatch"]["inputs"]) == {"mode", "expected_image"}
+    assert set(wf["on"]["workflow_dispatch"]["inputs"]) == {"mode", "expected_image", "image_tag", "build_sha"}
 
 
 @pytest.mark.parametrize("payload", [
@@ -41,20 +41,20 @@ def test_invalid_requests_stop_before_docker(monkeypatch, payload):
         operator.main(payload)
 
 
-def _fake(monkeypatch, *, image=IMAGE, db="hl_sandbox", target="pg_password"):
+def _fake(monkeypatch, *, image=IMAGE, db="hl_ola18test", target="pg_password"):
     calls = []
     service = {"Spec":{"TaskTemplate":{
         "ContainerSpec":{"Image":image,
             "Env":["HL_PG_HOST=pg", "HL_PG_PORT=5432", "HL_PG_DBNAME="+db,
-                   "HL_PG_USER=sandbox", "HL_PUBLIC_URL=https://sandbox.stevin.app",
+                   "HL_PG_USER=ola18test", "HL_PUBLIC_URL=https://ola18test.stevin.app",
                    "HL_SSO_BROKER_URL=https://connect.stevin.app"],
-            "Secrets":[{"SecretName":"sandbox_pg_password", "File":{"Name":target}}]},
+            "Secrets":[{"SecretName":"ola18test_pg_password", "File":{"Name":target}}]},
         "Placement":{"Constraints":["node.role==worker", "node.labels.landlock==true"]}}}}
 
     def run(args, value=None):
         calls.append((args, value))
         if args[:3] == ["docker", "service", "inspect"]:
-            assert args[3] == "sandbox_core"
+            assert args[3] == "ola18test_core"
             return json.dumps([service])
         if args[:3] == ["docker", "service", "ps"]:
             return "Complete 1 second ago"
@@ -96,12 +96,12 @@ def test_prepare_uses_password_stdin_and_only_private_narrow_task_mounts(monkeyp
     task = next(args for args, value in calls if args[:3] == ["docker", "service", "create"])
     assert "--publish" not in task
     mounts = [task[i+1] for i, x in enumerate(task) if x == "--secret"]
-    assert mounts == ["source=sandbox_pg_password,target=pg_password",
-                      "source=ola18-sandbox-check-123-password,target=test_password"]
+    assert mounts == ["source=ola18test_pg_password,target=pg_password",
+                      "source=ola18-sso-check-123-password,target=test_password"]
     assert "node.labels.landlock==true" in task
     assert "--limit-memory" in task
-    assert calls[-2][0] == ["docker", "service", "rm", "ola18-sandbox-check-123"]
-    assert calls[-1][0] == ["docker", "secret", "rm", "ola18-sandbox-check-123-password"]
+    assert calls[-2][0] == ["docker", "service", "rm", "ola18-sso-check-123"]
+    assert calls[-1][0] == ["docker", "secret", "rm", "ola18-sso-check-123-password"]
 
 
 def test_proof_has_no_password_secret_or_account_creation_mode(monkeypatch):
@@ -109,7 +109,7 @@ def test_proof_has_no_password_secret_or_account_creation_mode(monkeypatch):
     operator.main({"mode":"proof", "run_id":"123", "expected_image":IMAGE})
     task = next(args for args, value in calls if args[:3] == ["docker", "service", "create"])
     assert task[-1] == "proof"
-    assert "source=ola18-sandbox-check-123-password,target=test_password" not in task
+    assert "source=ola18-sso-check-123-password,target=test_password" not in task
     assert not any(args[:2] == ["docker", "secret"] for args, value in calls)
 
 
