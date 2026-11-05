@@ -1,67 +1,35 @@
-name: manager diagnostics
-run-name: "Voice recording ${{ inputs.recording_operation || 'diagnostic' }} ${{ inputs.org }}"
-
-on:
-  workflow_dispatch:
-    inputs:
-      prune_unused_images:
-        description: "Remove Docker images not referenced by any container"
-        required: true
-        default: false
-        type: boolean
-      recording_operation:
-        description: "Voice recording operation (enable is one guarded existing core)"
-        type: choice
-        options: [none, audit, enable, lock]
-        default: none
-      org:
-        description: "Existing org for enable"
-        default: ""
-      expected_image:
-        description: "Exact inspected current image digest"
-        default: ""
-      candidate_image:
-        description: "Reviewed public audio image digest (optional)"
-        default: ""
-      candidate_build:
-        description: "Full reviewed public build SHA (optional)"
-        default: ""
-
+name: Recover cancelled OLA-18 deployment CLI
+on: workflow_dispatch
+permissions:
+  contents: read
+  actions: read
 jobs:
-  inspect:
+  recover:
     runs-on: ubuntu-latest
     environment: production
-    timeout-minutes: 30
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@v4
-      - name: Guarded voice recording operation
-        if: ${{ inputs.recording_operation != 'none' && inputs.recording_operation != '' }}
+      - name: Verify cancelled source and exact recovery scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api repos/SeekMi-Technologies/hl-ops/actions/runs/41951212795 --jq .status)" = completed
+          test "$(gh api repos/SeekMi-Technologies/hl-ops/actions/runs/41951212795 --jq .conclusion)" = cancelled
+          python3 .github/scripts/ola18-recover-cancelled.py --self-test
+      - name: Terminate only the old owned deployment CLI
         env:
           SSH_KEY: ${{ secrets.SSH_KEY }}
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_HOST: ${{ secrets.SSH_HOST }}
-          MODE: ${{ inputs.recording_operation }}
-          ORG: ${{ inputs.org }}
-          EXPECTED: ${{ inputs.expected_image }}
-          CANDIDATE: ${{ inputs.candidate_image }}
-          BUILD: ${{ inputs.candidate_build }}
-        run: bash .github/scripts/run-voice-recording.sh
-      - name: Inspect manager disk usage
-        if: ${{ inputs.recording_operation == 'none' || inputs.recording_operation == '' }}
-        env:
-          SSH_KEY: ${{ secrets.SSH_KEY }}
         run: |
-          install -m600 /dev/stdin key <<< "$SSH_KEY"
-          ssh -i key -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=accept-new \
-            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
-            'df -h / "$HOME"; docker system df; docker service ls; docker node ls'
-
-      - name: Prune unused images and verify free space
-        if: ${{ inputs.prune_unused_images }}
-        env:
-          SSH_KEY: ${{ secrets.SSH_KEY }}
-        run: |
-          install -m600 /dev/stdin key <<< "$SSH_KEY"
-          ssh -i key -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=accept-new \
-            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
-            'docker image prune -a -f; df -h / "$HOME"; docker system df'
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          source=Path('.github/scripts/run-ola18-sso.sh').read_text()
+          source=source[:source.index('if [[ "$MODE" == preflight ]]; then')]
+          source=source.replace('.github/scripts/ola18-operator.py \\\n', '.github/scripts/ola18-operator.py .github/scripts/ola18-recover-cancelled.py \\\n')
+          source=source.replace(".github/scripts/ola18-operator.py' '$MODE' '$IMAGE_TAG' '$BUILD_SHA'", ".github/scripts/ola18-recover-cancelled.py'")
+          source+='timeout 90 "${SSH[@]}" "$RUN"\n'
+          subprocess.run(['bash','-c',source],env={**__import__('os').environ,'MODE':'preflight','IMAGE_TAG':'','BUILD_SHA':''},check=True)
+          PY
