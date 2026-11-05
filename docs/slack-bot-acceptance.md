@@ -1,8 +1,11 @@
 # Slack text bot: deployment preparation
 
 Status: isolated core, dedicated edge and private route database deployed and
-transport-verified. Slack Event Subscriptions are still Off pending the owner's
-action-time confirmation; real Slack-message acceptance has not begun.
+transport-verified. After explicit owner confirmation, Slack Event Subscriptions
+are On and the Request URL is Verified by Slack's real challenge. The four saved
+events are app_mention, message.im, tokens_revoked and app_uninstalled. Existing
+OAuth scopes, SSO callback and other app features were read back unchanged.
+Owner login/account binding and real Slack-message acceptance are still pending.
 Owning work: OLA-42 / HIDE #735.
 
 The text adapter requires per-org `slack_bot_token` and `slack_edge_key` secrets.
