@@ -209,7 +209,7 @@ def test_live_preflight_fails_closed_when_capacity_is_insufficient(monkeypatch, 
         if args[0] == 'df':
             disk = (4 if failure == 'manager_disk' else 10) * 1024**2
             return f'Filesystem Size Used Avail\n/dev/disk 99999999 1000 {disk} 10% /\n'
-        if args[0] == 'psql': return '100' if failure == 'pg_limit' else '300'
+        if args[0] == 'psql': return '40' if failure == 'pg_limit' else '250'
         pytest.fail(str(args))
     monkeypatch.setattr(op, 'command', command)
     cfg = SimpleNamespace(node_ssh_key_path=Path('/unused'), node_known_hosts_path=Path('/unused'),

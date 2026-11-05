@@ -96,9 +96,14 @@ def preflight(cfg, selected=None):
     if problem:
         raise RuntimeError(problem)
     services = inspect('service', command(['docker', 'service', 'ls', '-q']).split())
-    live_cores = sum(s['Spec']['Name'].endswith('_core') for s in services)
-    if (live_cores + (ORG + '_core' not in helpers.service_versions())) * 8 + 30 > 300:
-        raise RuntimeError('Live Postgres pool budget would exceed fleet maximum')
+    core_services = [s for s in services if s['Spec']['Name'].endswith('_core')]
+    # Read running desired environments: an older org without pool pins must use
+    # the renderer's conservative pre-pin defaults, not an assumed eight slots.
+    live_need = 30 + sum(render._pg_core_ceiling(dict(value.split('=', 1)
+        for value in s['Spec'].get('TaskTemplate', {}).get('ContainerSpec', {}).get('Env', []) if '=' in value))
+        for s in core_services)
+    if not any(s['Spec']['Name'] == ORG + '_core' for s in core_services):
+        live_need += 8  # candidate's explicit base pins: pool4 + mem0pool3 + session1
     if not cfg.node_ssh_key_path:
         raise RuntimeError('Worker capacity inspection key is unavailable')
     nodes = inspect('node', command(['docker', 'node', 'ls', '-q']).split())
@@ -132,12 +137,11 @@ def preflight(cfg, selected=None):
     if manager_mem < 640 * 1024:
         raise RuntimeError('Manager needs 640 MiB available for schema/render one-shots')
     actual_limit = int(command(['psql', '-At', '-d', cfg.pg_admin_url, '-c', 'SHOW max_connections;']).strip())
-    live_need = (live_cores + (ORG + '_core' not in helpers.service_versions())) * 8 + 30
     active_connections = command(['psql', '-At', '-d', cfg.pg_admin_url, '-c',
         "SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend';"]).strip()
     print(f'pg_capacity live_limit={actual_limit} conservative_pool_ceiling={live_need} client_connections={active_connections}', flush=True)
-    if actual_limit < 300:
-        raise RuntimeError('Live Postgres connection limit is below the configured fleet budget')
+    if live_need > actual_limit:
+        raise RuntimeError('Live Postgres connection budget cannot fit this candidate')
     chosen = max(candidates)
     return {'node': chosen[1], 'address': chosen[2]}
 
