@@ -12,6 +12,7 @@ HL_WEB_LIVE_ENABLED = "false"
 HL_PHONE_LIVE_ENABLED = "false"
 HL_PHONE_VERIFICATION_ENABLED = "false"
 HL_PHONE_SIP_ENABLED = "false"
+HL_REALTIME_AUDIO_RECORDING_ENABLED = "false"
 
 # Feishu is connected AFTER deploy from the web console ("Connect Feishu").
 # GitHub action target + ingest scope for this org.
