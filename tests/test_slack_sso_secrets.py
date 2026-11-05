@@ -34,42 +34,42 @@ def _render(org, present):
 
 
 def test_only_the_target_org_receives_its_slack_client():
-    present = ["sandbox_slack_client_id", "sandbox_slack_client_secret"]
-    stack = _render("sandbox", present)
+    present = ["ola18test_slack_client_id", "ola18test_slack_client_secret"]
+    stack = _render("ola18test", present)
     mounts = stack["services"]["core"]["secrets"]
     for key in ("slack_client_id", "slack_client_secret"):
-        assert {"source": f"sandbox_{key}", "target": key} in mounts
+        assert {"source": f"ola18test_{key}", "target": key} in mounts
         assert "HL_" + key.upper() not in stack["services"]["core"]["environment"]
     other = _render("acme", present)
     assert not any(m["target"].startswith("slack_")
                    for m in other["services"]["core"]["secrets"])
-    assert not any(k.startswith("sandbox_slack_") for k in other["secrets"])
+    assert not any(k.startswith("ola18test_slack_") for k in other["secrets"])
 
 
 def test_absent_or_bare_fleet_slack_secrets_do_not_enable_an_org():
-    stack = _render("sandbox", ["slack_client_id", "slack_client_secret"])
+    stack = _render("ola18test", ["slack_client_id", "slack_client_secret"])
     assert not any(m["target"].startswith("slack_")
                    for m in stack["services"]["core"]["secrets"])
 
 
 def test_database_maintenance_never_receives_slack_credentials(monkeypatch):
     monkeypatch.setattr(render, "PRESENT", {
-        "sandbox_pg_password", "sandbox_slack_client_id", "sandbox_slack_client_secret",
+        "ola18test_pg_password", "ola18test_slack_client_id", "ola18test_slack_client_secret",
     })
-    definitions, mounts = render._secret_defs("sandbox", only_targets={"pg_password"})
-    assert definitions == {"sandbox_pg_password": {"external": True}}
-    assert mounts == [{"source": "sandbox_pg_password", "target": "pg_password"}]
+    definitions, mounts = render._secret_defs("ola18test", only_targets={"pg_password"})
+    assert definitions == {"ola18test_pg_password": {"external": True}}
+    assert mounts == [{"source": "ola18test_pg_password", "target": "pg_password"}]
 
 
 @pytest.mark.parametrize("key", ["slack_client_id", "slack_client_secret"])
 def test_org_secret_setter_accepts_slack_slots_without_allowing_bootstrap_keys(key):
     assert setter.validate({
-        "org": "sandbox", "key": key, "value": "test-oidc-value",
+        "org": "ola18test", "key": key, "value": "test-oidc-value",
         "sops_age_key": "AGE-SECRET-KEY-test",
-    }) == ("sandbox", key, "test-oidc-value", False)
+    }) == ("ola18test", key, "test-oidc-value", False)
     with pytest.raises(setter.SetError):
         setter.validate({
-            "org": "sandbox", "key": "jwt_secret", "value": "test-value",
+            "org": "ola18test", "key": "jwt_secret", "value": "test-value",
             "sops_age_key": "AGE-SECRET-KEY-test",
         })
 
