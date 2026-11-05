@@ -33,6 +33,8 @@ SETTABLE = (
     "feishu_encrypt_key",
     "feishu_verification_token",
     "wa_bridge_token",
+    "slack_client_id",
+    "slack_client_secret",
 )
 REQUIRED = ("jwt_secret", "pg_password", "admin_email", "admin_password")
 

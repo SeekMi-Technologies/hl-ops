@@ -1,0 +1,57 @@
+name: sandbox Slack SSO check
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [inspect, prepare, proof]
+        default: inspect
+      expected_image:
+        description: "Exact inspected sandbox image; required for prepare/proof"
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: deploy-sandbox
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sandbox-only fixture or content-free proof
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          TEST_PASSWORD: ${{ secrets.SANDBOX_OLA18_TEST_PASSWORD }}
+          MODE: ${{ inputs.mode }}
+          EXPECTED_IMAGE: ${{ inputs.expected_image }}
+        run: |
+          python3 - <<'PY'
+          import json, os, shlex, subprocess, tempfile
+          from pathlib import Path
+          payload = {"mode":os.environ["MODE"],
+              "expected_image":os.environ["EXPECTED_IMAGE"],
+              "run_id":os.environ["GITHUB_RUN_ID"]}
+          if payload["mode"] == "prepare":
+              payload["password"] = os.environ["TEST_PASSWORD"]
+          with tempfile.TemporaryDirectory() as tmp:
+              key = Path(tmp)/"key"
+              key.write_text(os.environ["SSH_KEY"])
+              key.chmod(0o600)
+              command = "python3 -c " + shlex.quote(
+                  Path(".github/scripts/slack-sso-manager.py").read_text())
+              result = subprocess.run(["ssh","-i",str(key),
+                  "-o","ServerAliveInterval=30","-o","ServerAliveCountMax=10",
+                  "-o","StrictHostKeyChecking=accept-new","-o","BatchMode=yes",
+                  "-o","ConnectTimeout=15",
+                  os.environ["SSH_USER"]+"@"+os.environ["SSH_HOST"],command],
+                  input=json.dumps(payload),text=True,capture_output=True,timeout=350)
+              print(result.stdout,end="")
+              if result.returncode:
+                  print("Sandbox operator failed; exit",result.returncode)
+                  raise SystemExit(result.returncode)
+          PY

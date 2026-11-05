@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import shutil
 from pathlib import Path
 
 from bot import orggen
@@ -15,10 +16,10 @@ render = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(render)
 
 
-def _render(org: str, present: str) -> dict:
+def _render(org: str, present: str, *, root: Path = ROOT) -> dict:
     result = subprocess.run(
         [sys.executable, "bin/render.py", org, "test:tag"],
-        cwd=ROOT,
+        cwd=root,
         env={**os.environ, "HL_PRESENT_SECRETS": present},
         capture_output=True,
         check=True,
@@ -40,16 +41,28 @@ def test_maintenance_jobs_never_receive_the_twilio_token():
     assert mounts == [{"source": "larry1_pg_password", "target": "pg_password"}]
 
 
-def test_larry1_renders_phone_env_without_token_in_environment():
-    stack = _render("larry1", "larry1_pg_password,larry1_twilio_auth_token")
+def test_configured_phone_org_renders_without_token_in_environment(tmp_path):
+    # Live orgs can be offboarded; keep this delivery contract executable without
+    # resurrecting their configuration. Run the real renderer against a fixture.
+    (tmp_path / "bin").mkdir()
+    for name in ("render.py", "hl-entry.sh"):
+        shutil.copy2(ROOT / "bin" / name, tmp_path / "bin" / name)
+    (tmp_path / "base.toml").write_text('[fleet]\ndomain = "example.test"\n')
+    org = tmp_path / "orgs" / "phoneprobe"
+    org.mkdir(parents=True)
+    (org / "config.toml").write_text(
+        '[env]\nHL_PHONE_VERIFICATION_ENABLED = "true"\n'
+        'HL_PHONE_PUBLIC_ORIGIN = "https://phoneprobe.example.test"\n')
+    stack = _render("phoneprobe", "phoneprobe_pg_password,phoneprobe_twilio_auth_token",
+                    root=tmp_path)
     core = stack["services"]["core"]
     env = core["environment"]
     assert env["HL_PHONE_VERIFICATION_ENABLED"] == "true"
-    assert env["HL_PHONE_PUBLIC_ORIGIN"] == "https://larry1.stevin.app"
+    assert env["HL_PHONE_PUBLIC_ORIGIN"] == "https://phoneprobe.example.test"
     assert env["HL_PUBLIC_URL"] == env["HL_PHONE_PUBLIC_ORIGIN"]
     assert env["HL_AUTH_ENABLED"] == "true"
     assert "HL_TWILIO_AUTH_TOKEN" not in env
-    assert {"source": "larry1_twilio_auth_token", "target": "twilio_auth_token"} in core["secrets"]
+    assert {"source": "phoneprobe_twilio_auth_token", "target": "twilio_auth_token"} in core["secrets"]
 
 
 def test_existing_orgs_are_not_touched_by_the_phone_secret():

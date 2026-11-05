@@ -21,6 +21,8 @@ jwt_secret:HL_JWT_SECRET
 pg_password:HL_PG_PASSWORD
 admin_password:HL_ADMIN_PASSWORD
 wa_bridge_token:HL_WA_BRIDGE_TOKEN
+slack_client_id:HL_SLACK_CLIENT_ID
+slack_client_secret:HL_SLACK_CLIENT_SECRET
 deepseek_api_key:HL_DEEPSEEK_API_KEY
 composio_api_key:HL_COMPOSIO_API_KEY
 composio_webhook_secret:HL_COMPOSIO_WEBHOOK_SECRET
