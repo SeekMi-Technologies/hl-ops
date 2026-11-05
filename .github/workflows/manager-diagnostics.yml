@@ -29,7 +29,7 @@ on:
       slack_operation:
         description: "OLA-42 isolated acceptance only; feature branch guard required"
         type: choice
-        options: [none, preflight, prepare, core, edge, route, verify, pause]
+        options: [none, preflight, prepare, core, core-check, edge, route, verify, pause]
         default: none
 
 concurrency:

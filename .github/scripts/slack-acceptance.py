@@ -269,8 +269,26 @@ def secret_create(name, value):
 
 
 def public_json(host, path):
-    with urllib.request.urlopen('https://' + host + '.stevin.app/' + path, timeout=15) as response:
-        return json.load(response)
+    request = urllib.request.Request('https://' + host + '.stevin.app/' + path,
+                                     headers={'User-Agent': 'curl/8.0'})
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        raise RuntimeError(f'Public probe {host}/{path} returned HTTP {error.code}') from None
+
+
+def verify_core(cfg, core, env):
+    role = command(['psql', '-h', cfg.pg_host, '-p', cfg.pg_port, '-U', ORG, '-d', 'hl_' + ORG,
+                    '-At', '-c', "SELECT role FROM person WHERE email='z.yin9898@gmail.com';"],
+                   env={**env, 'PGPASSWORD': core['pg_password']}).strip()
+    if role != 'owner':
+        raise RuntimeError('Bootstrap owner receipt is missing')
+    helpers.verify_tasks(ORG + '_core', CORE_IMAGE)
+    public_json(ORG, 'readyz')
+    if public_json(ORG, 'version').get('build') != BUILD:
+        raise RuntimeError('Core hostname does not serve the approved candidate')
+    print('Candidate core and owner verified')
 
 
 def verify(cfg, owner):
@@ -289,7 +307,7 @@ def signed_probe(signing_secret):
     def post(payload, signed=True):
         raw = json.dumps(payload, separators=(',', ':')).encode()
         stamp = str(int(time.time()))
-        headers = {'Content-Type': 'application/json'}
+        headers = {'Content-Type': 'application/json', 'User-Agent': 'curl/8.0'}
         if signed:
             headers.update({'X-Slack-Request-Timestamp': stamp, 'X-Slack-Signature': 'v0=' +
                 hmac.new(signing_secret.encode(), b'v0:' + stamp.encode() + b':' + raw, hashlib.sha256).hexdigest()})
@@ -319,7 +337,7 @@ def signed_probe(signing_secret):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('mode', choices=['preflight', 'prepare', 'core', 'edge', 'route', 'verify', 'pause'])
+    parser.add_argument('mode', choices=['preflight', 'prepare', 'core', 'core-check', 'edge', 'route', 'verify', 'pause'])
     args = parser.parse_args()
     sys.path.insert(0, str(ROOT))
     from bot import config
@@ -362,16 +380,9 @@ def main():
                 command(['bash', str(ROOT / 'bin/provision.sh'), ORG, CORE_IMAGE], env=env)
                 command(['psql', '-d', cfg.pg_admin_url, '-v', 'ON_ERROR_STOP=1', '-c',
                          'REVOKE CONNECT ON DATABASE hl_ola42test FROM PUBLIC;'])
-                role = command(['psql', '-h', cfg.pg_host, '-p', cfg.pg_port, '-U', ORG, '-d', 'hl_' + ORG,
-                                '-At', '-c', "SELECT role FROM person WHERE email='z.yin9898@gmail.com';"],
-                               env={**env, 'PGPASSWORD': core['pg_password']}).strip()
-                if role != 'owner':
-                    raise RuntimeError('Bootstrap owner receipt is missing')
-                helpers.verify_tasks(ORG + '_core', CORE_IMAGE)
-                public_json(ORG, 'readyz')
-                if public_json(ORG, 'version').get('build') != BUILD:
-                    raise RuntimeError('Core hostname does not serve the approved candidate')
-                print('Candidate core and owner verified')
+                verify_core(cfg, core, env)
+            elif args.mode == 'core-check':
+                verify_core(cfg, core, env)
             elif args.mode == 'edge':
                 preflight(cfg, owner['node'])
                 guard_edge(cfg, owner)
