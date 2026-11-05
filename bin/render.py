@@ -74,6 +74,9 @@ ORG_SECRETS = {
     # a fleet-wide login provider on an unrelated org's next deploy.
     "slack_client_id": "slack_client_id",
     "slack_client_secret": "slack_client_secret",
+    # Slack text bot credentials stay per org and separate from its OIDC client.
+    "slack_bot_token": "slack_bot_token",
+    "slack_edge_key": "slack_edge_key",
     # Artifact blob store credentials — PER ORG, not shared: the org's own Contabo user,
     # which its bucket's policy is the only non-admin principal allowed into, so one core's
     # keys cannot read another org's files. Created by bin/blobstore.py straight from the

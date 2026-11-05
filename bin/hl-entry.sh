@@ -23,6 +23,8 @@ admin_password:HL_ADMIN_PASSWORD
 wa_bridge_token:HL_WA_BRIDGE_TOKEN
 slack_client_id:HL_SLACK_CLIENT_ID
 slack_client_secret:HL_SLACK_CLIENT_SECRET
+slack_bot_token:HL_SLACK_BOT_TOKEN
+slack_edge_key:HL_SLACK_EDGE_KEY
 deepseek_api_key:HL_DEEPSEEK_API_KEY
 composio_api_key:HL_COMPOSIO_API_KEY
 composio_webhook_secret:HL_COMPOSIO_WEBHOOK_SECRET
