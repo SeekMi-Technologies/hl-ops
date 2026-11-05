@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$GITHUB_REF_NAME" == test/ola42-slack-acceptance ]]
+[[ "$MODE" == preflight || "$MODE" == prepare || "$MODE" == core || "$MODE" == edge || "$MODE" == route || "$MODE" == verify || "$MODE" == pause ]]
+[[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+bundle="/opt/hl-fleet/slack-acceptance/runs/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+install -m600 /dev/stdin key <<< "$SSH_KEY"
+trap 'rm -f key slack-credentials.enc' EXIT
+if [[ "$MODE" == prepare ]]; then
+  [[ -n "$CREDENTIALS_SOPS" ]]
+  install -m600 /dev/stdin slack-credentials.enc <<< "$CREDENTIALS_SOPS"
+else
+  install -m600 /dev/null slack-credentials.enc
+fi
+SSH=(ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=15 \
+     -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "$SSH_USER@$SSH_HOST")
+SELECT='set -eu
+sid=$(docker service inspect --format "{{.ID}}" fleetbot_bot)
+tid=$(docker service ps --no-trunc --filter desired-state=running --format "{{.ID}}" fleetbot_bot)
+test -n "$tid"; test "$(printf "%s\n" "$tid" | wc -l)" -eq 1
+test "$(docker inspect --type task --format "{{.Status.State}}" "$tid")" = running
+test "$(docker inspect --type task --format "{{.ServiceID}}" "$tid")" = "$sid"
+cid=$(docker inspect --type task --format "{{.Status.ContainerStatus.ContainerID}}" "$tid")
+test "$(docker inspect --format "{{.State.Running}}" "$cid")" = true
+'
+tar -cf - base.toml .sops.yaml bin bot shared orgs services/slack-acceptance \
+  .github/scripts/slack-acceptance.py .github/scripts/public-phone-operator.py slack-credentials.enc \
+  | timeout 120 "${SSH[@]}" "$SELECT
+    docker exec \"\$cid\" mkdir -p '$bundle'
+    docker exec -i \"\$cid\" tar -xf - -C '$bundle'"
+timeout 2400 "${SSH[@]}" "$SELECT
+  docker exec \"\$cid\" python3 '$bundle/.github/scripts/slack-acceptance.py' '$MODE'"

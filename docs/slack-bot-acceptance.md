@@ -1,6 +1,7 @@
 # Slack text bot: deployment preparation
 
-Status: local preparation, not provisioned or deployed. Owning work: OLA-42 / HIDE #735.
+Status: candidate and initial secret wiring published; isolated operator packet
+is prepared locally, not yet pushed/provisioned/deployed. Owning work: OLA-42 / HIDE #735.
 
 The text adapter requires per-org `slack_bot_token` and `slack_edge_key` secrets.
 The normal `org-secret.yml` setter accepts both; `render.py` mounts only that org's
@@ -92,3 +93,73 @@ secrets requires the separately confirmed retirement scope.
 This packet is preparation, not an installation, deployment, routing or real
 Slack-message receipt. It does not authorize merging the prerequisite or either
 new PR. Full live acceptance cannot be inferred from green tests or image builds.
+
+## Concrete operator packet (2026-11-05)
+
+The dedicated implementation is `services/slack-acceptance/` with the guarded
+`.github/scripts/slack-acceptance.py` operator. Dispatch the existing
+`manager-diagnostics.yml` on `test/ola42-slack-acceptance`, specifying
+`slack_operation` and always `recording_operation=none, prune_unused_images=false`.
+The unchanged ordinary diagnostics job is excluded during Slack operations.
+No workflow commits or pushes to main, and the shared checkout is never rsynced.
+
+Pinned images (registry manifests resolved independently):
+
+| Consumer | Immutable index digest | Source |
+| --- | --- | --- |
+| Core | `a669ea4e2ff7112923499caed185b0f1fe720f3a00ada83fc80ec1c4ee36d081` | HIDE `317c9218e109542f678bce4887df9efb620c9268` |
+| Edge | `dee22b84651f9f98abf9982bd0754fb2dda5536fedd0a2c9b5964276a3427ddc` | hl-edge `5fbb7711cc371996c705baa1e9b86325cb7c1511` |
+| Route DB | `e0e53cfa0884f3cc216a621033e4f38dceb49e52218ac77facc8e48f02973093` | official postgres `16.15-alpine3.24` |
+
+Resources: `ola42test_core`, role `ola42test` / DB `hl_ola42test`, bucket
+`hl-ola42test` and its unique storage user; `ola42edge_edge`,
+`ola42edge_route-db`, `ola42edge_routes` private network/volume, and namespaced
+Docker secrets/configs. Core/edge/route DB limits are 1280/256/256 MiB,
+reservations 768/64/128 MiB. All three pin to one live-capacity-qualified
+Landlock worker; the route volume never moves to an empty volume on another node.
+The operator refuses unowned names and verifies ownership before retrying.
+
+`preflight` requires 5 GiB free disk on manager and worker, 640 MiB available
+manager memory, and 3 GiB available worker memory before the core exists
+(1.5 GiB for subsequent edge operations). It validates configured and live
+Postgres connection budgets. Ordinary fleet services retain their versions;
+the disposable bundle refuses shared embedder mutations, shared secret refresh,
+and all image pruning. The fleet mutex is mandatory, with no unlocked fallback.
+
+Execution order:
+
+1. `preflight`: read-only live capacity / collision checks.
+2. Supply only bot token, signing secret and OIDC client secret in a SOPS-encrypted
+   dotenv bundle (`bot_token`, `signing_secret`, `client_secret`) through the
+   production-environment secret `OLA42_SLACK_CREDENTIALS_SOPS`. Encryption uses
+   the repository's public age recipient. Plaintext never enters Git, workflow
+   inputs, logs or local files. The prepared credentials persist encrypted in
+   `/opt/hl-fleet/slack-acceptance/ola42test/` on the operator's existing bind mount.
+3. `prepare`: validates the bot using Slack
+   [auth.test](https://docs.slack.dev/reference/methods/auth.test/) and
+   [users.info](https://docs.slack.dev/reference/methods/users.info/), including
+   team, bot user and `profile.api_app_id`; generates independent core/edge keys.
+   Re-running prepare refuses to replace prepared credentials.
+4. `core`: provision the fixed candidate and bootstrap the approved owner;
+   verify owner role, active Swarm task image and public version/readiness.
+5. `edge`: create the isolated edge/DB and initialize its schema; no route is
+   activated by startup or this operation.
+6. `route`: explicitly add the one approved Stevinhq route. Verify unsigned
+   rejection, signed challenge and a deliberately invalid signed event reaching
+   core schema validation (422). This probe cannot admit a user turn.
+7. `verify`: repeat exact task/config/build and authenticated transport receipts.
+8. `pause`: revoke only this test route, retaining all data and the Slack SSO app.
+
+After receipt collection, enable Slack events at
+`https://ola42edge.stevin.app/slack/events`. Login at
+`https://ola42test.stevin.app` with the approved admin email, then explicitly
+link Slack under Account. Only then run real message acceptance. Do not treat
+the synthetic transport probe as a real Slack message or identity receipt.
+
+Local checks: 145 tests passed (121 existing + 24 deployment-boundary checks),
+shell syntax and Docker stack schema passed. Linux CI for this operator delta
+and the stricter live preflight remain pending publication. The earlier
+manager-only diagnostic run was
+[42095390019](https://github.com/SeekMi-Technologies/hl-ops/actions/runs/42095390019):
+7 nodes Ready/Active, about 22 GiB manager disk free, no same-name test services.
+Both new hostnames resolve; both currently return 404 because no service is deployed.

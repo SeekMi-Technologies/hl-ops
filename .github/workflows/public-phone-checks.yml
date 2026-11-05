@@ -17,3 +17,5 @@ jobs:
       - run: pip install -r bot/requirements.txt pytest pyyaml fastapi==0.139.0 httpx==0.28.1 openai==2.54.0
       - run: python -m pytest -q tests/test_voice_recording.py tests/test_public_sip_router.py tests/test_public_phone_operator.py tests/test_phone_secrets.py tests/test_secret_scripts.py tests/test_shared_live_secret.py tests/test_orggen.py tests/test_slack_sso_secrets.py tests/test_render.py::test_every_live_org_renders_codeact_on_or_its_declared_opt_out
       - run: bash -n .github/scripts/run-public-phone.sh .github/scripts/run-voice-recording.sh
+      - run: python -m pytest -q tests/test_slack_acceptance.py
+      - run: bash -n .github/scripts/run-slack-acceptance.sh

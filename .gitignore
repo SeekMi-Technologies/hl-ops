@@ -3,6 +3,7 @@
 secrets.plain.env
 age.key
 *.pem
+slack-credentials.enc
 key
 fleetbot_deploy_key
 fleetbot_deploy_key.pub

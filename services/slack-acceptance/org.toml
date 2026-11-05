@@ -1,0 +1,21 @@
+# Template used only by the guarded OLA-42 operator, never automatic fleet CD.
+[env]
+HL_ORG = "ola42test"
+HL_GITHUB_TARGET_REPO = "SeekMi-Technologies/Hidden_Layer_Internal"
+HL_CORS_ORIGINS = "https://ola42test.stevin.app"
+HL_SLACK_BOT_ENABLED = "true"
+HL_SLACK_TEAM_ID = "T0CEVA9UKS4"
+HL_SLACK_API_APP_ID = "A0CET35TMSR"
+# Filled from Slack auth.test, never guessed from an app/bot ID.
+HL_SLACK_BOT_USER_ID = "__BOT_USER_ID__"
+HL_WA_ENABLED = "false"
+HL_WEB_LIVE_ENABLED = "false"
+HL_PHONE_LIVE_ENABLED = "false"
+HL_PHONE_SIP_ENABLED = "false"
+HL_PHONE_VERIFICATION_ENABLED = "false"
+HL_REALTIME_AUDIO_RECORDING_ENABLED = "false"
+
+[deploy]
+domain = "stevin.app"
+image_channel = "org"
+node_hostname = "__NODE__"

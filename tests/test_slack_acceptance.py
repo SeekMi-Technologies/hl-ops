@@ -1,0 +1,220 @@
+"""Deployment boundaries: identities, resource ownership, secrets and negative probes."""
+import importlib.util
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).parents[1]
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+op = load('slack_operator', ROOT / '.github/scripts/slack-acceptance.py')
+entry = load('slack_entry', ROOT / 'services/slack-acceptance/entry.py')
+
+
+def test_stack_has_private_persistent_route_store_and_exact_images():
+    spec = op.stack(ROOT, 'dedicated-worker', 'operation-1')
+    edge, db = spec['services']['edge'], spec['services']['route-db']
+    assert set(spec['services']) == {'edge', 'route-db'}
+    assert db['networks'] == ['routes'] and 'ports' not in db
+    assert spec['networks']['routes']['internal'] is True
+    assert db['volumes'] == ['routes:/var/lib/postgresql/data']
+    assert spec['volumes']['routes']['labels'] == {'ola42.owner': 'operation-1'}
+    for service in (edge, db):
+        assert '@sha256:' in service['image']
+        assert service['deploy']['placement']['constraints'] == ['node.hostname==dedicated-worker']
+        assert service['deploy']['labels']['ola42.owner'] == 'operation-1'
+    assert edge['command'] == ['serve']  # startup can never activate/re-activate a route
+    assert edge['read_only']
+    assert 'connect.stevin.app' not in json.dumps(spec)
+    assert 'slack_bot_token' not in json.dumps(spec)
+    assert 'Path(`/slack/interactions`)' not in json.dumps(spec)
+
+
+def test_secret_entry_exports_only_edge_credentials_and_escapes_password(tmp_path):
+    for key, value in {'signing_secret': 'test-signing', 'envelope_key': 'test-envelope',
+                       'route_db_password': 'not/a:real@password'}.items():
+        (tmp_path / key).write_text(value)
+    env = entry.environment(tmp_path)
+    assert env['HLEDGE_DATABASE_URL'] == 'postgresql://slackroute:not%2Fa%3Areal%40password@route-db:5432/slackroute'
+    assert env['HLEDGE_KEY_OLA42TEST'] == 'test-envelope'
+    assert len(env) == 4
+    (tmp_path / 'signing_secret').write_text('')
+    with pytest.raises(ValueError, match='signing_secret'):
+        entry.environment(tmp_path)
+
+
+@pytest.mark.parametrize('failure', [None, 'team', 'not_bot', 'app', 'deleted', 'api_error'])
+def test_token_is_bound_to_approved_team_and_app(monkeypatch, failure):
+    auth = {'ok': True, 'team_id': op.TEAM, 'user_id': 'U1234', 'bot_id': 'B1234'}
+    user = {'ok': True, 'user': {'is_bot': True, 'deleted': False, 'profile': {'api_app_id': op.APP}}}
+    if failure == 'team': auth['team_id'] = 'OTHER'
+    if failure == 'not_bot': user['user']['is_bot'] = False
+    if failure == 'app': user['user']['profile']['api_app_id'] = 'OTHER'
+    if failure == 'deleted': user['user']['deleted'] = True
+    if failure == 'api_error': auth['ok'] = False
+    class Response:
+        def __init__(self, value): self.value = value
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def read(self): return json.dumps(self.value).encode()
+    seen = []
+    def urlopen(req, timeout):
+        seen.append(req)
+        return Response(auth if req.full_url.endswith('auth.test') else user)
+    monkeypatch.setattr(op.urllib.request, 'urlopen', urlopen)
+    if failure:
+        with pytest.raises(RuntimeError): op.slack_identity('fake-token')
+    else:
+        assert op.slack_identity('fake-token') == 'U1234'
+    assert all('fake-token' not in r.full_url and r.get_header('Authorization') == 'Bearer fake-token' for r in seen)
+
+
+@pytest.mark.parametrize('exists,owned', [(False, False), (True, False), (True, True)])
+def test_edge_retry_never_adopts_unowned_service(monkeypatch, tmp_path, exists, owned):
+    monkeypatch.setattr(op, 'STATE', tmp_path)
+    (tmp_path / 'edge-started').touch()
+    def command(args, **kwargs):
+        if args[:3] == ['docker', 'service', 'ls']:
+            return 'ola42edge_edge' if exists else ''
+        if args[:3] == ['docker', 'service', 'inspect']:
+            return json.dumps([{'Spec': {'Name': 'ola42edge_edge',
+                'Labels': {'ola42.owner': 'ours' if owned else 'theirs'},
+                'TaskTemplate': {'ContainerSpec': {'Image': op.EDGE_IMAGE}}}}])
+        return ''
+    monkeypatch.setattr(op, 'command', command)
+    cfg = SimpleNamespace(node_ssh_key_path=Path('/unused'), node_known_hosts_path=Path('/unused'), node_ssh_user='operator')
+    owner = {'operation_id': 'ours', 'address': '127.0.0.1'}
+    if exists and not owned:
+        with pytest.raises(RuntimeError, match='another edge service'): op.guard_edge(cfg, owner)
+    else:
+        op.guard_edge(cfg, owner)
+
+
+def test_edge_secret_cannot_be_replaced_or_printed(monkeypatch, capsys):
+    calls = []
+    def command(args, **kwargs):
+        calls.append((args, kwargs))
+        if args[1:3] == ['secret', 'ls']: return 'ola42edge_envelope_key'
+        return json.dumps([{'Spec': {'Labels': {'ola42.fingerprint': 'wrong'}}}])
+    monkeypatch.setattr(op, 'command', command)
+    with pytest.raises(RuntimeError, match='unowned edge secret'):
+        op.secret_create('ola42edge_envelope_key', 'not-a-real-secret')
+    assert all('not-a-real-secret' not in str(args) for args, _ in calls)
+    assert not capsys.readouterr().out
+
+
+def test_real_core_renderer_keeps_canonical_identity_and_optional_secret_isolation(tmp_path):
+    shutil.copytree(ROOT / 'bin', tmp_path / 'bin')
+    shutil.copyfile(ROOT / 'base.toml', tmp_path / 'base.toml')
+    orgdir = tmp_path / 'orgs/ola42test'
+    orgdir.mkdir(parents=True)
+    config = (ROOT / 'services/slack-acceptance/org.toml').read_text().replace('__BOT_USER_ID__', 'U123').replace('__NODE__', 'worker')
+    (orgdir / 'config.toml').write_text(config)
+    spec = json.loads(subprocess.check_output([sys.executable, str(tmp_path / 'bin/render.py'), op.ORG, op.CORE_IMAGE]))
+    service = spec['services']['core']
+    env = service['environment']
+    assert env['HL_AUTH_ENABLED'] == env['HL_SLACK_BOT_ENABLED'] == 'true'
+    assert env['HL_ORG'] == env['HL_TENANT_ID'] == env['HL_PG_USER'] == op.ORG
+    assert env['HL_PG_DBNAME'] == 'hl_ola42test'
+    for flag in ('WA', 'WEB_LIVE', 'PHONE_LIVE', 'PHONE_SIP', 'PHONE_VERIFICATION', 'REALTIME_AUDIO_RECORDING'):
+        assert env['HL_' + flag + '_ENABLED'] == 'false'
+    assert env['HL_CODE_EXEC_ENABLED'] == env['HL_CLI_SANDBOX_ENABLED'] == 'true'
+    assert {'source': 'ola42test_slack_bot_token', 'target': 'slack_bot_token'} in service['secrets']
+    assert all(s['source'] != 'ola42edge_signing_secret' for s in service['secrets'])
+    assert service['image'] == op.CORE_IMAGE
+
+
+@pytest.mark.parametrize('missing', ['unsigned', 'challenge', 'forward'])
+def test_transport_probe_cannot_pass_without_both_signatures_and_forward_receipt(monkeypatch, missing):
+    class Response:
+        status = 200
+        def __init__(self, body): self.body = body
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def read(self): return json.dumps(self.body).encode()
+    def urlopen(req, timeout):
+        body = json.loads(req.data)
+        assert 'text' not in body and 'user' not in body.get('event', {})
+        if not req.get_header('X-slack-signature'):
+            if missing == 'unsigned': return Response({})
+            raise op.urllib.error.HTTPError(req.full_url, 401, '', {}, None)
+        return Response({'challenge': 'wrong' if missing == 'challenge' else body.get('challenge')})
+    monkeypatch.setattr(op.urllib.request, 'urlopen', urlopen)
+    monkeypatch.setattr(op, 'command', lambda *args, **kwargs: '')
+    with pytest.raises(RuntimeError): op.signed_probe('test-signing')
+
+
+def test_workflow_scopes_feature_ref_and_cannot_run_shared_mutation_in_parallel():
+    workflow = yaml.safe_load((ROOT / '.github/workflows/manager-diagnostics.yml').read_text())
+    job = workflow['jobs']['slack-acceptance']
+    assert job['permissions'] == {'contents': 'read'}
+    assert job['steps'][0]['with']['ref'] == '${{ github.sha }}'
+    guard = next(s['run'] for s in job['steps'] if s.get('name') == 'Guard scope')
+    assert 'test/ola42-slack-acceptance' in guard
+    assert '"$RECORDING" == none && "$PRUNE" == false' in guard
+    assert 'slack_operation' in workflow['jobs']['inspect']['if']
+    runner = (ROOT / '.github/scripts/run-slack-acceptance.sh').read_text()
+    assert 'git push' not in runner and '~/hl-ops' not in runner
+
+
+def test_scoped_helpers_prevent_pruning_and_shared_mutations(monkeypatch, tmp_path):
+    shutil.copytree(ROOT / 'bin', tmp_path / 'bin')
+    monkeypatch.setattr(op, 'ROOT', tmp_path)
+    op.scoped_helpers()
+    assert 'prune' not in (tmp_path / 'bin/_disk.sh').read_text()
+    assert 'image rm' not in (tmp_path / 'bin/_disk.sh').read_text()
+    binpath = tmp_path / 'fakebin'
+    binpath.mkdir()
+    docker = binpath / 'docker'
+    docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*"\n')
+    docker.chmod(0o755)
+    import os
+    env = {**os.environ, 'PATH': str(binpath) + ':' + os.environ['PATH']}
+    result = subprocess.run(['bash', str(tmp_path / 'bin/secrets.sh'), 'org', 'sandbox'], env=env, capture_output=True, check=False)
+    assert result.returncode != 0 and not result.stdout
+    result = subprocess.run(['bash', str(tmp_path / 'bin/secrets.sh'), 'shared'], env=env, capture_output=True, check=True)
+    assert not result.stdout
+
+
+@pytest.mark.parametrize('failure', [None, 'worker_memory', 'worker_disk', 'manager_memory', 'manager_disk', 'pg_limit'])
+def test_live_preflight_fails_closed_when_capacity_is_insufficient(monkeypatch, tmp_path, failure):
+    monkeypatch.setattr(op, 'STATE', tmp_path / 'absent')
+    monkeypatch.setattr(op.helpers, 'service_versions', lambda: {'existing_core': 1})
+    manager_mb = 500 if failure == 'manager_memory' else 800
+    monkeypatch.setattr(op, 'Path', lambda _: SimpleNamespace(read_text=lambda: f'MemAvailable: {manager_mb * 1024} kB'))
+    node = {'Description': {'Hostname': 'worker'}, 'Spec': {'Role': 'worker', 'Availability': 'active',
+             'Labels': {'landlock': 'true'}}, 'Status': {'State': 'ready', 'Addr': '127.0.0.1'}}
+    def command(args, **kwargs):
+        if args[:3] == ['docker', 'service', 'ls']: return 'service-1'
+        if args[:3] == ['docker', 'service', 'inspect']: return json.dumps([{'Spec': {'Name': 'existing_core'}}])
+        if args[:3] == ['docker', 'node', 'ls']: return 'node-1'
+        if args[:3] == ['docker', 'node', 'inspect']: return json.dumps([node])
+        if args[0] == 'ssh':
+            disk = (4 if failure == 'worker_disk' else 10) * 1024**2
+            mem = (2000 if failure == 'worker_memory' else 4000) * 1024
+            return f'/dev/disk 99999999 1000 {disk} 10% /\n{mem}\n'
+        if args[0] == 'df':
+            disk = (4 if failure == 'manager_disk' else 10) * 1024**2
+            return f'Filesystem Size Used Avail\n/dev/disk 99999999 1000 {disk} 10% /\n'
+        if args[0] == 'psql': return '100' if failure == 'pg_limit' else '300'
+        pytest.fail(str(args))
+    monkeypatch.setattr(op, 'command', command)
+    cfg = SimpleNamespace(node_ssh_key_path=Path('/unused'), node_known_hosts_path=Path('/unused'),
+                          node_ssh_user='operator', pg_admin_url='postgresql://unused')
+    if failure:
+        with pytest.raises(RuntimeError): op.preflight(cfg)
+    else:
+        assert op.preflight(cfg) == {'node': 'worker', 'address': '127.0.0.1'}

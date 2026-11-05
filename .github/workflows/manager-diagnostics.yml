@@ -26,9 +26,19 @@ on:
       candidate_build:
         description: "Full reviewed public build SHA (optional)"
         default: ""
+      slack_operation:
+        description: "OLA-42 isolated acceptance only; feature branch guard required"
+        type: choice
+        options: [none, preflight, prepare, core, edge, route, verify, pause]
+        default: none
+
+concurrency:
+  group: manager-diagnostics-${{ inputs.slack_operation != 'none' && inputs.slack_operation != '' && 'ola42test' || github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   inspect:
+    if: ${{ !inputs.slack_operation || inputs.slack_operation == 'none' }}
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 30
@@ -65,3 +75,36 @@ jobs:
           ssh -i key -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=accept-new \
             "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
             'docker image prune -a -f; df -h / "$HOME"; docker system df'
+
+  slack-acceptance:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.slack_operation != 'none' && inputs.slack_operation != '' }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Guard scope
+        env:
+          RECORDING: ${{ inputs.recording_operation }}
+          PRUNE: ${{ inputs.prune_unused_images }}
+        run: |
+          [[ "$GITHUB_REF_NAME" == test/ola42-slack-acceptance ]]
+          [[ "$RECORDING" == none && "$PRUNE" == false ]]
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pytest pyyaml
+      - run: python -m pytest -q tests/test_slack_acceptance.py
+      - run: bash -n .github/scripts/run-slack-acceptance.sh
+      - name: Scoped isolated operation
+        env:
+          MODE: ${{ inputs.slack_operation }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          CREDENTIALS_SOPS: ${{ secrets.OLA42_SLACK_CREDENTIALS_SOPS }}
+        run: bash .github/scripts/run-slack-acceptance.sh

@@ -1,0 +1,65 @@
+"""Dedicated Slack ingress and private route DB. No shared edge modifications."""
+import hashlib
+from pathlib import Path
+
+CORE_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:a669ea4e2ff7112923499caed185b0f1fe720f3a00ada83fc80ec1c4ee36d081'
+BUILD = '317c9218e109542f678bce4887df9efb620c9268'
+EDGE_IMAGE = 'ghcr.io/seekmi-technologies/hl-edge@sha256:dee22b84651f9f98abf9982bd0754fb2dda5536fedd0a2c9b5964276a3427ddc'
+PG_IMAGE = 'postgres@sha256:e0e53cfa0884f3cc216a621033e4f38dceb49e52218ac77facc8e48f02973093'
+ORG = 'ola42test'
+STACK = 'ola42edge'
+TEAM = 'T0CEVA9UKS4'
+APP = 'A0CET35TMSR'
+CLIENT = '12505349971888.12503107939909'
+
+
+def stack(root: Path, node: str, owner: str):
+    entry = root / 'services/slack-acceptance/entry.py'
+    name = 'entry_' + hashlib.sha256(entry.read_bytes()).hexdigest()[:12]
+    def deploy(reserve):
+        return {
+            'replicas': 1,
+            'labels': {'ola42.owner': owner},
+            'placement': {'constraints': [f'node.hostname=={node}']},
+            'resources': {'limits': {'memory': '256M'}, 'reservations': {'memory': reserve}},
+            'restart_policy': {'condition': 'any', 'delay': '5s'},
+            'update_config': {'order': 'stop-first', 'failure_action': 'pause'},
+        }
+    edge = {
+        'image': EDGE_IMAGE, 'entrypoint': ['python', '/edge/entry.py'], 'command': ['serve'],
+        'read_only': True, 'environment': {'PYTHONDONTWRITEBYTECODE': '1'},
+        'networks': ['traefik', 'routes'],
+        'configs': [{'source': name, 'target': '/edge/entry.py'}],
+        'secrets': [{'source': STACK + '_' + key, 'target': key}
+                    for key in ('signing_secret', 'envelope_key', 'route_db_password')],
+        'deploy': deploy('64M'),
+    }
+    edge['deploy']['labels'].update({
+        'traefik.enable': 'true', 'traefik.docker.network': 'traefik-public',
+        'traefik.http.routers.ola42edge.rule': 'Host(`ola42edge.stevin.app`) && (Path(`/slack/events`) || Path(`/healthz`))',
+        'traefik.http.routers.ola42edge.entrypoints': 'websecure',
+        'traefik.http.routers.ola42edge.tls': 'true',
+        'traefik.http.services.ola42edge.loadbalancer.server.port': '8090',
+    })
+    return {
+        'version': '3.8',
+        'services': {
+            'edge': edge,
+            'route-db': {
+                'image': PG_IMAGE, 'networks': ['routes'],
+                'environment': {'POSTGRES_DB': 'slackroute', 'POSTGRES_USER': 'slackroute',
+                                'POSTGRES_PASSWORD_FILE': '/run/secrets/route_db_password'},
+                'secrets': [{'source': STACK + '_route_db_password', 'target': 'route_db_password'}],
+                'volumes': ['routes:/var/lib/postgresql/data'],
+                'healthcheck': {'test': ['CMD-SHELL', 'pg_isready -U slackroute -d slackroute'],
+                                'interval': '5s', 'timeout': '3s', 'retries': 12},
+                'deploy': deploy('128M'),
+            },
+        },
+        'networks': {'traefik': {'external': True, 'name': 'traefik-public'},
+                     'routes': {'driver': 'overlay', 'internal': True, 'labels': {'ola42.owner': owner}}},
+        'volumes': {'routes': {'labels': {'ola42.owner': owner}}},
+        'configs': {name: {'file': str(entry)}},
+        'secrets': {STACK + '_' + key: {'external': True}
+                    for key in ('signing_secret', 'envelope_key', 'route_db_password')},
+    }

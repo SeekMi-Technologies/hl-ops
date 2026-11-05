@@ -1,0 +1,402 @@
+"""One isolated OLA-42 deployment, executed in a disposable host-bind bundle.
+
+No main checkout, fleet bot registry, shared edge or existing org is rewritten.
+Only SOPS ciphertext and non-secret ownership metadata persist between invocations.
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import fcntl
+import hashlib
+import hmac
+import importlib.util
+import json
+import os
+import re
+import secrets
+import shutil
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+STATE = Path('/opt/hl-fleet/slack-acceptance/ola42test')
+sys.path.insert(0, str(ROOT / 'services/slack-acceptance'))
+from stack import (
+    APP,
+    BUILD,
+    CLIENT,
+    CORE_IMAGE,
+    EDGE_IMAGE,
+    ORG,
+    PG_IMAGE,
+    STACK,
+    TEAM,
+    stack,
+)
+
+spec = importlib.util.spec_from_file_location('phone_helpers', ROOT / '.github/scripts/public-phone-operator.py')
+helpers = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(helpers)
+command = helpers.command
+ALLOWED = {ORG + '_core', STACK + '_edge', STACK + '_route-db'}
+
+
+def inspect(kind, ids):
+    return json.loads(command(['docker', kind, 'inspect', *ids])) if ids else []
+
+
+def slack_identity(token):
+    def call(method, params):
+        req = urllib.request.Request('https://slack.com/api/' + method,
+            data=urllib.parse.urlencode(params).encode(),
+            headers={'Authorization': 'Bearer ' + token})
+        with urllib.request.urlopen(req, timeout=10) as response:
+            result = json.load(response)
+        if result.get('ok') is not True:
+            raise RuntimeError('Slack identity validation failed: ' + method)
+        return result
+    auth = call('auth.test', {})
+    if auth.get('team_id') != TEAM or not auth.get('bot_id') or not re.fullmatch(r'U[A-Z0-9]+', auth.get('user_id', '')):
+        raise RuntimeError('Token is not the approved workspace bot')
+    user = call('users.info', {'user': auth['user_id']})['user']
+    if user.get('is_bot') is not True or user.get('deleted') or user.get('profile', {}).get('api_app_id') != APP:
+        raise RuntimeError('Token is not the approved Slack app')
+    return auth['user_id']
+
+
+def encrypt(fields, path, env):
+    plain = ''.join(f'{key}={value}\n' for key, value in fields.items())
+    cipher = command(['sops', '--encrypt', '--filename-override', 'secrets.plain.env',
+        '--input-type', 'dotenv', '--output-type', 'dotenv', '/dev/stdin'], input=plain, env=env, cwd=ROOT)
+    path.write_text(cipher)
+    path.chmod(0o600)
+
+
+def namespace_free(cfg):
+    names = list(helpers.service_versions())
+    for kind in ('secret', 'config', 'network'):
+        names += command(['docker', kind, 'ls', '--format', '{{.Name}}']).splitlines()
+    if any(n == STACK or n.startswith((ORG + '_', STACK + '_')) for n in names):
+        raise RuntimeError('Test namespace already exists without ownership')
+    query = "SELECT (SELECT count(*) FROM pg_database WHERE datname='hl_ola42test') + (SELECT count(*) FROM pg_roles WHERE rolname='ola42test');"
+    if command(['psql', '-At', '-d', cfg.pg_admin_url, '-c', query]).strip() != '0':
+        raise RuntimeError('Test database or role already exists without ownership')
+
+
+def preflight(cfg, selected=None):
+    sys.path.insert(0, str(ROOT / 'bin'))
+    import render
+    problem = render.pg_budget(ROOT, new_orgs=(ORG,))
+    if problem:
+        raise RuntimeError(problem)
+    services = inspect('service', command(['docker', 'service', 'ls', '-q']).split())
+    live_cores = sum(s['Spec']['Name'].endswith('_core') for s in services)
+    if (live_cores + (ORG + '_core' not in helpers.service_versions())) * 8 + 30 > 300:
+        raise RuntimeError('Live Postgres pool budget would exceed fleet maximum')
+    if not cfg.node_ssh_key_path:
+        raise RuntimeError('Worker capacity inspection key is unavailable')
+    nodes = inspect('node', command(['docker', 'node', 'ls', '-q']).split())
+    candidates = []
+    for node in nodes:
+        name = node['Description']['Hostname']
+        if selected and name != selected:
+            continue
+        if node['Spec'].get('Role') != 'worker' or node['Spec'].get('Availability') != 'active' or node['Status']['State'] != 'ready' or node['Spec'].get('Labels', {}).get('landlock') != 'true':
+            continue
+        ssh = ['ssh', '-i', str(cfg.node_ssh_key_path), '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
+               '-o', 'StrictHostKeyChecking=accept-new', '-o', 'UserKnownHostsFile=' + str(cfg.node_known_hosts_path),
+               f'{cfg.node_ssh_user}@{node["Status"]["Addr"]}']
+        raw = command(ssh + ["df -Pk /var/lib/docker | tail -1; awk '/MemAvailable:/ {print $2}' /proc/meminfo; docker volume ls --format '{{.Name}}'"])
+        lines = raw.splitlines()
+        disk_kb, mem_kb = int(lines[0].split()[3]), int(lines[1])
+        if not STATE.exists() and STACK + '_routes' in lines[2:]:
+            raise RuntimeError('Unowned route database volume exists')
+        print(f'capacity node={name} disk_mib={disk_kb // 1024} available_memory_mib={mem_kb // 1024}', flush=True)
+        # Keep >1 GiB headroom beyond the three services' combined 1792 MiB limits.
+        need_mb = 1536 if ORG + '_core' in helpers.service_versions() else 3072
+        if disk_kb >= 5 * 1024**2 and mem_kb >= need_mb * 1024:
+            candidates.append((mem_kb, name, node['Status']['Addr']))
+    if not candidates:
+        raise RuntimeError('No eligible worker has sufficient live capacity')
+    manager_disk = int(command(['df', '-Pk', '/opt/hl-fleet']).splitlines()[-1].split()[3])
+    if manager_disk < 5 * 1024**2:
+        raise RuntimeError('Manager needs at least 5 GiB free; no pruning is permitted')
+    manager_mem = next(int(line.split()[1]) for line in Path('/proc/meminfo').read_text().splitlines()
+                       if line.startswith('MemAvailable:'))
+    if manager_mem < 640 * 1024:
+        raise RuntimeError('Manager needs 640 MiB available for schema/render one-shots')
+    actual_limit = int(command(['psql', '-At', '-d', cfg.pg_admin_url, '-c', 'SHOW max_connections;']).strip())
+    if actual_limit < 300:
+        raise RuntimeError('Live Postgres connection limit is below the configured fleet budget')
+    chosen = max(candidates)
+    return {'node': chosen[1], 'address': chosen[2]}
+
+
+def prepare(cfg, env):
+    if STATE.exists():
+        raise RuntimeError('Prepared state exists; resume it, do not replace credentials')
+    namespace_free(cfg)
+    placement = preflight(cfg)
+    credentials = helpers.decrypt(ROOT / 'slack-credentials.enc', env)
+    if set(credentials) != {'bot_token', 'client_secret', 'signing_secret'} or any(not v or '\n' in v for v in credentials.values()):
+        raise RuntimeError('Need exactly the three approved app credentials')
+    bot_user = slack_identity(credentials['bot_token'])
+    fields = {'jwt_secret': secrets.token_hex(32), 'pg_password': secrets.token_hex(24),
+              'admin_email': 'z.yin9898@gmail.com', 'admin_password': secrets.token_urlsafe(24),
+              'slack_client_id': CLIENT, 'slack_client_secret': credentials['client_secret'],
+              'slack_bot_token': credentials['bot_token'], 'slack_edge_key': secrets.token_hex(32)}
+    edge = {'signing_secret': credentials['signing_secret'], 'envelope_key': fields['slack_edge_key'],
+            'route_db_password': secrets.token_hex(24)}
+    # Atomic rename: a failed encryption does not leave a half-prepared ownership record.
+    staging = STATE.with_name('preparing-' + secrets.token_hex(8))
+    staging.mkdir(parents=True, mode=0o700)
+    try:
+        encrypt(fields, staging / 'core.enc', env)
+        encrypt(edge, staging / 'edge.enc', env)
+        config = (ROOT / 'services/slack-acceptance/org.toml').read_text().replace('__BOT_USER_ID__', bot_user).replace('__NODE__', placement['node'])
+        (staging / 'config.toml').write_text(config)
+        (staging / 'owner.json').write_text(json.dumps({**placement, 'build': BUILD, 'core_image': CORE_IMAGE,
+            'bot_user_id': bot_user, 'operation_id': secrets.token_hex(16)}))
+        staging.rename(STATE)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
+    print('Prepared encrypted isolated state; bot identity=' + bot_user)
+
+
+def scoped_helpers():
+    # Adapt ONLY the disposable operator bundle. Canonical fleet scripts stay intact.
+    disk = ROOT / 'bin/_disk.sh'
+    disk.write_text('''hl_disk_preflight() {
+  local kb
+  kb="$(df -Pk / | awk 'NR==2 {print $4}')"
+  [[ "$kb" =~ ^[0-9]+$ ]] && (( kb >= 5 * 1024 * 1024 ))
+}
+''')
+    embedder = ROOT / 'bin/embedder.sh'
+    original = embedder.read_text().split('\n', 1)[1]
+    embedder.write_text('''#!/usr/bin/env bash
+docker() {
+  case "${1:-} ${2:-}" in
+    'network inspect'|'service inspect'|'node ls') command docker "$@" ;;
+    *) echo 'Refusing shared embedder mutation' >&2; return 1 ;;
+  esac
+}
+''' + original)
+    original = ROOT / 'bin/secrets.canonical.sh'
+    original.write_text((ROOT / 'bin/secrets.sh').read_text())
+    (ROOT / 'bin/secrets.sh').write_text('''#!/usr/bin/env bash
+set -euo pipefail
+case "${1:-}" in
+ shared|shared-live) docker secret inspect deepseek_api_key >/dev/null; exit 0 ;;
+ org) [[ "${2:-}" == ola42test ]] || exit 2 ;;
+ *) exit 2 ;;
+esac
+source "$(dirname "${BASH_SOURCE[0]}")/secrets.canonical.sh"
+''')
+
+
+def load_state(env):
+    owner = json.loads((STATE / 'owner.json').read_text())
+    if owner['core_image'] != CORE_IMAGE or owner['build'] != BUILD:
+        raise RuntimeError('Prepared ownership belongs to another candidate')
+    orgdir = ROOT / 'orgs' / ORG
+    orgdir.mkdir(exist_ok=True)
+    shutil.copyfile(STATE / 'core.enc', orgdir / 'secrets.enc')
+    shutil.copyfile(STATE / 'config.toml', orgdir / 'config.toml')
+    return owner, helpers.decrypt(STATE / 'core.enc', env), helpers.decrypt(STATE / 'edge.enc', env)
+
+
+def edge_cli(cfg, owner, args):
+    # Run CLI in the one current edge container on its pinned worker; no plaintext args.
+    script = '''set -eu
+ids=$(docker ps -q --filter label=com.docker.swarm.service.name=ola42edge_edge)
+test -n "$ids"; test "$(printf '%s\n' "$ids" | wc -l)" -eq 1
+docker exec "$ids" python /edge/entry.py ''' + ' '.join(args)
+    return command(['ssh', '-i', str(cfg.node_ssh_key_path), '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
+        '-o', 'StrictHostKeyChecking=accept-new', '-o', 'UserKnownHostsFile=' + str(cfg.node_known_hosts_path),
+        f'{cfg.node_ssh_user}@{owner["address"]}', script])
+
+
+def guard_edge(cfg, owner):
+    for kind in ('service', 'network', 'config'):
+        names = command(['docker', kind, 'ls', '--format', '{{.Name}}']).splitlines()
+        scoped = [n for n in names if n.startswith(STACK + '_')]
+        if not (STATE / 'edge-started').exists() and scoped:
+            raise RuntimeError('Edge namespace occupied before first deployment')
+        if kind == 'service':
+            for service in inspect(kind, scoped):
+                if service['Spec'].get('Labels', {}).get('ola42.owner') != owner['operation_id']:
+                    raise RuntimeError('Refusing to adopt another edge service')
+                expected = {STACK + '_edge': EDGE_IMAGE, STACK + '_route-db': PG_IMAGE}
+                if service['Spec']['TaskTemplate']['ContainerSpec']['Image'] != expected.get(service['Spec']['Name']):
+                    raise RuntimeError('Existing edge image is outside this candidate')
+    script = "docker volume inspect ola42edge_routes --format '{{json .Labels}}'"
+    ssh = ['ssh', '-i', str(cfg.node_ssh_key_path), '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
+           '-o', 'StrictHostKeyChecking=accept-new', '-o', 'UserKnownHostsFile=' + str(cfg.node_known_hosts_path),
+           f'{cfg.node_ssh_user}@{owner["address"]}']
+    volumes = command(ssh + ["docker volume ls --format '{{.Name}}'"]).splitlines()
+    if STACK + '_routes' in volumes:
+        labels = json.loads(command(ssh + [script])) or {}
+        if not (STATE / 'edge-started').exists() or labels.get('ola42.owner') != owner['operation_id']:
+            raise RuntimeError('Refusing to adopt another route database volume')
+    (STATE / 'edge-started').touch(mode=0o600, exist_ok=True)
+
+
+def secret_create(name, value):
+    existing = command(['docker', 'secret', 'ls', '--format', '{{.Name}}']).splitlines()
+    fingerprint = hashlib.sha256(value.encode()).hexdigest()
+    if name in existing:
+        current = inspect('secret', [name])[0]['Spec'].get('Labels', {})
+        if current.get('ola42.fingerprint') != fingerprint:
+            raise RuntimeError('Refusing replacement of an unowned edge secret')
+        return
+    command(['docker', 'secret', 'create', '--label', 'ola42.fingerprint=' + fingerprint, name, '-'], input=value)
+
+
+def public_json(host, path):
+    with urllib.request.urlopen('https://' + host + '.stevin.app/' + path, timeout=15) as response:
+        return json.load(response)
+
+
+def verify(cfg, owner):
+    helpers.verify_tasks(ORG + '_core', CORE_IMAGE)
+    entry_name = next(iter(stack(ROOT, owner['node'], owner['operation_id'])['configs']))
+    helpers.verify_tasks(STACK + '_edge', EDGE_IMAGE, config_name=STACK + '_' + entry_name)
+    helpers.verify_tasks(STACK + '_route-db', PG_IMAGE)
+    if public_json(ORG, 'version').get('build') != BUILD:
+        raise RuntimeError('Public instance is not the reviewed build')
+    public_json(ORG, 'readyz')
+    public_json(STACK, 'healthz')
+    print('Infrastructure ready at exact candidate; real Slack acceptance is still pending')
+
+
+def signed_probe(signing_secret):
+    def post(payload, signed=True):
+        raw = json.dumps(payload, separators=(',', ':')).encode()
+        stamp = str(int(time.time()))
+        headers = {'Content-Type': 'application/json'}
+        if signed:
+            headers.update({'X-Slack-Request-Timestamp': stamp, 'X-Slack-Signature': 'v0=' +
+                hmac.new(signing_secret.encode(), b'v0:' + stamp.encode() + b':' + raw, hashlib.sha256).hexdigest()})
+        request = urllib.request.Request('https://ola42edge.stevin.app/slack/events', data=raw, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=15) as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as error:
+            return error.code, b''
+    challenge = 'ola42-' + secrets.token_hex(8)
+    payload = {'type': 'url_verification', 'challenge': challenge}
+    if post(payload, signed=False)[0] != 401:
+        raise RuntimeError('Unsigned Slack payload was not rejected')
+    code, raw = post(payload)
+    if code != 200 or json.loads(raw).get('challenge') != challenge:
+        raise RuntimeError('Signed Slack challenge failed')
+    started = str(int(time.time()))
+    # Empty delivery_id passes edge signing/routing but fails the core schema at 422.
+    # This deliberately cannot admit a turn or contact Slack users.
+    if post({'type': 'event_callback', 'team_id': TEAM, 'api_app_id': APP, 'event': {}})[0] != 200:
+        raise RuntimeError('Signed route probe failed')
+    logs = command(['docker', 'service', 'logs', '--since', started, STACK + '_edge'], merge_output=True)
+    if f'forward team={TEAM} refused by instance: 422' not in logs:
+        raise RuntimeError('Missing authenticated edge-to-core rejection receipt')
+    print('Verified unsigned rejection, signed challenge, and authenticated edge-to-core schema rejection; no user turn admitted')
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('mode', choices=['preflight', 'prepare', 'core', 'edge', 'route', 'verify', 'pause'])
+    args = parser.parse_args()
+    sys.path.insert(0, str(ROOT))
+    from bot import config
+    cfg = dataclasses.replace(config.load(), repo_dir=ROOT)
+    if cfg.dry_run:
+        raise RuntimeError('Refusing dry-run credentials on live operator')
+    env = {**os.environ, 'SOPS_AGE_KEY': cfg.age_key, 'PG_ADMIN_URL': cfg.pg_admin_url,
+           'PG_HOST': cfg.pg_host, 'PG_PORT': cfg.pg_port, **cfg.contabo_env}
+    # Fail closed if the shared operator mutex is unavailable. Inherited by scripts.
+    with tempfile.TemporaryDirectory(prefix='registry-', dir=ROOT) as docker_config, open('/opt/hl-fleet/.fleet-op.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        env['HL_FLEET_LOCK_HELD'] = '1'
+        if args.mode == 'preflight':
+            if not STATE.exists():
+                namespace_free(cfg)
+            print(json.dumps(preflight(cfg)))
+            return
+        if args.mode == 'prepare':
+            prepare(cfg, env)
+            return
+        owner, core, edge = load_state(env)
+        os.environ['DOCKER_CONFIG'] = docker_config
+        env['DOCKER_CONFIG'] = docker_config
+        if args.mode in {'core', 'edge'}:
+            command(['docker', 'login', 'ghcr.io', '-u', cfg.ghcr_user, '--password-stdin'], input=cfg.ghcr_token)
+        before = helpers.service_versions()
+        try:
+            if args.mode == 'core':
+                preflight(cfg, owner['node'])
+                if slack_identity(core['slack_bot_token']) != owner['bot_user_id']:
+                    raise RuntimeError('Bot identity changed')
+                helpers.OWNERSHIP_DIR = STATE / 'core-ownership'
+                helpers.ownership_guard(cfg, ROOT, ORG, CORE_IMAGE, core)
+                scoped_helpers()
+                command(['docker', 'pull', CORE_IMAGE])
+                actual = command(['docker', 'run', '--rm', '--entrypoint', 'python', CORE_IMAGE,
+                                  '-c', "import os;print(os.environ['HL_BUILD_SHA'])"]).strip()
+                if actual != BUILD:
+                    raise RuntimeError('Candidate build mismatch')
+                command(['bash', str(ROOT / 'bin/provision.sh'), ORG, CORE_IMAGE], env=env)
+                command(['psql', '-d', cfg.pg_admin_url, '-v', 'ON_ERROR_STOP=1', '-c',
+                         'REVOKE CONNECT ON DATABASE hl_ola42test FROM PUBLIC;'])
+                role = command(['psql', '-h', cfg.pg_host, '-p', cfg.pg_port, '-U', ORG, '-d', 'hl_' + ORG,
+                                '-At', '-c', "SELECT role FROM person WHERE email='z.yin9898@gmail.com';"],
+                               env={**env, 'PGPASSWORD': core['pg_password']}).strip()
+                if role != 'owner':
+                    raise RuntimeError('Bootstrap owner receipt is missing')
+                helpers.verify_tasks(ORG + '_core', CORE_IMAGE)
+                public_json(ORG, 'readyz')
+                if public_json(ORG, 'version').get('build') != BUILD:
+                    raise RuntimeError('Core hostname does not serve the approved candidate')
+                print('Candidate core and owner verified')
+            elif args.mode == 'edge':
+                preflight(cfg, owner['node'])
+                guard_edge(cfg, owner)
+                for name, value in edge.items():
+                    secret_create(STACK + '_' + name, value)
+                command(['docker', 'stack', 'deploy', '--with-registry-auth', '--resolve-image', 'never', '-c', '-', STACK],
+                        input=json.dumps(stack(ROOT, owner['node'], owner['operation_id'])))
+                helpers.verify_tasks(STACK + '_route-db', PG_IMAGE)
+                helpers.verify_tasks(STACK + '_edge', EDGE_IMAGE)
+                edge_cli(cfg, owner, ['db-init'])
+                print('Dedicated edge deployed; route remains absent until explicit route mode')
+            elif args.mode == 'route':
+                verify(cfg, owner)
+                edge_cli(cfg, owner, ['add-route', '--team-id', TEAM, '--instance-url', 'https://ola42test.stevin.app',
+                                      '--key-ref', 'HLEDGE_KEY_OLA42TEST'])
+                print('Only the approved Stevinhq route was activated')
+                signed_probe(edge['signing_secret'])
+            elif args.mode == 'pause':
+                edge_cli(cfg, owner, ['set-status', '--team-id', TEAM, '--status', 'revoked'])
+                print('Test ingress route revoked; data retained')
+            else:
+                verify(cfg, owner)
+                signed_probe(edge['signing_secret'])
+        finally:
+            allowed = {ORG + '_core'} if args.mode == 'core' else ALLOWED - {ORG + '_core'} if args.mode == 'edge' else set()
+            helpers.preserve_others(before, allowed)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as error:  # noqa: BLE001 - sanitize every CLI boundary failure; exit nonzero
+        # Do not leak SDK/HTTP/subprocess bodies containing credentials or org data.
+        detail = str(error) if isinstance(error, RuntimeError) else type(error).__name__
+        print('OLA-42 operator failed: ' + detail, file=sys.stderr)
+        raise SystemExit(1)
