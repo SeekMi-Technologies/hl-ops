@@ -132,6 +132,10 @@ def preflight(cfg, selected=None):
     if manager_mem < 640 * 1024:
         raise RuntimeError('Manager needs 640 MiB available for schema/render one-shots')
     actual_limit = int(command(['psql', '-At', '-d', cfg.pg_admin_url, '-c', 'SHOW max_connections;']).strip())
+    live_need = (live_cores + (ORG + '_core' not in helpers.service_versions())) * 8 + 30
+    active_connections = command(['psql', '-At', '-d', cfg.pg_admin_url, '-c',
+        "SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend';"]).strip()
+    print(f'pg_capacity live_limit={actual_limit} conservative_pool_ceiling={live_need} client_connections={active_connections}', flush=True)
     if actual_limit < 300:
         raise RuntimeError('Live Postgres connection limit is below the configured fleet budget')
     chosen = max(candidates)
