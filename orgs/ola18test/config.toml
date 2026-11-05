@@ -27,10 +27,9 @@ HL_CORS_ORIGINS = "https://ola18test.stevin.app"
 # image_channel: "main" (default — follows the shared fleet image via `upgrade all`)
 # or "org" (this org runs a custom org/<org> code branch; upgrades are manual).
 image_channel = "org"
+node_hostname = "vmi3573749"
 # Pinned acceptance image; deliberately excluded from fleet-wide upgrades.
-# No node pin: swarm places by memory reservation (render.py). Add node_hostname
-# here only if this org must live on a specific box, or node_labels to require a
-# node CAPABILITY instead (e.g. node_labels = ["landlock=true"]).
+# Acceptance pin verified by live capacity preflight; recheck headroom before changing it.
 # The core's memory envelope defaults to base.toml [fleet] (1280M limit / 768M
 # reservation). Override BOTH together if this org needs more — render.py refuses a
 # raised limit without a matching reservation, because swarm places on reservations
