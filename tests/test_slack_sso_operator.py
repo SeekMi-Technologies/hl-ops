@@ -2,6 +2,8 @@
 import ast
 import importlib.util
 import json
+import subprocess
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -109,3 +111,32 @@ def test_proof_has_no_password_secret_or_account_creation_mode(monkeypatch):
     assert task[-1] == "proof"
     assert "source=ola18-sandbox-check-123-password,target=test_password" not in task
     assert not any(args[:2] == ["docker", "secret"] for args, value in calls)
+
+
+@pytest.mark.parametrize("ending", ["", "\n", "\r\n"])
+def test_runner_normalizes_key_newline_and_redacts_ssh_failure(monkeypatch, capsys, ending):
+    wf = yaml.load((ROOT / ".github/workflows/slack-sso-check.yml").read_text(),
+                   Loader=yaml.BaseLoader)
+    shell = wf["jobs"]["check"]["steps"][1]["run"]
+    script = shell.split("python3 - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+    key = "TEST-SSH-KEY" + ending
+    for name, value in {"MODE":"inspect", "EXPECTED_IMAGE":"", "SSH_KEY":key,
+            "TEST_PASSWORD":"test-secret-password", "SSH_USER":"operator",
+            "SSH_HOST":"test-host", "GITHUB_RUN_ID":"123"}.items():
+        monkeypatch.setenv(name, value)
+
+    def ssh(args, **kwargs):
+        assert args[0] == "ssh"
+        path = Path(args[args.index("-i")+1])
+        assert path.read_bytes() == b"TEST-SSH-KEY\n"
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert "password" not in json.loads(kwargs["input"])
+        return SimpleNamespace(returncode=255, stdout="", stderr=
+            key + " test-secret-password test-host: connection failed\n")
+    monkeypatch.setattr(subprocess, "run", ssh)
+    with pytest.raises(SystemExit) as exc:
+        exec(compile(script, "runner", "exec"), {})
+    assert exc.value.code == 255
+    out = capsys.readouterr().out
+    assert "connection failed" in out and "exit 255" in out
+    assert "TEST-SSH-KEY" not in out and "test-secret-password" not in out

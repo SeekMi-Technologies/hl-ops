@@ -40,7 +40,7 @@ jobs:
               payload["password"] = os.environ["TEST_PASSWORD"]
           with tempfile.TemporaryDirectory() as tmp:
               key = Path(tmp)/"key"
-              key.write_text(os.environ["SSH_KEY"])
+              key.write_text(os.environ["SSH_KEY"].replace("\r\n", "\n").rstrip("\n") + "\n")
               key.chmod(0o600)
               command = "python3 -c " + shlex.quote(
                   Path(".github/scripts/slack-sso-manager.py").read_text())
@@ -52,6 +52,12 @@ jobs:
                   input=json.dumps(payload),text=True,capture_output=True,timeout=350)
               print(result.stdout,end="")
               if result.returncode:
+                  detail = result.stderr
+                  for name in ("SSH_KEY", "TEST_PASSWORD", "SSH_HOST"):
+                      value = os.environ.get(name, "")
+                      if value:
+                          detail = detail.replace(value, "[redacted]")
+                  print(detail[-2000:],end="")
                   print("Sandbox operator failed; exit",result.returncode)
                   raise SystemExit(result.returncode)
           PY

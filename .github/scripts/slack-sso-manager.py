@@ -45,11 +45,14 @@ try:
             total = conn.execute("SELECT count(*) AS n FROM person").fetchone()["n"]
             slack_total = conn.execute("SELECT count(*) AS n FROM user_identities "
                 "WHERE provider='slack'").fetchone()["n"]
+            task_counts = {r["status"]:r["n"] for r in conn.execute(
+                "SELECT status, count(*) AS n FROM tasks GROUP BY status").fetchall()}
             aliases = [] if person is None else conn.execute(
                 "SELECT kind, external_id FROM user_identities "
                 "WHERE person_id=%s AND provider='slack'",(person["id"],)).fetchall()
         report = {"mode":mode,"person_count_before":before,"person_count":total,
             "slack_alias_count":slack_total,"fixture_created":created,
+            "background_task_counts":task_counts,
             "fixture":None if person is None else {
                 "id":person["id"],"role":person["role"],"status":person["status"],
                 "login_enabled":person["login_enabled_at"] is not None,
