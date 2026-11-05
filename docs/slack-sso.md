@@ -7,51 +7,34 @@ travel through stdin, SOPS ciphertext and per-org secret mounts, never config
 TOML, command arguments, PR prose or logs. Entry exports HL_SLACK_CLIENT_ID and
 HL_SLACK_CLIENT_SECRET; database maintenance tasks receive neither.
 
-## Independent OLA-18 acceptance
-
-The owner selected a new ola18test org after the original sandbox candidate was
-found to have in-progress tasks and was identified as another developer's org.
-No candidate image, test account or Slack binding was deployed to sandbox. This
-change restores sandbox/secrets.enc byte-for-byte to its pre-test-preparation
-blob, alongside adding ola18test. The existing multiple-org config-push guard
-selects no automatic deployment; its actual shell is exercised by a test.
-Provision ola18test explicitly only after reviewing this change.
-
-ola18test has a fresh database/role, JWT/admin credentials, artifact storage and
-service. Its SOPS-encrypted credentials include Ola SSO Test's client pair. It
-is excluded from fleet-wide image upgrades; code execution, CLI sandbox and
-browser/phone voice admission are disabled. The registered callback remains
+Use the org's approved Slack client and register the broker callback
 https://connect.stevin.app/auth/sso/slack/callback with openid/profile/email.
+An unbound Slack identity first signs in through an existing method and links
+Slack on Account; subsequent Slack sign-ins resolve the same canonical person.
 
-The OLA-18 Slack SSO acceptance workflow has five manual modes:
+## Completed OLA-18 acceptance
 
-- preflight: read the PG budget, eligible workers' real free memory/disk, and
-  sandbox placement. Require at least 2 GiB available memory and 3 GiB disk; the
-  acceptance org must use a different worker from sandbox.
-- provision: require an immutable reviewed image and full code SHA, plus a pin
-  to a worker that still has headroom. Use an isolated fleet-operator bundle and
-  the normal provisioning scripts. Ownership markers refuse existing unrelated
-  resources. Shared secret rotation and embedder mutation are blocked. Audit
-  other services' version indexes before/after; only ola18test_core may change.
-- inspect: content-free DB/identity/task counts plus exact image/config.
-- prepare: require the inspected exact image and temporary OLA18TEST_PASSWORD
-  Actions source (at least 24 characters). Create only the named member fixture
-  ola18-slack-20261104@example.invalid through HIDE auth.create_user before OAuth.
-  Reuse it only when the existing role/password match; never reset credentials.
-- proof: read the original fixture ID/role/eligibility, unchanged email and
-  verification flags, aggregate counts and hashes of Slack subjects.
+HIDE PR1043 merged the implementation and accepted decision note. The independent
+ola18test org was created only for this acceptance; the owner then requested
+retiring unnecessary test orgs and branches. Its temporary registry, credentials,
+provision/fixture/proof workflows and test-only operator code are removed here.
+Generic per-org credential delivery and its isolation/entrypoint tests remain.
+The tests use temporary synthetic org configs and need no deployed test org.
 
-Inspection/fixture tasks are private, bounded one-shots with only their own DB
-secret and, during prepare, a temporary password secret. They inherit the org
-placement, publish no port and are removed afterward. The workflow serializes
-with deploy-ola18test. Remove the temporary Actions password source after prepare;
-local test logins stay in ignored mode-0600 files.
+Real Stevinhq OAuth through the shared broker passed unbound-login refusal,
+authenticated Account binding and explicit logout followed by Slack-only login
+to the original canonical member. Final DB proofs kept two synthetic people and
+one Slack alias, unchanged email/eligibility and no mailbox-ownership stamp.
+Evidence remains in the issue and immutable workflow runs:
 
-Verify no automatic Slack admission first, then password login, Account linking
-through the shared broker, logout and Slack-only login. Compare browser and DB
-canonical identity, role, person/alias counts and email-ownership state.
-The successful local direct-HTTPS test alone is not shared-broker acceptance.
+- https://github.com/SeekMi-Technologies/Hidden_Layer_Internal/pull/1043
+- https://linear.app/ola-technologies/issue/OLA-18/slack-sso-via-the-shared-broker
+- https://github.com/SeekMi-Technologies/hl-ops/actions/runs/41955153354
+- https://github.com/SeekMi-Technologies/hl-ops/actions/runs/41955156837
+- https://github.com/SeekMi-Technologies/hl-ops/actions/runs/41959906030 (retirement)
 
-Rollback affects only ola18test: disable/detach its Slack pair and restore its
-exact prior image when schema-compatible. Preserve identities unless explicitly
-retiring the disposable test org. No existing developer org needs a rollout.
+Sandbox received no candidate image, fixture or Slack binding; its temporary
+ciphertext preparation was restored exactly. The dedicated test org is retired
+through the normal one-org deprovision workflow. Shared services, global recording
+and other orgs are unchanged. A future real acceptance should use a newly approved
+isolated org, then retire it after recording results.
