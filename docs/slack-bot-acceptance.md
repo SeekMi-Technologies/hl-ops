@@ -1,7 +1,9 @@
 # Slack text bot: deployment preparation
 
-Status: candidate and initial secret wiring published; isolated operator packet
-is prepared locally, not yet pushed/provisioned/deployed. Owning work: OLA-42 / HIDE #735.
+Status: isolated core, dedicated edge and private route database deployed and
+transport-verified. Slack Event Subscriptions are still Off pending the owner's
+action-time confirmation; real Slack-message acceptance has not begun.
+Owning work: OLA-42 / HIDE #735.
 
 The text adapter requires per-org `slack_bot_token` and `slack_edge_key` secrets.
 The normal `org-secret.yml` setter accepts both; `render.py` mounts only that org's
@@ -90,9 +92,9 @@ its existing OIDC token as a shortcut: the same app still provides Slack login.
 Keep test data until evidence is saved; deleting the org, databases, bucket or
 secrets requires the separately confirmed retirement scope.
 
-This packet is preparation, not an installation, deployment, routing or real
-Slack-message receipt. It does not authorize merging the prerequisite or either
-new PR. Full live acceptance cannot be inferred from green tests or image builds.
+Deployment and transport receipts are recorded below. They are not real Slack
+message or identity-binding acceptance receipts. No prerequisite or implementation
+PR has been merged as part of this isolated deployment.
 
 ## Concrete operator packet (2026-11-05)
 
@@ -157,9 +159,38 @@ link Slack under Account. Only then run real message acceptance. Do not treat
 the synthetic transport probe as a real Slack message or identity receipt.
 
 Local checks: 145 tests passed (121 existing + 24 deployment-boundary checks),
-shell syntax and Docker stack schema passed. Linux CI for this operator delta
-and the stricter live preflight remain pending publication. The earlier
-manager-only diagnostic run was
+shell syntax and Docker stack schema passed. Linux CI also passed at the exact
+operator code commit `2cba11623386a7bc449ef2cd493e11c02a9cc3d1`,
+[run 42104047650](https://github.com/SeekMi-Technologies/hl-ops/actions/runs/42104047650).
+The earlier manager-only diagnostic run was
 [42095390019](https://github.com/SeekMi-Technologies/hl-ops/actions/runs/42095390019):
 7 nodes Ready/Active, about 22 GiB manager disk free, no same-name test services.
-Both new hostnames resolve; both currently return 404 because no service is deployed.
+Both new hostnames now serve the isolated services.
+
+Deployment receipts (November 5):
+
+| Check | Receipt |
+| --- | --- |
+| Live capacity/collision | [42102260854](https://github.com/SeekMi-Technologies/hl-ops/actions/runs/42102260854), passed; selected `vmi3573749` |
+| Encrypted state + Slack token identity | [42102406582](https://github.com/SeekMi-Technologies/hl-ops/actions/runs/42102406582), passed |
+| Core provisioning | [42102528679](https://github.com/SeekMi-Technologies/hl-ops/actions/runs/42102528679), resources/owner created; final Python HTTP probe failed |
+| Read-only core recovery check | [42104055492](https://github.com/SeekMi-Technologies/hl-ops/actions/runs/42104055492), passed without re-provisioning; exact image, public version/readiness and owner verified |
+| Dedicated edge and route database | [42104243106](https://github.com/SeekMi-Technologies/hl-ops/actions/runs/42104243106), passed |
+| Route activation and signed transport | [42104527917](https://github.com/SeekMi-Technologies/hl-ops/actions/runs/42104527917), passed; unsigned401, signedchallenge, edge-to-core422 negative probe |
+
+All mutating runs verified other fleet service versions unchanged. Public core
+build is exactly `317c9218e109542f678bce4887df9efb620c9268`. The scoped health probe
+uses the same HTTP client identification as the existing public-phone operator;
+`core-check` is available to verify an existing core without replaying provisioning.
+
+Live PG has `max_connections=250` while the repository says 300. The gate now
+reads each running core's actual pool settings (conservative defaults when absent)
+and compares their combined worst case with the live server limit. Including this
+candidate and 30 reserved connections, the ceiling is 158; observed client
+connections were 41–43. No database settings, reserves or other org pools changed.
+The worker with only 255 MiB disk free was excluded; it was not cleaned or modified.
+
+Only ciphertext was stored in GitHub production `OLA42_SLACK_CREDENTIALS_SOPS`;
+the app's bot token, signing secret and OIDC client secret were read with explicit
+owner consent and encrypted locally in memory. Prepared core/edge secret material
+persists only in SOPS ciphertext and scoped Docker secrets.
