@@ -40,7 +40,8 @@ def test_test_org_has_auth_and_no_execution_or_voice_admission():
     assert actual["HL_AUTH_ENABLED"] == "true"
     for key in ["HL_CODE_EXEC_ENABLED","HL_CODE_EXEC_DEFAULT_ON","HL_CODE_EXEC_BRIDGE_ENABLED",
             "HL_CLI_SANDBOX_ENABLED","HL_WEB_LIVE_ENABLED","HL_PHONE_LIVE_ENABLED",
-            "HL_PHONE_VERIFICATION_ENABLED","HL_PHONE_SIP_ENABLED"]:
+            "HL_PHONE_VERIFICATION_ENABLED","HL_PHONE_SIP_ENABLED",
+            "HL_REALTIME_AUDIO_RECORDING_ENABLED"]:
         assert actual[key] == "false"
     assert "HL_SLACK_CLIENT_SECRET" not in actual
     assert {"source":"ola18test_slack_client_secret","target":"slack_client_secret"} in core["secrets"]
