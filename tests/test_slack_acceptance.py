@@ -38,6 +38,7 @@ def test_stack_has_private_persistent_route_store_and_exact_images():
         assert service['deploy']['labels']['ola42.owner'] == 'operation-1'
     assert edge['command'] == ['serve']  # startup can never activate/re-activate a route
     assert edge['read_only']
+    assert edge['deploy']['labels']['traefik.swarm.network'] == 'traefik-public'
     assert 'connect.stevin.app' not in json.dumps(spec)
     assert 'slack_bot_token' not in json.dumps(spec)
     assert 'Path(`/slack/interactions`)' not in json.dumps(spec)

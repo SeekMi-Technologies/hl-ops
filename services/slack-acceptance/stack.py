@@ -35,7 +35,7 @@ def stack(root: Path, node: str, owner: str):
         'deploy': deploy('64M'),
     }
     edge['deploy']['labels'].update({
-        'traefik.enable': 'true', 'traefik.docker.network': 'traefik-public',
+        'traefik.enable': 'true', 'traefik.swarm.network': 'traefik-public',
         'traefik.http.routers.ola42edge.rule': 'Host(`ola42edge.stevin.app`) && (Path(`/slack/events`) || Path(`/healthz`))',
         'traefik.http.routers.ola42edge.entrypoints': 'websecure',
         'traefik.http.routers.ola42edge.tls': 'true',
