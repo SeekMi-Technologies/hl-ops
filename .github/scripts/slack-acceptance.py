@@ -15,13 +15,16 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -335,9 +338,56 @@ def signed_probe(signing_secret):
     print('Verified unsigned rejection, signed challenge, and authenticated edge-to-core schema rejection; no user turn admitted')
 
 
+def behavior_probe(cfg, owner, mode):
+    """Execute only the reviewed candidate's separate probe process, never hl run."""
+    if mode not in {'dedupe-replay', 'outbox-probe', 'approval-prepare', 'approval-audit'}:
+        raise RuntimeError('Unknown behavior probe mode')
+    context = {'org': ORG, 'build': BUILD, 'team': TEAM, 'app': APP, 'bot': owner['bot_user_id']}
+    checkpoint = STATE / 'approval-checkpoint.json'
+    if mode == 'approval-prepare':
+        context.update(approval_marker='OLA42-APPROVAL-CANCEL-' + secrets.token_hex(12),
+                       approval_since=datetime.now(timezone.utc).isoformat())
+    elif mode == 'approval-audit':
+        if not checkpoint.is_file():
+            raise RuntimeError('Run approval-prepare before observing a new approval test')
+        saved = json.loads(checkpoint.read_text())
+        if not isinstance(saved, dict) or set(saved) != {'approval_marker', 'approval_since'}:
+            raise RuntimeError('Approval checkpoint has unexpected fields')
+        context.update(saved)
+    expected = json.dumps(context, separators=(',', ':'))
+    script = '''set -eu
+ids=$(docker ps -q --filter label=com.docker.swarm.service.name=ola42test_core)
+test -n "$ids"; test "$(printf '%s\\n' "$ids" | wc -l)" -eq 1
+test "$(docker inspect --format '{{.Config.Image}}' "$ids")" = ''' + shlex.quote(CORE_IMAGE) + '''
+docker exec -i "$ids" /usr/local/bin/hl-entry.sh python - ''' + shlex.quote(mode) + ' ' + shlex.quote(expected)
+    result = subprocess.run(['ssh', '-i', str(cfg.node_ssh_key_path), '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
+        '-o', 'StrictHostKeyChecking=accept-new', '-o', 'UserKnownHostsFile=' + str(cfg.node_known_hosts_path),
+        f'{cfg.node_ssh_user}@{owner["address"]}', script],
+        input=(ROOT / 'services/slack-acceptance/behavior.py').read_text(), timeout=180,
+        capture_output=True, text=True, check=False)
+    # Only a structured probe receipt may reach logs. Raw SSH/application stderr
+    # can contain provider response bodies; preserve the nonzero result separately.
+    try:
+        receipt = json.loads(result.stdout)
+    except ValueError:
+        raise RuntimeError('Behavior probe returned no structured receipt') from None
+    if not isinstance(receipt, dict) or receipt.get('status') not in {'pass', 'ready', 'fail', 'not_run', 'error'}:
+        raise RuntimeError('Behavior probe did not complete; inspect before retrying')
+    print(json.dumps(receipt), flush=True)
+    success = 'ready' if mode == 'approval-prepare' else 'pass'
+    if result.returncode or receipt['status'] != success:
+        raise RuntimeError('Behavior acceptance is not passed; see structured receipt')
+    if mode == 'approval-prepare':
+        pending = checkpoint.with_suffix('.tmp')
+        pending.write_text(json.dumps({k: context[k] for k in ('approval_marker', 'approval_since')}))
+        pending.chmod(0o600)
+        pending.replace(checkpoint)
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('mode', choices=['preflight', 'prepare', 'core', 'core-check', 'edge', 'route', 'verify', 'pause'])
+    parser.add_argument('mode', choices=['preflight', 'prepare', 'core', 'core-check', 'edge', 'route', 'verify', 'pause',
+                                         'dedupe-replay', 'outbox-probe', 'approval-prepare', 'approval-audit'])
     args = parser.parse_args()
     sys.path.insert(0, str(ROOT))
     from bot import config
@@ -403,6 +453,9 @@ def main():
             elif args.mode == 'pause':
                 edge_cli(cfg, owner, ['set-status', '--team-id', TEAM, '--status', 'revoked'])
                 print('Test ingress route revoked; data retained')
+            elif args.mode in {'dedupe-replay', 'outbox-probe', 'approval-prepare', 'approval-audit'}:
+                verify(cfg, owner)
+                behavior_probe(cfg, owner, args.mode)
             else:
                 verify(cfg, owner)
                 signed_probe(edge['signing_secret'])

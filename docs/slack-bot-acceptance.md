@@ -5,7 +5,10 @@ transport-verified. After explicit owner confirmation, Slack Event Subscriptions
 are On and the Request URL is Verified by Slack's real challenge. The four saved
 events are app_mention, message.im, tokens_revoked and app_uninstalled. Existing
 OAuth scopes, SSO callback and other app features were read back unchanged.
-Owner login/account binding and real Slack-message acceptance are still pending.
+Owner login/account binding, DM continuation, channel mention and original-thread
+continuation have real UI/trace receipts. A new channel root uses its own short-term
+session. Second-account admission/isolation remains deferred by the owner.
+Behavior probes below are prepared locally; their live acceptance is still pending.
 Owning work: OLA-42 / HIDE #735.
 
 The text adapter requires per-org `slack_bot_token` and `slack_edge_key` secrets.
@@ -197,3 +200,97 @@ Only ciphertext was stored in GitHub production `OLA42_SLACK_CREDENTIALS_SOPS`;
 the app's bot token, signing secret and OIDC client secret were read with explicit
 owner consent and encrypted locally in memory. Prepared core/edge secret material
 persists only in SOPS ciphertext and scoped Docker secrets.
+
+
+## Bounded behavior probes (prepared; not yet run live)
+
+The existing guarded operator accepts four additional modes. They execute a
+separate Python process in the exact ola42test core container through the existing
+secret entrypoint. They do not restart an app, replace a service/config, change
+permissions, rotate credentials or alter any other org. The feature-ref guard,
+fleet mutex, exact image checks and other-service version checks still apply.
+No new secrets or third-party dependencies are introduced.
+
+### Core duplicate replay
+
+`dedupe-replay` requires the already accepted first test-channel event key in
+webhook_seen, received within one day, plus exactly one eligible linked Slack owner.
+It submits that SAME timestamp as app_mention and message, freshly HMAC-signed,
+directly to the candidate core. Both responses must explicitly say duplicate.
+Absent key/ambiguous owner is an abort, never permission to admit a new message.
+The reconstructed marker text is not a byte-for-byte Slack capture. This proves
+the core admission tail, not Slack's retry transport or a new edge delivery.
+
+### Isolated outbox failure and replay
+
+`outbox-probe` creates a connection-private temporary outbox copied from the live
+schema, with its own temporary sequence, using one dedicated DB connection. The
+normal worker cannot see these rows; no public outbox rows/sequence are advanced.
+The native temporary objects expire on connection close. PostgreSQL documents
+LIKE/default copying and temporary relation scope at
+https://www.postgresql.org/docs/current/sql-createtable.html ; pool lifecycle is
+https://www.psycopg.org/psycopg3/docs/advanced/pool.html .
+
+The probe calls the production App.deliver and the actual 60-second outbox worker.
+A wrapper passed through SlackChannel's supported client argument rejects part B
+once, BEFORE its network send, with a controlled429. All remaining calls use the
+real Slack SDK and existing bot token. The worker must replay only the owed part B.
+Two short English texts are visible as replies to the existing test-channel root:
+
+- OLA42-OUTBOX-<random-run-id> part A
+- OLA42-OUTBOX-<same-run-id> part B
+
+Target: slack:T0CEVA9UKS4:C0CFAGRGV9U, root1793920672.009589, #slack-sso-test.
+The receipt must contain the two real Slack timestamps, the failed-to-sent transition
+and attempts2. Reopen Slack and independently confirm each marker occurs once.
+The JSON pass alone is not that UI readback. A real provider outage, application
+crash/restart recovery and exactly-once delivery after an ambiguous timeout are
+NOT established by this controlled test. If the real send becomes unknown, stop
+and inspect the marker before any rerun; do not manufacture a second attempt.
+
+### Real foreground approval and read-only observer
+
+First run approval-prepare. It verifies the linked owner and absence of activity
+for a fresh nonce, then saves a non-secret checkpoint in the dedicated operator
+state. The structured ready receipt contains the complete request text with a
+unique OLA42-APPROVAL-CANCEL-<nonce> marker. Ready is not acceptance passed.
+The owner sends that exact request ONCE, mentioning Ola SSO Test inside the
+original selected channel thread. Its harmless goal is only to return the marker;
+it does not ask for code, external systems or data changes.
+
+The existing Slack run_in_background gate must pause BEFORE enqueue. The existing
+Slack foreground policy then dismisses that approval without resuming it and posts
+the explanatory cancellation text. Run approval-audit against that checkpoint.
+The checkpoint expires after one hour. Every new test needs a new approval-prepare;
+repeated audits of one checkpoint refer to the same explicit test, not new requests.
+The SQL scopes the exact nonce, checkpoint time, original thread and current linked
+owner's Slack sender. Historical or other-thread dismissals cannot satisfy it.
+
+Passing requires an actual saved approval naming run_in_background, terminal
+dismissed status, actor system:slack-degrade, no task_id and zero matching tasks.
+A model-only refusal is not_run, not a passing safety test. No fixture approval is
+inserted. Query results never print serialized RunState, tool arguments, people or
+credentials. Any matching started task is fail, even if no approval row exists.
+Do not use /tasks to approve or resume: F1 remains a separate blocker.
+
+All HTTP calls in the SDK's supplied aiohttp session have a real ten-second total
+timeout (the SDK timeout alone does not replace a supplied session's timeout).
+The outbox coroutine is bounded at115seconds and the independent probe process at
+140seconds, inside the manager's180second SSH deadline. These bounds affect only
+the new probe process; they do not change the running app.
+
+### Launch gate and local verification
+
+Preparation does not send Slack messages. Before publication/live dispatch, present
+the exact changed files/test results and the two texts above to the owner. The
+owner's earlier preparation approval is not a new push or live-send approval.
+After publication approval, these modes use the existing manager-diagnostics.yml
+feature-ref lane, recording_operation=none and prune_unused_images=false.
+
+Network-free tests cover guard failures, seen-key/owner requirements, duplicate ACKs
+and approval audit pass/fail/not_run. Additional tests run the production schema on
+real ephemeral Postgres when the reviewed HIDE dev environment is installed. They
+verify temporary table/sequence isolation and the unmodified production worker's
+60-second replay with a deterministic SDK. Those optional integration tests skip
+explicitly in an ops-only environment; neither a skip nor the fake SDK is a live
+Slack acceptance receipt. HIDE product files and existing tests stay unchanged.

@@ -29,7 +29,7 @@ on:
       slack_operation:
         description: "OLA-42 isolated acceptance only; feature branch guard required"
         type: choice
-        options: [none, preflight, prepare, core, core-check, edge, route, verify, pause]
+        options: [none, preflight, prepare, core, core-check, edge, route, verify, pause, dedupe-replay, outbox-probe, approval-prepare, approval-audit]
         default: none
 
 concurrency:
@@ -98,7 +98,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install pytest pyyaml
-      - run: python -m pytest -q tests/test_slack_acceptance.py
+      - run: python -m pytest -q tests/test_slack_acceptance.py tests/test_slack_behavior.py
       - run: bash -n .github/scripts/run-slack-acceptance.sh
       - name: Scoped isolated operation
         env:

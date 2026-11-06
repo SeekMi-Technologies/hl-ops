@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 [[ "$GITHUB_REF_NAME" == test/ola42-slack-acceptance ]]
-[[ "$MODE" == preflight || "$MODE" == prepare || "$MODE" == core || "$MODE" == core-check || "$MODE" == edge || "$MODE" == route || "$MODE" == verify || "$MODE" == pause ]]
+[[ "$MODE" == preflight || "$MODE" == prepare || "$MODE" == core || "$MODE" == core-check || "$MODE" == edge || "$MODE" == route || "$MODE" == verify || "$MODE" == pause || "$MODE" == dedupe-replay || "$MODE" == outbox-probe || "$MODE" == approval-prepare || "$MODE" == approval-audit ]]
 [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
 bundle="/opt/hl-fleet/slack-acceptance/runs/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 install -m600 /dev/stdin key <<< "$SSH_KEY"
