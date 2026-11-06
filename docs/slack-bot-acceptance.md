@@ -8,7 +8,9 @@ OAuth scopes, SSO callback and other app features were read back unchanged.
 Owner login/account binding, DM continuation, channel mention and original-thread
 continuation have real UI/trace receipts. A new channel root uses its own short-term
 session. Second-account admission/isolation remains deferred by the owner.
-Behavior probes below are prepared locally; their live acceptance is still pending.
+Core duplicate replay and the controlled two-message outbox replay have now passed
+with live operator/UI receipts. A fresh approval checkpoint is ready; the real owner
+request and its terminal cancellation evidence remain pending.
 Owning work: OLA-42 / HIDE #735.
 
 The text adapter requires per-org `slack_bot_token` and `slack_edge_key` secrets.
@@ -202,7 +204,7 @@ owner consent and encrypted locally in memory. Prepared core/edge secret materia
 persists only in SOPS ciphertext and scoped Docker secrets.
 
 
-## Bounded behavior probes (prepared; not yet run live)
+## Bounded behavior probes
 
 The existing guarded operator accepts four additional modes. They execute a
 separate Python process in the exact ola42test core container through the existing
@@ -294,3 +296,24 @@ verify temporary table/sequence isolation and the unmodified production worker's
 60-second replay with a deterministic SDK. Those optional integration tests skip
 explicitly in an ops-only environment; neither a skip nor the fake SDK is a live
 Slack acceptance receipt. HIDE product files and existing tests stay unchanged.
+
+
+## Current live behavior receipts
+
+Published source8a040027 passed [Linux CI42138740685](https://github.com/SeekMi-Technologies/hl-ops/actions/runs/42138740685):
+172passed/5explicit optional-runtime skips. Local177cases included those runtime/PG checks.
+
+- [Core duplicate replay42138838342](https://github.com/SeekMi-Technologies/hl-ops/actions/runs/42138838342):
+  two explicit duplicate acknowledgments for the known event timestamp, no new model run.
+- [Controlled outbox42138970609](https://github.com/SeekMi-Technologies/hl-ops/actions/runs/42138970609):
+  production worker settled the temporary ledger after one controlled pre-send rejection.
+  Native Slack readback showed exactly one part A and one part B in the selected original
+  test thread, with two distinct real message receipts about60seconds apart. This remains
+  the bounded test described above, not provider-outage or crash-recovery acceptance.
+- [Approval preparation42139241119](https://github.com/SeekMi-Technologies/hl-ops/actions/runs/42139241119):
+  ready checkpoint only. Its fresh request must be sent by the owner before audit can pass.
+  No synthetic approval was inserted and no real owner approval request is claimed here.
+
+All three runs confirmed other fleet service versions unchanged. Existing candidate image,
+OAuth scopes and service configuration were preserved. Two-user admission/privacy and
+selected Feishu-to-Slack delivery remain open; F1/F2 and launch prompt work remain gated.
