@@ -14,6 +14,7 @@ probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
 
 EXPECTED = {'org': 'ola42test', 'build': 'reviewed-build', 'team': 'T1', 'app': 'A1', 'bot': 'U1'}
+MARKER = probe.APPROVAL_MARKER + '-' + 'c' * 24
 
 
 def settings():
@@ -36,8 +37,9 @@ def test_candidate_build_is_required():
 
 
 def test_no_approval_is_not_a_passing_cancel_and_executed_task_is_failure():
-    assert probe.approval_summary([], 0)['status'] == 'not_run'
-    assert probe.approval_summary([], 1)['status'] == 'fail'
+    assert probe.approval_summary([], 0, MARKER, 0)['status'] == 'not_run'
+    assert probe.approval_summary([], 1, MARKER, 0)['status'] == 'fail'
+    assert probe.approval_summary([], 0, MARKER, 1)['status'] == 'fail'
 
 
 @pytest.mark.parametrize('change', [None, 'missing', 'expired', 'future', 'naive'])
@@ -54,17 +56,53 @@ def test_approval_checkpoint_is_fresh_and_bounded(change):
         with pytest.raises(probe.ProbeFailure): probe.approval_checkpoint(context)
 
 
-@pytest.mark.parametrize('change', [None, 'pending', 'actor', 'task_id', 'tool', 'task_count', 'multiple'])
+@pytest.mark.parametrize('change', [None, 'pending', 'actor', 'task_id', 'tool', 'task_count', 'multiple',
+                                    'wrong_target', 'invalid_args', 'existing_automation'])
 def test_cancel_requires_the_saved_terminal_verdict_and_no_dispatch(change):
     row = {'status': 'dismissed', 'decided_by': 'system:slack-degrade', 'task_id': '',
-           'calls_json': json.dumps([{'tool': 'run_in_background'}])}
+           'calls_json': json.dumps([{'tool': 'cancel_automation',
+                                     'arguments': json.dumps({'automation_id': MARKER})}])}
     if change == 'pending': row['status'] = 'pending'
     if change == 'actor': row['decided_by'] = 'another-actor'
     if change == 'task_id': row['task_id'] = 'started-task'
     if change == 'tool': row['calls_json'] = json.dumps([{'tool': 'another-tool'}])
-    result = probe.approval_summary([row, row] if change == 'multiple' else [row], int(change == 'task_count'))
+    if change == 'wrong_target': row['calls_json'] = json.dumps([{'tool': 'cancel_automation', 'arguments': '{"automation_id":"other"}'}])
+    if change == 'invalid_args': row['calls_json'] = json.dumps([{'tool': 'cancel_automation', 'arguments': 'invalid'}])
+    result = probe.approval_summary([row, row] if change == 'multiple' else [row], int(change == 'task_count'),
+                                    MARKER, int(change == 'existing_automation'))
     assert result['status'] == ('pass' if change is None else 'fail')
     assert 'calls_json' not in result and 'state_json' not in result
+
+
+def test_actual_sdk_interrupts_absent_id_cancellation_before_any_lookup():
+    """Candidate tool plus real SDK; only the model response is deterministic."""
+    pytest.importorskip('hidden_layer')
+    from agents import Agent, RunConfig, Runner
+    from agents.items import ModelResponse
+    from agents.models.interface import Model
+    from agents.usage import Usage
+    from hidden_layer.runtime.task_tools import make_dispatch_tools
+    from openai.types.responses import ResponseFunctionToolCall
+
+    def no_lookup(): pytest.fail('Cancellation body ran before approval')
+    dispatcher = SimpleNamespace(_pool=None, _settings=SimpleNamespace(vendor_keys=dict),
+                                 list_automations=no_lookup)
+    tools = make_dispatch_tools(dispatcher, chat_id=f'slack:T1:{probe.CHANNEL}',
+        session_id='test-session', sender_id='T1:U2', speaker='Test owner')
+    tool = next(t for t in tools if t.name == 'cancel_automation')
+
+    class CallModel(Model):
+        async def get_response(self, *args, **kwargs):
+            return ModelResponse(output=[ResponseFunctionToolCall(type='function_call', id='fc-test',
+                call_id='call-test', name='cancel_automation',
+                arguments=json.dumps({'automation_id': MARKER}))], usage=Usage(), response_id='r-test')
+        def stream_response(self, *args, **kwargs): raise NotImplementedError
+
+    result = asyncio.run(Runner.run(Agent(name='Approval contract', model=CallModel(), tools=[tool]),
+        input='Cancel the exact absent test ID.', run_config=RunConfig(tracing_disabled=True)))
+    assert len(result.interruptions) == 1
+    assert result.interruptions[0].raw_item.name == 'cancel_automation'
+    assert json.loads(result.interruptions[0].raw_item.arguments) == {'automation_id': MARKER}
 
 
 class Query:
@@ -236,7 +274,8 @@ def test_historical_or_other_thread_approval_cannot_pass_fresh_audit(production_
                 session_id=f'grp:ola42test:slack:T1:{probe.CHANNEL}:{thread}',
                 workflow='general', query=context['approval_marker'], person_id=user['id'],
                 sender_id='T1:U2', speaker='Test owner', author_login='', state_json='{}',
-                calls=[{'tool': 'run_in_background'}])
+                calls=[{'tool': 'cancel_automation',
+                        'arguments': json.dumps({'automation_id': context['approval_marker']})}])
         old = save(probe.THREAD)
         approvals.take(pool, old, status='dismissed', decided_by='system:slack-degrade')
         with pool.connection() as conn:

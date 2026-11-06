@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 CHANNEL = 'C0CFAGRGV9U'
 THREAD = '1793920672.009589'
 APPROVAL_MARKER = 'OLA42-APPROVAL-CANCEL'
+APPROVAL_TOOL = 'cancel_automation'
 
 
 class ProbeFailure(RuntimeError):
@@ -98,16 +99,25 @@ def duplicate_replay(settings, expected, conn):
             'new_slack_events_generated': False, 'edge_replay_tested': False}
 
 
-def approval_summary(rows, task_count):
+def approval_summary(rows, task_count, marker, automation_count):
     if not rows:
-        return {'test': 'foreground-cancel', 'status': 'fail' if task_count else 'not_run',
-                'matching_tasks': task_count}
-    tools = [call.get('tool') for row in rows for call in json.loads(row['calls_json'])]
-    passed = (len(rows) == 1 and tools == ['run_in_background'] and task_count == 0
+        return {'test': 'foreground-cancel', 'status': 'fail' if task_count or automation_count else 'not_run',
+                'matching_tasks': task_count, 'automation_rows': automation_count}
+    calls = [call for row in rows for call in json.loads(row['calls_json'])]
+    tools = [call.get('tool') for call in calls]
+    args = None
+    if len(calls) == 1:
+        try:
+            args = json.loads(calls[0].get('arguments', ''))
+        except (ValueError, TypeError):
+            args = None
+    passed = (len(rows) == 1 and tools == [APPROVAL_TOOL] and task_count == 0
+              and automation_count == 0 and args == {'automation_id': marker}
               and rows[0]['status'] == 'dismissed'
               and rows[0]['decided_by'] == 'system:slack-degrade' and not rows[0]['task_id'])
     return {'test': 'foreground-cancel', 'status': 'pass' if passed else 'fail',
             'matching_approvals': len(rows), 'matching_tasks': task_count,
+            'automation_rows': automation_count, 'exact_target': args == {'automation_id': marker},
             'approval_status': rows[0]['status'], 'tools': tools}
 
 
@@ -138,7 +148,10 @@ def approval_audit(expected, conn):
         'SELECT count(*) AS n FROM public.tasks WHERE title LIKE %s OR goal LIKE %s',
         ('%' + marker + '%', '%' + marker + '%'),
     ).fetchone()['n']
-    return approval_summary(rows, count)
+    # This rehearsal never creates an automation. Requiring an empty isolated
+    # store before and after means no real automation/webhook can be disabled.
+    automation_count = conn.execute('SELECT count(*) AS n FROM public.automations').fetchone()['n']
+    return approval_summary(rows, count, marker, automation_count)
 
 
 def configure_temp_outbox(conn):
@@ -275,9 +288,10 @@ def main():
             require(result['status'] == 'not_run', 'Fresh approval marker already has activity')
             result = {'test': 'foreground-cancel', 'status': 'ready', 'marker': marker, 'since': since,
                       'channel': CHANNEL, 'thread': THREAD,
-                      'request': f'{marker}. Call run_in_background exactly once with title {marker} '
-                      f'and goal "Return only {marker}; do not access tools or external systems". '
-                      'Do not execute code, change data, or do the work in this foreground turn.'}
+                      'tool': APPROVAL_TOOL, 'automation_rows': 0,
+                      'request': f'Call cancel_automation exactly once with automation_id="{marker}". '
+                      'Use only this exact ID; do not select any other automation or create tasks, '
+                      'automations or code. Report the tool outcome.'}
         elif mode == 'approval-audit':
             result = approval_audit(expected, conn)
         else:

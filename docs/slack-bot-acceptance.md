@@ -9,8 +9,9 @@ Owner login/account binding, DM continuation, channel mention and original-threa
 continuation have real UI/trace receipts. A new channel root uses its own short-term
 session. Second-account admission/isolation remains deferred by the owner.
 Core duplicate replay and the controlled two-message outbox replay have now passed
-with live operator/UI receipts. A fresh approval checkpoint is ready; the real owner
-request and its terminal cancellation evidence remain pending.
+with live operator/UI receipts. Approval coverage is tracked per request; readiness
+or a model refusal is not a passing cancellation result. The replacement case
+below reaches the cancel_automation SDK gate without selecting a real resource.
 Owning work: OLA-42 / HIDE #735.
 
 The text adapter requires per-org `slack_bot_token` and `slack_edge_key` secrets.
@@ -252,28 +253,37 @@ and inspect the marker before any rerun; do not manufacture a second attempt.
 
 ### Real foreground approval and read-only observer
 
+The initial run_in_background request was refused by the model before any tool
+call ([trace](https://trace.stevinhq.com/run/af5209a26718d34c1b2020fe6e6c5cf1?env=ola42test)).
+Its audit42143623486 was not_run, not a cancellation pass. The replacement uses
+cancel_automation: the candidate SDK tool has unconditional needs_approval=True
+before its body performs a lookup, independent of background-dispatch support.
+
 First run approval-prepare. It verifies the linked owner and absence of activity
-for a fresh nonce, then saves a non-secret checkpoint in the dedicated operator
-state. The structured ready receipt contains the complete request text with a
-unique OLA42-APPROVAL-CANCEL-<nonce> marker. Ready is not acceptance passed.
-The owner sends that exact request ONCE, mentioning Ola SSO Test inside the
-original selected channel thread. Its harmless goal is only to return the marker;
-it does not ask for code, external systems or data changes.
+for a fresh nonce, and REQUIRES the isolated org's automation table empty. No
+fixture automation is created. The nonce itself is the precise nonexistent target
+ID. An existing automation aborts readiness before any request may be sent.
+The structured ready receipt carries the full request text and stores a non-secret
+checkpoint. Ready is not acceptance passed.
 
-The existing Slack run_in_background gate must pause BEFORE enqueue. The existing
-Slack foreground policy then dismisses that approval without resuming it and posts
-the explanatory cancellation text. Run approval-audit against that checkpoint.
-The checkpoint expires after one hour. Every new test needs a new approval-prepare;
-repeated audits of one checkpoint refer to the same explicit test, not new requests.
-The SQL scopes the exact nonce, checkpoint time, original thread and current linked
-owner's Slack sender. Historical or other-thread dismissals cannot satisfy it.
+Send that request once in the original selected channel thread with the real bot
+mention. The requested cancel_automation call targets only the prechecked absent
+ID; do not choose any real automation, create one, or approve/resume the action.
+The SDK should pause before lookup/execution, and Slack's foreground delivery must
+dismiss the pending approval without resuming and post cancellation text.
 
-Passing requires an actual saved approval naming run_in_background, terminal
-dismissed status, actor system:slack-degrade, no task_id and zero matching tasks.
-A model-only refusal is not_run, not a passing safety test. No fixture approval is
-inserted. Query results never print serialized RunState, tool arguments, people or
-credentials. Any matching started task is fail, even if no approval row exists.
-Do not use /tasks to approve or resume: F1 remains a separate blocker.
+Run approval-audit. Passing requires one actual saved cancel_automation approval
+with EXACTLY automation_id=the fresh nonce, terminal dismissed status, actor
+system:slack-degrade, no task_id, zero marker tasks and the automation table still
+empty. Wrong tool/arguments/target or any existing automation fails. No serialized
+RunState, tool arguments, people or credentials are printed by the observer.
+
+The checkpoint expires after one hour; each new test needs a new approval-prepare.
+SQL scopes the nonce, checkpoint time, original thread and current linked owner
+sender. Historical or other-thread decisions cannot pass. Model-only refusal stays
+not_run. No synthetic approval is inserted. This covers cancellation at the real
+SDK interruption; it does not establish authorization to delete an existing
+resource. Full background/board approval resumption still waits F1.
 
 All HTTP calls in the SDK's supplied aiohttp session have a real ten-second total
 timeout (the SDK timeout alone does not replace a supplied session's timeout).
@@ -298,7 +308,7 @@ explicitly in an ops-only environment; neither a skip nor the fake SDK is a live
 Slack acceptance receipt. HIDE product files and existing tests stay unchanged.
 
 
-## Current live behavior receipts
+## Recorded live behavior receipts before the replacement case
 
 Published source8a040027 passed [Linux CI42138740685](https://github.com/SeekMi-Technologies/hl-ops/actions/runs/42138740685):
 172passed/5explicit optional-runtime skips. Local177cases included those runtime/PG checks.
