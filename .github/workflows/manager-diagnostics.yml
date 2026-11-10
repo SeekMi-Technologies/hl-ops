@@ -26,9 +26,18 @@ on:
       candidate_build:
         description: "Full reviewed public build SHA (optional)"
         default: ""
+      slack_email_operation:
+        description: "Dedicated Slack email sign-in acceptance org"
+        type: choice
+        options: [none, provision]
+        default: none
+      slack_email_mailbox:
+        description: "Mailbox owner participating in the isolated acceptance"
+        default: ""
 
 jobs:
   inspect:
+    if: ${{ inputs.slack_email_operation == 'none' }}
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 30
@@ -65,3 +74,26 @@ jobs:
           ssh -i key -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=accept-new \
             "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
             'docker image prune -a -f; df -h / "$HOME"; docker system df'
+
+  slack-email-acceptance:
+    if: ${{ github.ref == 'refs/heads/test/slack-email-first-sign-in' && inputs.slack_email_operation == 'provision' && inputs.recording_operation == 'none' && !inputs.prune_unused_images }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    concurrency:
+      group: provision-slackemailtest
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Provision only slackemailtest
+        env:
+          IMAGE: ${{ inputs.candidate_image }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          TEST_APP_CIPHERTEXT: ${{ secrets.OLA42_SLACK_CREDENTIALS_SOPS }}
+        run: bash .github/scripts/run-slack-email-acceptance.sh
