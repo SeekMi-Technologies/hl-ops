@@ -166,6 +166,7 @@ def test_workflow_scopes_feature_ref_and_cannot_run_shared_mutation_in_parallel(
     guard = next(s['run'] for s in job['steps'] if s.get('name') == 'Guard scope')
     assert 'test/ola42-slack-acceptance' in guard
     assert 'core-upgrade) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]]' in guard
+    assert 'admin-sign-in-check) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]]' in guard
     assert '"$RECORDING" == none && "$PRUNE" == false' in guard
     assert 'slack_operation' in workflow['jobs']['inspect']['if']
     runner = (ROOT / '.github/scripts/run-slack-acceptance.sh').read_text()

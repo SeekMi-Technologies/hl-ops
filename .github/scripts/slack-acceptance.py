@@ -55,6 +55,8 @@ SLACK_EMAIL_REVISION = 'e8b59f54d3c1'
 SLACK_ADMIN_BUILD = '03dd6e90eedbf8bfcd739ffd95dc47e3b1006d06'
 SLACK_ADMIN_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:08e41a6d5fe50eb24fac45f02cf0b448156ade95ffd96a239acb5449163e91ed'
 SLACK_ADMIN_REVISION = 'a91d73c524b0'
+SLACK_TEST_MEMBER_ID = '8ee059aef4bf4f6f856424ba6e1e9389'
+SLACK_TEST_USER_ID = 'U0CGFH33D9D'
 CORE_UPGRADES = {
     (SLACK_EMAIL_IMAGE, SLACK_EMAIL_BUILD): (CORE_IMAGE, BUILD, '4f134b85b6de', SLACK_EMAIL_REVISION),
     (SLACK_ADMIN_IMAGE, SLACK_ADMIN_BUILD): (SLACK_EMAIL_IMAGE, SLACK_EMAIL_BUILD, SLACK_EMAIL_REVISION, SLACK_ADMIN_REVISION),
@@ -429,6 +431,42 @@ set -euo pipefail
                       'slack_email_link_enabled': True, 'slack_bot_enabled': True}), flush=True)
 
 
+def check_admin_sign_in(cfg, env, owner, core):
+    verify(cfg, owner, image=SLACK_ADMIN_IMAGE, build=SLACK_ADMIN_BUILD)
+    verify_slack_core_config(core_container(), owner, email_link=True)
+    if core_query(cfg, core, env, 'SELECT version_num FROM alembic_version;') != SLACK_ADMIN_REVISION:
+        raise RuntimeError('Unexpected ola42test schema revision')
+    email = core_query(cfg, core, env, f"""
+        SELECT lower(email) FROM person WHERE id = '{SLACK_TEST_MEMBER_ID}'
+        AND role = 'member' AND status = 'active' AND login_enabled_at IS NOT NULL;
+    """)
+    if not email or '\n' in email:
+        raise RuntimeError('The approved test member is absent')
+    token = core['slack_bot_token']
+    if slack_identity(token) != owner['bot_user_id']:
+        raise RuntimeError('Bot identity changed')
+
+    def check(method, params):
+        # Return only an allowlisted Slack error or a comparison to the exact fixture.
+        request = urllib.request.Request('https://slack.com/api/' + method,
+            data=urllib.parse.urlencode(params).encode(), headers={'Authorization': 'Bearer ' + token})
+        with urllib.request.urlopen(request, timeout=15) as response:
+            body = json.load(response)
+        if body.get('ok') is not True:
+            error = body.get('error')
+            return {'error': error if error in {'missing_scope', 'users_not_found', 'invalid_auth',
+                                                'not_allowed_token_type', 'access_denied', 'ratelimited'} else 'other'}
+        user = body.get('user') or {}
+        profile = user.get('profile') or {}
+        return {'expected_user': user.get('id') == SLACK_TEST_USER_ID, 'expected_team': user.get('team_id') == TEAM,
+                'expected_email': str(profile.get('email', '')).strip().lower() == email,
+                'is_restricted': user.get('is_restricted') if type(user.get('is_restricted')) is bool else None,
+                'is_ultra_restricted': user.get('is_ultra_restricted') if type(user.get('is_ultra_restricted')) is bool else None}
+
+    print(json.dumps({'lookup_by_email': check('users.lookupByEmail', {'email': email}),
+                      'users_info': check('users.info', {'user': SLACK_TEST_USER_ID})}), flush=True)
+
+
 def signed_probe(signing_secret):
     def post(payload, signed=True):
         raw = json.dumps(payload, separators=(',', ':')).encode()
@@ -509,7 +547,7 @@ docker exec -i "$ids" /usr/local/bin/hl-entry.sh python - ''' + shlex.quote(mode
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('mode', choices=['preflight', 'prepare', 'core', 'core-check', 'core-upgrade', 'edge', 'route', 'verify', 'pause',
+    parser.add_argument('mode', choices=['preflight', 'prepare', 'core', 'core-check', 'core-upgrade', 'admin-sign-in-check', 'edge', 'route', 'verify', 'pause',
                                          'dedupe-replay', 'outbox-probe', 'approval-prepare', 'approval-audit'])
     parser.add_argument('image', nargs='?')
     parser.add_argument('build', nargs='?')
@@ -562,6 +600,8 @@ def main():
                 verify_core(cfg, core, env)
             elif args.mode == 'core-upgrade':
                 upgrade_core(cfg, env, owner, core, edge, args.image, args.build)
+            elif args.mode == 'admin-sign-in-check':
+                check_admin_sign_in(cfg, env, owner, core)
             elif args.mode == 'edge':
                 preflight(cfg, owner['node'])
                 guard_edge(cfg, owner)
