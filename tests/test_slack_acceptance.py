@@ -167,6 +167,7 @@ def test_workflow_scopes_feature_ref_and_cannot_run_shared_mutation_in_parallel(
     assert 'test/ola42-slack-acceptance' in guard
     assert 'core-upgrade) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]]' in guard
     assert 'admin-sign-in-check) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]]' in guard
+    assert 'bot-token-replace) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]]' in guard
     assert '"$RECORDING" == none && "$PRUNE" == false' in guard
     assert 'slack_operation' in workflow['jobs']['inspect']['if']
     runner = (ROOT / '.github/scripts/run-slack-acceptance.sh').read_text()
@@ -195,6 +196,21 @@ def test_core_rollout_rejects_unrecognized_running_image(monkeypatch):
     monkeypatch.setattr(op, 'core_container', lambda: {'Image': 'unrecognized'})
     with pytest.raises(RuntimeError, match='unrecognized ola42test image'):
         op.upgrade_core(None, {}, {}, {}, {}, op.SLACK_ADMIN_IMAGE, op.SLACK_ADMIN_BUILD)
+
+
+@pytest.mark.parametrize(('old_auth', 'lookup', 'message'), [
+    ({'ok': True}, None, 'previous Bot token has not been revoked'),
+    ({'ok': False, 'error': 'token_revoked'}, {'error': 'missing_scope'}, 'cannot resolve the approved member'),
+])
+def test_bot_rotation_rejects_unverified_replacement_before_mutating(monkeypatch, tmp_path, old_auth, lookup, message):
+    monkeypatch.setattr(op, 'ROOT', tmp_path)
+    monkeypatch.setattr(op, 'verify_admin_core', lambda *args: None)
+    monkeypatch.setattr(op.helpers, 'decrypt', lambda *args: {'bot_token': 'xoxb-test-replacement'})
+    monkeypatch.setattr(op, 'slack_api', lambda *args: old_auth)
+    monkeypatch.setattr(op, 'member_lookup', lambda *args: {'lookup_by_email': lookup})
+    monkeypatch.setattr(op, 'command', lambda *args, **kwargs: pytest.fail('unexpected Docker mutation'))
+    with pytest.raises(RuntimeError, match=message):
+        op.replace_bot_token(None, {}, {}, {'slack_bot_token': 'xoxb-test-previous'}, {})
 
 
 def test_admin_rollout_checks_source_before_any_mutation(monkeypatch, tmp_path):

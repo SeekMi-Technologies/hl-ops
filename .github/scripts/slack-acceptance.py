@@ -67,13 +67,16 @@ def inspect(kind, ids):
     return json.loads(command(['docker', kind, 'inspect', *ids])) if ids else []
 
 
+def slack_api(token, method, params):
+    request = urllib.request.Request('https://slack.com/api/' + method,
+        data=urllib.parse.urlencode(params).encode(), headers={'Authorization': 'Bearer ' + token})
+    with urllib.request.urlopen(request, timeout=15) as response:
+        return json.load(response)
+
+
 def slack_identity(token):
     def call(method, params):
-        req = urllib.request.Request('https://slack.com/api/' + method,
-            data=urllib.parse.urlencode(params).encode(),
-            headers={'Authorization': 'Bearer ' + token})
-        with urllib.request.urlopen(req, timeout=10) as response:
-            result = json.load(response)
+        result = slack_api(token, method, params)
         if result.get('ok') is not True:
             raise RuntimeError('Slack identity validation failed: ' + method)
         return result
@@ -431,27 +434,19 @@ set -euo pipefail
                       'slack_email_link_enabled': True, 'slack_bot_enabled': True}), flush=True)
 
 
-def check_admin_sign_in(cfg, env, owner, core, edge):
-    verify(cfg, owner, image=SLACK_ADMIN_IMAGE, build=SLACK_ADMIN_BUILD)
-    verify_slack_core_config(core_container(), owner, email_link=True)
-    if core_query(cfg, core, env, 'SELECT version_num FROM alembic_version;') != SLACK_ADMIN_REVISION:
-        raise RuntimeError('Unexpected ola42test schema revision')
+def member_lookup(cfg, env, owner, core, token):
     email = core_query(cfg, core, env, f"""
         SELECT lower(email) FROM person WHERE id = '{SLACK_TEST_MEMBER_ID}'
         AND role = 'member' AND status = 'active' AND login_enabled_at IS NOT NULL;
     """)
     if not email or '\n' in email:
         raise RuntimeError('The approved test member is absent')
-    token = core['slack_bot_token']
     if slack_identity(token) != owner['bot_user_id']:
         raise RuntimeError('Bot identity changed')
 
     def check(method, params):
         # Return only an allowlisted Slack error or a comparison to the exact fixture.
-        request = urllib.request.Request('https://slack.com/api/' + method,
-            data=urllib.parse.urlencode(params).encode(), headers={'Authorization': 'Bearer ' + token})
-        with urllib.request.urlopen(request, timeout=15) as response:
-            body = json.load(response)
+        body = slack_api(token, method, params)
         if body.get('ok') is not True:
             error = body.get('error')
             return {'error': error if error in {'missing_scope', 'users_not_found', 'invalid_auth',
@@ -463,8 +458,90 @@ def check_admin_sign_in(cfg, env, owner, core, edge):
                 'is_restricted': user.get('is_restricted') if type(user.get('is_restricted')) is bool else None,
                 'is_ultra_restricted': user.get('is_ultra_restricted') if type(user.get('is_ultra_restricted')) is bool else None}
 
-    print(json.dumps({'lookup_by_email': check('users.lookupByEmail', {'email': email}),
-                      'users_info': check('users.info', {'user': SLACK_TEST_USER_ID})}), flush=True)
+    return {'lookup_by_email': check('users.lookupByEmail', {'email': email}),
+            'users_info': check('users.info', {'user': SLACK_TEST_USER_ID})}
+
+
+def verify_admin_core(cfg, env, owner, core):
+    verify(cfg, owner, image=SLACK_ADMIN_IMAGE, build=SLACK_ADMIN_BUILD)
+    verify_slack_core_config(core_container(), owner, email_link=True)
+    if core_query(cfg, core, env, 'SELECT version_num FROM alembic_version;') != SLACK_ADMIN_REVISION:
+        raise RuntimeError('Unexpected ola42test schema revision')
+
+
+def check_admin_sign_in(cfg, env, owner, core, edge):
+    verify_admin_core(cfg, env, owner, core)
+    print(json.dumps(member_lookup(cfg, env, owner, core, core['slack_bot_token'])), flush=True)
+    signed_probe(edge['signing_secret'])
+
+
+def replace_bot_token(cfg, env, owner, core, edge):
+    credential_file = ROOT / 'slack-credentials.enc'
+    try:
+        verify_admin_core(cfg, env, owner, core)
+        supplied = helpers.decrypt(credential_file, env)
+    finally:
+        credential_file.unlink(missing_ok=True)
+    token = supplied.get('bot_token', '')
+    if set(supplied) != {'bot_token'} or not re.fullmatch(r'xoxb-[a-zA-Z0-9-]+', token):
+        raise RuntimeError('Expected exactly one encrypted replacement Bot token')
+    current = core['slack_bot_token']
+    if current != token:
+        old_auth = slack_api(current, 'auth.test', {})
+        if old_auth.get('ok') is not False or old_auth.get('error') not in {
+            'token_revoked', 'invalid_auth', 'account_inactive',
+        }:
+            raise RuntimeError('The previous Bot token has not been revoked')
+    lookup = member_lookup(cfg, env, owner, core, token)['lookup_by_email']
+    if any(lookup.get(key) is not True for key in ('expected_user', 'expected_team', 'expected_email')) or any(
+        lookup.get(key) is not False for key in ('is_restricted', 'is_ultra_restricted')
+    ):
+        raise RuntimeError('The replacement Bot token cannot resolve the approved member')
+
+    # Swarm secrets are immutable. Mount a temporary replacement while recreating
+    # the canonical name so the next regular stack deploy sees the new value as well.
+    canonical = ORG + '_slack_bot_token'
+    staging = canonical + '_replacement'
+    fingerprint = hashlib.sha256(token.encode()).hexdigest()
+    service = ORG + '_core'
+
+    def mount():
+        matches = [secret for secret in core_container().get('Secrets', [])
+                   if secret['File']['Name'] == 'slack_bot_token']
+        if len(matches) != 1 or matches[0]['SecretName'] not in {canonical, staging}:
+            raise RuntimeError('Unexpected test core Bot secret mount')
+        return matches[0]
+
+    def switch_to(name):
+        previous = mount()
+        if previous['SecretName'] == name:
+            return
+        file = previous['File']
+        target = f"source={name},target=slack_bot_token,uid={file['UID']},gid={file['GID']},mode={file['Mode']:04o}"
+        command(['docker', 'service', 'update', '--detach=false', '--secret-rm', previous['SecretName'],
+                 '--secret-add', target, service])
+        helpers.verify_tasks(service, SLACK_ADMIN_IMAGE)
+        if mount()['SecretName'] != name:
+            raise RuntimeError('Test core did not converge to the replacement secret')
+
+    secret_names = command(['docker', 'secret', 'ls', '--format', '{{.Name}}']).splitlines()
+    labels = inspect('secret', [canonical])[0]['Spec'].get('Labels', {}) if canonical in secret_names else {}
+    if labels.get('ola42.fingerprint') != fingerprint:
+        secret_create(staging, token)
+        switch_to(staging)
+        if canonical in secret_names:
+            command(['docker', 'secret', 'rm', canonical])
+        secret_create(canonical, token)
+    switch_to(canonical)
+    verify_admin_core(cfg, env, owner, core)
+    if current != token:
+        with tempfile.TemporaryDirectory(prefix='bot-token-', dir=STATE) as tmp:
+            encrypted = Path(tmp) / 'core.enc'
+            encrypt({**core, 'slack_bot_token': token}, encrypted, env)
+            encrypted.replace(STATE / 'core.enc')
+    if staging in command(['docker', 'secret', 'ls', '--format', '{{.Name}}']).splitlines():
+        command(['docker', 'secret', 'rm', staging])
+    print('Previous Bot token revoked; replacement verified against the same Slack app and test member', flush=True)
     signed_probe(edge['signing_secret'])
 
 
@@ -552,7 +629,7 @@ docker exec -i "$ids" /usr/local/bin/hl-entry.sh python - ''' + shlex.quote(mode
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('mode', choices=['preflight', 'prepare', 'core', 'core-check', 'core-upgrade', 'admin-sign-in-check', 'edge', 'route', 'verify', 'pause',
+    parser.add_argument('mode', choices=['preflight', 'prepare', 'core', 'core-check', 'core-upgrade', 'admin-sign-in-check', 'bot-token-replace', 'edge', 'route', 'verify', 'pause',
                                          'dedupe-replay', 'outbox-probe', 'approval-prepare', 'approval-audit'])
     parser.add_argument('image', nargs='?')
     parser.add_argument('build', nargs='?')
@@ -607,6 +684,8 @@ def main():
                 upgrade_core(cfg, env, owner, core, edge, args.image, args.build)
             elif args.mode == 'admin-sign-in-check':
                 check_admin_sign_in(cfg, env, owner, core, edge)
+            elif args.mode == 'bot-token-replace':
+                replace_bot_token(cfg, env, owner, core, edge)
             elif args.mode == 'edge':
                 preflight(cfg, owner['node'])
                 guard_edge(cfg, owner)
@@ -634,7 +713,7 @@ def main():
                 verify(cfg, owner)
                 signed_probe(edge['signing_secret'])
         finally:
-            allowed = {ORG + '_core'} if args.mode in {'core', 'core-upgrade'} else ALLOWED - {ORG + '_core'} if args.mode == 'edge' else set()
+            allowed = {ORG + '_core'} if args.mode in {'core', 'core-upgrade', 'bot-token-replace'} else ALLOWED - {ORG + '_core'} if args.mode == 'edge' else set()
             helpers.preserve_others(before, allowed)
 
 

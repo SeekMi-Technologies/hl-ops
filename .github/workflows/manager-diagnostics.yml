@@ -29,7 +29,7 @@ on:
       slack_operation:
         description: "OLA-42 isolated acceptance only; feature branch guard required"
         type: choice
-        options: [none, preflight, prepare, core, core-check, core-upgrade, admin-sign-in-check, edge, route, verify, pause, dedupe-replay, outbox-probe, approval-prepare, approval-audit]
+        options: [none, preflight, prepare, core, core-check, core-upgrade, admin-sign-in-check, bot-token-replace, edge, route, verify, pause, dedupe-replay, outbox-probe, approval-prepare, approval-audit]
         default: none
 
 concurrency:
@@ -96,6 +96,7 @@ jobs:
           case "$MODE" in
             core-upgrade) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]] || exit 1 ;;
             admin-sign-in-check) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]] || exit 1 ;;
+            bot-token-replace) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]] || exit 1 ;;
             *) [[ "$GITHUB_REF_NAME" == test/ola42-slack-acceptance ]] || exit 1 ;;
           esac
           [[ "$RECORDING" == none && "$PRUNE" == false ]]
@@ -114,4 +115,5 @@ jobs:
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_HOST: ${{ secrets.SSH_HOST }}
           CREDENTIALS_SOPS: ${{ secrets.OLA42_SLACK_CREDENTIALS_SOPS }}
+          BOT_TOKEN_REPLACEMENT_SOPS: ${{ secrets.OLA42_SLACK_BOT_TOKEN_NEXT_SOPS }}
         run: bash .github/scripts/run-slack-acceptance.sh

@@ -8,7 +8,7 @@ case "$MODE" in
     [[ "$CANDIDATE_BUILD" =~ ^[a-f0-9]{40}$ ]]
     args+=" '$CANDIDATE_IMAGE' '$CANDIDATE_BUILD'"
     ;;
-  admin-sign-in-check)
+  admin-sign-in-check|bot-token-replace)
     [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]]
     ;;
   preflight|prepare|core|core-check|edge|route|verify|pause|dedupe-replay|outbox-probe|approval-prepare|approval-audit)
@@ -23,6 +23,9 @@ trap 'rm -f key slack-credentials.enc' EXIT
 if [[ "$MODE" == prepare ]]; then
   [[ -n "$CREDENTIALS_SOPS" ]]
   install -m600 /dev/stdin slack-credentials.enc <<< "$CREDENTIALS_SOPS"
+elif [[ "$MODE" == bot-token-replace ]]; then
+  [[ -n "$BOT_TOKEN_REPLACEMENT_SOPS" ]]
+  install -m600 /dev/stdin slack-credentials.enc <<< "$BOT_TOKEN_REPLACEMENT_SOPS"
 else
   install -m600 /dev/null slack-credentials.enc
 fi
