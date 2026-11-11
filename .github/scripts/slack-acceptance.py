@@ -50,7 +50,7 @@ spec.loader.exec_module(helpers)
 command = helpers.command
 ALLOWED = {ORG + '_core', STACK + '_edge', STACK + '_route-db'}
 SLACK_EMAIL_BUILD = '1e73ffe9521eeb9609518da4ddcfda49bf6e525e'
-SLACK_EMAIL_IMAGE = ''
+SLACK_EMAIL_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:db464a7fcb5b19ce19a1d1b404f2d5eb1be64f1dcd3955fcfb18b1434d47dedd'
 
 
 def inspect(kind, ids):
