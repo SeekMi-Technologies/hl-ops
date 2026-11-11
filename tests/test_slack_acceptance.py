@@ -165,10 +165,35 @@ def test_workflow_scopes_feature_ref_and_cannot_run_shared_mutation_in_parallel(
     assert job['steps'][0]['with']['ref'] == '${{ github.sha }}'
     guard = next(s['run'] for s in job['steps'] if s.get('name') == 'Guard scope')
     assert 'test/ola42-slack-acceptance' in guard
+    assert 'core-upgrade) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]]' in guard
     assert '"$RECORDING" == none && "$PRUNE" == false' in guard
     assert 'slack_operation' in workflow['jobs']['inspect']['if']
     runner = (ROOT / '.github/scripts/run-slack-acceptance.sh').read_text()
     assert 'git push' not in runner and '~/hl-ops' not in runner
+
+
+@pytest.mark.parametrize('override', ['HL_SLACK_TEAM_ID', 'HL_SLACK_EMAIL_LINK_ENABLED', 'smtp_password'])
+def test_core_rollout_requires_the_existing_slack_and_smtp_wiring(override):
+    env = {'HL_TENANT_ID': op.ORG, 'HL_PG_DBNAME': 'hl_ola42test', 'HL_SLACK_BOT_ENABLED': 'true',
+           'HL_SLACK_TEAM_ID': op.TEAM, 'HL_SLACK_API_APP_ID': op.APP, 'HL_SLACK_BOT_USER_ID': 'test-bot',
+           'HL_MAIL_BACKEND': 'smtp', 'HL_SLACK_EMAIL_LINK_ENABLED': 'true'}
+    files = ['smtp_username', 'smtp_password', 'slack_client_id', 'slack_client_secret', 'slack_bot_token', 'slack_edge_key']
+    container = {'Env': [f'{key}={value}' for key, value in env.items()],
+                 'Secrets': [{'File': {'Name': name}} for name in files]}
+    owner = {'bot_user_id': 'test-bot'}
+    op.verify_slack_core_config(container, owner, email_link=True)
+    if override in env:
+        container['Env'].remove(f'{override}={env[override]}')
+    else:
+        container['Secrets'].remove({'File': {'Name': override}})
+    with pytest.raises(RuntimeError):
+        op.verify_slack_core_config(container, owner, email_link=True)
+
+
+def test_core_rollout_rejects_unrecognized_running_image(monkeypatch):
+    monkeypatch.setattr(op, 'core_container', lambda: {'Image': 'unrecognized'})
+    with pytest.raises(RuntimeError, match='unrecognized ola42test image'):
+        op.upgrade_core(None, {}, {}, {}, {}, 'candidate-image', 'candidate-build')
 
 
 def test_scoped_helpers_prevent_pruning_and_shared_mutations(monkeypatch, tmp_path):

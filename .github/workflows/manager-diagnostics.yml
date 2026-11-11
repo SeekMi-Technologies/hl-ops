@@ -21,15 +21,15 @@ on:
         description: "Exact inspected current image digest"
         default: ""
       candidate_image:
-        description: "Reviewed public audio image digest (optional)"
+        description: "Reviewed candidate image digest (optional)"
         default: ""
       candidate_build:
-        description: "Full reviewed public build SHA (optional)"
+        description: "Full reviewed candidate build SHA (optional)"
         default: ""
       slack_operation:
         description: "OLA-42 isolated acceptance only; feature branch guard required"
         type: choice
-        options: [none, preflight, prepare, core, core-check, edge, route, verify, pause, dedupe-replay, outbox-probe, approval-prepare, approval-audit]
+        options: [none, preflight, prepare, core, core-check, core-upgrade, edge, route, verify, pause, dedupe-replay, outbox-probe, approval-prepare, approval-audit]
         default: none
 
 concurrency:
@@ -91,8 +91,12 @@ jobs:
         env:
           RECORDING: ${{ inputs.recording_operation }}
           PRUNE: ${{ inputs.prune_unused_images }}
+          MODE: ${{ inputs.slack_operation }}
         run: |
-          [[ "$GITHUB_REF_NAME" == test/ola42-slack-acceptance ]]
+          case "$MODE" in
+            core-upgrade) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]] || exit 1 ;;
+            *) [[ "$GITHUB_REF_NAME" == test/ola42-slack-acceptance ]] || exit 1 ;;
+          esac
           [[ "$RECORDING" == none && "$PRUNE" == false ]]
       - uses: actions/setup-python@v5
         with:
@@ -103,6 +107,8 @@ jobs:
       - name: Scoped isolated operation
         env:
           MODE: ${{ inputs.slack_operation }}
+          CANDIDATE_IMAGE: ${{ inputs.candidate_image }}
+          CANDIDATE_BUILD: ${{ inputs.candidate_build }}
           SSH_KEY: ${{ secrets.SSH_KEY }}
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_HOST: ${{ secrets.SSH_HOST }}

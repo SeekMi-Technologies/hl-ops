@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -48,6 +49,8 @@ helpers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helpers)
 command = helpers.command
 ALLOWED = {ORG + '_core', STACK + '_edge', STACK + '_route-db'}
+SLACK_EMAIL_BUILD = '1e73ffe9521eeb9609518da4ddcfda49bf6e525e'
+SLACK_EMAIL_IMAGE = ''
 
 
 def inspect(kind, ids):
@@ -294,16 +297,119 @@ def verify_core(cfg, core, env):
     print('Candidate core and owner verified')
 
 
-def verify(cfg, owner):
-    helpers.verify_tasks(ORG + '_core', CORE_IMAGE)
+def verify(cfg, owner, *, image=CORE_IMAGE, build=BUILD):
+    helpers.verify_tasks(ORG + '_core', image)
     entry_name = next(iter(stack(ROOT, owner['node'], owner['operation_id'])['configs']))
     helpers.verify_tasks(STACK + '_edge', EDGE_IMAGE, config_name=STACK + '_' + entry_name)
     helpers.verify_tasks(STACK + '_route-db', PG_IMAGE)
-    if public_json(ORG, 'version').get('build') != BUILD:
+    if public_json(ORG, 'version').get('build') != build:
         raise RuntimeError('Public instance is not the reviewed build')
     public_json(ORG, 'readyz')
     public_json(STACK, 'healthz')
     print('Infrastructure ready at exact candidate; real Slack acceptance is still pending')
+
+
+def core_query(cfg, core, env, query):
+    return command(['psql', '-XAt', '-v', 'ON_ERROR_STOP=1', '-h', cfg.pg_host, '-p', cfg.pg_port,
+                    '-U', ORG, '-d', f'hl_{ORG}', '-c', query],
+                   env={**env, 'PGPASSWORD': core['pg_password']}).strip()
+
+
+def owner_binding(cfg, core, env):
+    binding = core_query(cfg, core, env, f"""
+        SELECT p.id, i.external_id FROM person p JOIN user_identities i ON i.person_id = p.id
+        WHERE p.email = 'z.yin9898@gmail.com' AND p.role = 'owner' AND p.status = 'active'
+          AND p.login_enabled_at IS NOT NULL AND i.provider = 'slack' AND i.kind = 'user_id'
+          AND i.external_id LIKE '{TEAM}:%' ORDER BY p.id, i.external_id;
+    """)
+    if not binding:
+        raise RuntimeError('The approved owner Slack binding is absent')
+    return hashlib.sha256(binding.encode()).hexdigest()
+
+
+def core_container():
+    return inspect('service', [ORG + '_core'])[0]['Spec']['TaskTemplate']['ContainerSpec']
+
+
+def verify_slack_core_config(container, owner, *, email_link=False):
+    env = dict(value.split('=', 1) for value in container['Env'])
+    expected = {'HL_TENANT_ID': ORG, 'HL_PG_DBNAME': f'hl_{ORG}', 'HL_SLACK_BOT_ENABLED': 'true',
+                'HL_SLACK_TEAM_ID': TEAM, 'HL_SLACK_API_APP_ID': APP, 'HL_SLACK_BOT_USER_ID': owner['bot_user_id'],
+                'HL_MAIL_BACKEND': 'smtp'}
+    if email_link:
+        expected['HL_SLACK_EMAIL_LINK_ENABLED'] = 'true'
+    if any(env.get(key) != value for key, value in expected.items()):
+        raise RuntimeError('The existing core is outside the approved Slack and SMTP configuration')
+    files = {item['File']['Name'] for item in container.get('Secrets', [])}
+    required = {'smtp_username', 'smtp_password', 'slack_client_id', 'slack_client_secret', 'slack_bot_token', 'slack_edge_key'}
+    if not required <= files:
+        raise RuntimeError('Required Slack and SMTP secret mounts are missing')
+
+
+def upgrade_core(cfg, env, owner, core, edge, image, build):
+    live = core_container()
+    current = live['Image']
+    if current not in {CORE_IMAGE, image}:
+        raise RuntimeError('Refusing to update an unrecognized ola42test image')
+    verify_slack_core_config(live, owner, email_link=current == image)
+    binding = owner_binding(cfg, core, env)
+    revision_query = 'SELECT version_num FROM alembic_version;'
+    if core_query(cfg, core, env, revision_query) not in {'4f134b85b6de', 'e8b59f54d3c1'}:
+        raise RuntimeError('Unexpected ola42test schema revision')
+    marker = STATE / f'email-rollout-{build}.json'
+    expected = {'previous_image': CORE_IMAGE, 'image': image, 'build': build, 'owner_binding': binding}
+    if marker.exists():
+        if json.loads(marker.read_text()) != expected:
+            raise RuntimeError('Rollout candidate or owner binding differs from its recorded preflight')
+    elif current == image:
+        raise RuntimeError('Candidate is already running without the recorded preflight')
+
+    if current == CORE_IMAGE:
+        verify(cfg, owner)
+        preflight(cfg, owner['node'])
+        if slack_identity(core['slack_bot_token']) != owner['bot_user_id']:
+            raise RuntimeError('Bot identity changed')
+        command(['docker', 'pull', image])
+        actual = command(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'python', image,
+                          '-c', "import os; print(os.environ['HL_BUILD_SHA'])"]).strip()
+        if actual != build:
+            raise RuntimeError('Candidate build does not match the approved CI build')
+
+        config_file = ROOT / 'orgs' / ORG / 'config.toml'
+        config = config_file.read_text()
+        if 'HL_SLACK_EMAIL_LINK_ENABLED' in tomllib.loads(config)['env']:
+            raise RuntimeError('Original isolated configuration already declares a Slack email flag')
+        config_file.write_text(config.replace('[env]\n', '[env]\nHL_SLACK_EMAIL_LINK_ENABLED = "true"\n', 1))
+        scoped_helpers()
+        # The provision path can materialize secrets. This rollout requires the original mounts.
+        (ROOT / 'bin/secrets.sh').write_text('''#!/usr/bin/env bash
+set -euo pipefail
+[[ "$*" == "org ola42test" || "$*" == "shared-live" ]]
+''')
+        (ROOT / 'bin/_blob.sh').write_text('''hl_blob_ensure() {
+  [[ "$1" == ola42test ]] && docker secret inspect ola42test_blob_access_key ola42test_blob_secret_key >/dev/null
+}
+''')
+        if not marker.exists():
+            with os.fdopen(os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as output:
+                json.dump(expected, output)
+        print('Original core, Bot identity, SMTP and owner binding verified', flush=True)
+        # deploy.sh backs up before applying the additive revision and waits for the new task.
+        deploy_env = {**env, 'BACKUP_DIR': str(STATE.parent / 'backups')}
+        result = command(['bash', str(ROOT / 'bin/deploy.sh'), ORG, image], env=deploy_env)
+        for line in result.splitlines():
+            if line.startswith((f'backed up {ORG}: ', f'migrating {ORG}', 'healthy')):
+                print(line, flush=True)
+
+    verify(cfg, owner, image=image, build=build)
+    verify_slack_core_config(core_container(), owner, email_link=True)
+    if core_query(cfg, core, env, revision_query) != 'e8b59f54d3c1':
+        raise RuntimeError('Slack email migration was not applied to ola42test')
+    if owner_binding(cfg, core, env) != binding:
+        raise RuntimeError('The approved owner Slack binding changed during rollout')
+    signed_probe(edge['signing_secret'])
+    print(json.dumps({'org': ORG, 'build': build, 'image': image, 'owner_slack_binding_preserved': True,
+                      'slack_email_link_enabled': True, 'slack_bot_enabled': True}), flush=True)
 
 
 def signed_probe(signing_secret):
@@ -386,9 +492,14 @@ docker exec -i "$ids" /usr/local/bin/hl-entry.sh python - ''' + shlex.quote(mode
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('mode', choices=['preflight', 'prepare', 'core', 'core-check', 'edge', 'route', 'verify', 'pause',
+    parser.add_argument('mode', choices=['preflight', 'prepare', 'core', 'core-check', 'core-upgrade', 'edge', 'route', 'verify', 'pause',
                                          'dedupe-replay', 'outbox-probe', 'approval-prepare', 'approval-audit'])
+    parser.add_argument('image', nargs='?')
+    parser.add_argument('build', nargs='?')
     args = parser.parse_args()
+    if args.mode == 'core-upgrade' and (not SLACK_EMAIL_IMAGE or not SLACK_EMAIL_BUILD
+            or (args.image, args.build) != (SLACK_EMAIL_IMAGE, SLACK_EMAIL_BUILD)):
+        raise RuntimeError('Only the pinned Slack email CI candidate is permitted')
     sys.path.insert(0, str(ROOT))
     from bot import config
     cfg = dataclasses.replace(config.load(), repo_dir=ROOT)
@@ -411,7 +522,7 @@ def main():
         owner, core, edge = load_state(env)
         os.environ['DOCKER_CONFIG'] = docker_config
         env['DOCKER_CONFIG'] = docker_config
-        if args.mode in {'core', 'edge'}:
+        if args.mode in {'core', 'core-upgrade', 'edge'}:
             command(['docker', 'login', 'ghcr.io', '-u', cfg.ghcr_user, '--password-stdin'], input=cfg.ghcr_token)
         before = helpers.service_versions()
         try:
@@ -433,6 +544,8 @@ def main():
                 verify_core(cfg, core, env)
             elif args.mode == 'core-check':
                 verify_core(cfg, core, env)
+            elif args.mode == 'core-upgrade':
+                upgrade_core(cfg, env, owner, core, edge, args.image, args.build)
             elif args.mode == 'edge':
                 preflight(cfg, owner['node'])
                 guard_edge(cfg, owner)
@@ -460,7 +573,7 @@ def main():
                 verify(cfg, owner)
                 signed_probe(edge['signing_secret'])
         finally:
-            allowed = {ORG + '_core'} if args.mode == 'core' else ALLOWED - {ORG + '_core'} if args.mode == 'edge' else set()
+            allowed = {ORG + '_core'} if args.mode in {'core', 'core-upgrade'} else ALLOWED - {ORG + '_core'} if args.mode == 'edge' else set()
             helpers.preserve_others(before, allowed)
 
 

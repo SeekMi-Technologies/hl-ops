@@ -1,7 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ "$GITHUB_REF_NAME" == test/ola42-slack-acceptance ]]
-[[ "$MODE" == preflight || "$MODE" == prepare || "$MODE" == core || "$MODE" == core-check || "$MODE" == edge || "$MODE" == route || "$MODE" == verify || "$MODE" == pause || "$MODE" == dedupe-replay || "$MODE" == outbox-probe || "$MODE" == approval-prepare || "$MODE" == approval-audit ]]
+args="'$MODE'"
+case "$MODE" in
+  core-upgrade)
+    [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]]
+    [[ "$CANDIDATE_IMAGE" =~ ^ghcr\.io/seekmi-technologies/hidden-layer@sha256:[a-f0-9]{64}$ ]]
+    [[ "$CANDIDATE_BUILD" =~ ^[a-f0-9]{40}$ ]]
+    args+=" '$CANDIDATE_IMAGE' '$CANDIDATE_BUILD'"
+    ;;
+  preflight|prepare|core|core-check|edge|route|verify|pause|dedupe-replay|outbox-probe|approval-prepare|approval-audit)
+    [[ "$GITHUB_REF_NAME" == test/ola42-slack-acceptance ]]
+    ;;
+  *) exit 2 ;;
+esac
 [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
 bundle="/opt/hl-fleet/slack-acceptance/runs/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 install -m600 /dev/stdin key <<< "$SSH_KEY"
@@ -29,4 +40,4 @@ tar -cf - base.toml .sops.yaml bin bot shared orgs services/slack-acceptance \
     docker exec \"\$cid\" mkdir -p '$bundle'
     docker exec -i \"\$cid\" tar -xf - -C '$bundle'"
 timeout 2400 "${SSH[@]}" "$SELECT
-  docker exec \"\$cid\" python3 '$bundle/.github/scripts/slack-acceptance.py' '$MODE'"
+  docker exec \"\$cid\" python3 '$bundle/.github/scripts/slack-acceptance.py' $args"
