@@ -475,6 +475,27 @@ def check_admin_sign_in(cfg, env, owner, core, edge):
     signed_probe(edge['signing_secret'])
 
 
+def token_rejected(auth):
+    return auth.get('ok') is False and auth.get('error') in {'token_revoked', 'invalid_auth', 'account_inactive'}
+
+
+def revoke_previous_bot_token(owner, core):
+    # This receipt fences out a rerun after core.enc contains a valid replacement.
+    receipt = STATE / 'previous-bot-token-revoked'
+    if receipt.exists():
+        print('Previous test Bot token revocation already recorded', flush=True)
+        return
+    token = core['slack_bot_token']
+    if not token_rejected(slack_api(token, 'auth.test', {})):
+        if slack_identity(token) != owner['bot_user_id']:
+            raise RuntimeError('Refusing to revoke an unrecognized Bot token')
+        revoked = slack_api(token, 'auth.revoke', {})
+        if revoked.get('revoked') is not True or not token_rejected(slack_api(token, 'auth.test', {})):
+            raise RuntimeError('Slack has not confirmed the previous Bot token is invalid')
+    receipt.touch(mode=0o600, exist_ok=False)
+    print('Slack rejects the previous test Bot token', flush=True)
+
+
 def replace_bot_token(cfg, env, owner, core, edge):
     credential_file = ROOT / 'slack-credentials.enc'
     try:
@@ -487,11 +508,9 @@ def replace_bot_token(cfg, env, owner, core, edge):
         raise RuntimeError('Expected exactly one encrypted replacement Bot token')
     current = core['slack_bot_token']
     if current != token:
-        old_auth = slack_api(current, 'auth.test', {})
-        if old_auth.get('ok') is not False or old_auth.get('error') not in {
-            'token_revoked', 'invalid_auth', 'account_inactive',
-        }:
+        if not token_rejected(slack_api(current, 'auth.test', {})):
             raise RuntimeError('The previous Bot token has not been revoked')
+        (STATE / 'previous-bot-token-revoked').touch(mode=0o600, exist_ok=True)
     lookup = member_lookup(cfg, env, owner, core, token)['lookup_by_email']
     if any(lookup.get(key) is not True for key in ('expected_user', 'expected_team', 'expected_email')) or any(
         lookup.get(key) is not False for key in ('is_restricted', 'is_ultra_restricted')
@@ -629,7 +648,7 @@ docker exec -i "$ids" /usr/local/bin/hl-entry.sh python - ''' + shlex.quote(mode
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('mode', choices=['preflight', 'prepare', 'core', 'core-check', 'core-upgrade', 'admin-sign-in-check', 'bot-token-replace', 'edge', 'route', 'verify', 'pause',
+    parser.add_argument('mode', choices=['preflight', 'prepare', 'core', 'core-check', 'core-upgrade', 'admin-sign-in-check', 'bot-token-revoke', 'bot-token-replace', 'edge', 'route', 'verify', 'pause',
                                          'dedupe-replay', 'outbox-probe', 'approval-prepare', 'approval-audit'])
     parser.add_argument('image', nargs='?')
     parser.add_argument('build', nargs='?')
@@ -684,6 +703,8 @@ def main():
                 upgrade_core(cfg, env, owner, core, edge, args.image, args.build)
             elif args.mode == 'admin-sign-in-check':
                 check_admin_sign_in(cfg, env, owner, core, edge)
+            elif args.mode == 'bot-token-revoke':
+                revoke_previous_bot_token(owner, core)
             elif args.mode == 'bot-token-replace':
                 replace_bot_token(cfg, env, owner, core, edge)
             elif args.mode == 'edge':
