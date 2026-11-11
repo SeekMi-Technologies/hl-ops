@@ -431,7 +431,7 @@ set -euo pipefail
                       'slack_email_link_enabled': True, 'slack_bot_enabled': True}), flush=True)
 
 
-def check_admin_sign_in(cfg, env, owner, core):
+def check_admin_sign_in(cfg, env, owner, core, edge):
     verify(cfg, owner, image=SLACK_ADMIN_IMAGE, build=SLACK_ADMIN_BUILD)
     verify_slack_core_config(core_container(), owner, email_link=True)
     if core_query(cfg, core, env, 'SELECT version_num FROM alembic_version;') != SLACK_ADMIN_REVISION:
@@ -465,6 +465,7 @@ def check_admin_sign_in(cfg, env, owner, core):
 
     print(json.dumps({'lookup_by_email': check('users.lookupByEmail', {'email': email}),
                       'users_info': check('users.info', {'user': SLACK_TEST_USER_ID})}), flush=True)
+    signed_probe(edge['signing_secret'])
 
 
 def signed_probe(signing_secret):
@@ -491,9 +492,13 @@ def signed_probe(signing_secret):
     started = str(int(time.time()))
     # Empty delivery_id passes edge signing/routing but fails the core schema at 422.
     # This deliberately cannot admit a turn or contact Slack users.
-    if post({'type': 'event_callback', 'team_id': TEAM, 'api_app_id': APP, 'event': {}})[0] != 200:
-        raise RuntimeError('Signed route probe failed')
+    route_status = post({'type': 'event_callback', 'team_id': TEAM, 'api_app_id': APP, 'event': {}})[0]
     logs = command(['docker', 'service', 'logs', '--since', started, STACK + '_edge'], merge_output=True)
+    if route_status != 200:
+        # Only forward status codes are logged; upstream response bodies may contain org data.
+        statuses = re.findall(rf'forward team={TEAM} refused by instance: ([1-5][0-9]{{2}})', logs)
+        upstream = ','.join(sorted(set(statuses))) or 'no upstream status'
+        raise RuntimeError(f'Signed route probe failed: edge HTTP {route_status}; {upstream}')
     if f'forward team={TEAM} refused by instance: 422' not in logs:
         raise RuntimeError('Missing authenticated edge-to-core rejection receipt')
     print('Verified unsigned rejection, signed challenge, and authenticated edge-to-core schema rejection; no user turn admitted')
@@ -601,7 +606,7 @@ def main():
             elif args.mode == 'core-upgrade':
                 upgrade_core(cfg, env, owner, core, edge, args.image, args.build)
             elif args.mode == 'admin-sign-in-check':
-                check_admin_sign_in(cfg, env, owner, core)
+                check_admin_sign_in(cfg, env, owner, core, edge)
             elif args.mode == 'edge':
                 preflight(cfg, owner['node'])
                 guard_edge(cfg, owner)
