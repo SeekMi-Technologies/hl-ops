@@ -51,6 +51,14 @@ command = helpers.command
 ALLOWED = {ORG + '_core', STACK + '_edge', STACK + '_route-db'}
 SLACK_EMAIL_BUILD = '1e73ffe9521eeb9609518da4ddcfda49bf6e525e'
 SLACK_EMAIL_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:db464a7fcb5b19ce19a1d1b404f2d5eb1be64f1dcd3955fcfb18b1434d47dedd'
+SLACK_EMAIL_REVISION = 'e8b59f54d3c1'
+SLACK_ADMIN_BUILD = '03dd6e90eedbf8bfcd739ffd95dc47e3b1006d06'
+SLACK_ADMIN_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:08e41a6d5fe50eb24fac45f02cf0b448156ade95ffd96a239acb5449163e91ed'
+SLACK_ADMIN_REVISION = 'a91d73c524b0'
+CORE_UPGRADES = {
+    (SLACK_EMAIL_IMAGE, SLACK_EMAIL_BUILD): (CORE_IMAGE, BUILD, '4f134b85b6de', SLACK_EMAIL_REVISION),
+    (SLACK_ADMIN_IMAGE, SLACK_ADMIN_BUILD): (SLACK_EMAIL_IMAGE, SLACK_EMAIL_BUILD, SLACK_EMAIL_REVISION, SLACK_ADMIN_REVISION),
+}
 
 
 def inspect(kind, ids):
@@ -347,25 +355,33 @@ def verify_slack_core_config(container, owner, *, email_link=False):
 
 
 def upgrade_core(cfg, env, owner, core, edge, image, build):
+    candidate = CORE_UPGRADES.get((image, build))
+    if candidate is None:
+        raise RuntimeError('Only a pinned Slack CI candidate is permitted')
+    previous_image, previous_build, previous_revision, target_revision = candidate
     live = core_container()
     current = live['Image']
-    if current not in {CORE_IMAGE, image}:
+    if current not in {previous_image, image}:
         raise RuntimeError('Refusing to update an unrecognized ola42test image')
-    verify_slack_core_config(live, owner, email_link=current == image)
+    verify_slack_core_config(live, owner, email_link=current != CORE_IMAGE)
     binding = owner_binding(cfg, core, env)
     revision_query = 'SELECT version_num FROM alembic_version;'
-    if core_query(cfg, core, env, revision_query) not in {'4f134b85b6de', 'e8b59f54d3c1'}:
-        raise RuntimeError('Unexpected ola42test schema revision')
+    revision = core_query(cfg, core, env, revision_query)
     marker = STATE / f'email-rollout-{build}.json'
-    expected = {'previous_image': CORE_IMAGE, 'image': image, 'build': build, 'owner_binding': binding}
+    expected = {'previous_image': previous_image, 'image': image, 'build': build, 'owner_binding': binding}
     if marker.exists():
         if json.loads(marker.read_text()) != expected:
             raise RuntimeError('Rollout candidate or owner binding differs from its recorded preflight')
     elif current == image:
         raise RuntimeError('Candidate is already running without the recorded preflight')
+    if revision != previous_revision and not (revision == target_revision and marker.exists()):
+        raise RuntimeError('Unexpected ola42test schema revision')
+    if current == image and revision != target_revision:
+        raise RuntimeError('Running candidate does not have its expected ola42test schema')
 
-    if current == CORE_IMAGE:
-        verify(cfg, owner)
+    if current == previous_image:
+        # On a recorded retry the additive migration may have landed before the core roll.
+        verify(cfg, owner, image=previous_image, build=previous_build)
         preflight(cfg, owner['node'])
         if slack_identity(core['slack_bot_token']) != owner['bot_user_id']:
             raise RuntimeError('Bot identity changed')
@@ -403,12 +419,13 @@ set -euo pipefail
 
     verify(cfg, owner, image=image, build=build)
     verify_slack_core_config(core_container(), owner, email_link=True)
-    if core_query(cfg, core, env, revision_query) != 'e8b59f54d3c1':
-        raise RuntimeError('Slack email migration was not applied to ola42test')
+    if core_query(cfg, core, env, revision_query) != target_revision:
+        raise RuntimeError('Pinned Slack migration was not applied to ola42test')
     if owner_binding(cfg, core, env) != binding:
         raise RuntimeError('The approved owner Slack binding changed during rollout')
     signed_probe(edge['signing_secret'])
-    print(json.dumps({'org': ORG, 'build': build, 'image': image, 'owner_slack_binding_preserved': True,
+    print(json.dumps({'org': ORG, 'build': build, 'image': image, 'schema': target_revision,
+                      'owner_slack_binding_preserved': True,
                       'slack_email_link_enabled': True, 'slack_bot_enabled': True}), flush=True)
 
 
@@ -497,9 +514,8 @@ def main():
     parser.add_argument('image', nargs='?')
     parser.add_argument('build', nargs='?')
     args = parser.parse_args()
-    if args.mode == 'core-upgrade' and (not SLACK_EMAIL_IMAGE or not SLACK_EMAIL_BUILD
-            or (args.image, args.build) != (SLACK_EMAIL_IMAGE, SLACK_EMAIL_BUILD)):
-        raise RuntimeError('Only the pinned Slack email CI candidate is permitted')
+    if args.mode == 'core-upgrade' and (args.image, args.build) not in CORE_UPGRADES:
+        raise RuntimeError('Only a pinned Slack CI candidate is permitted')
     sys.path.insert(0, str(ROOT))
     from bot import config
     cfg = dataclasses.replace(config.load(), repo_dir=ROOT)

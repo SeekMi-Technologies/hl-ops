@@ -193,7 +193,21 @@ def test_core_rollout_requires_the_existing_slack_and_smtp_wiring(override):
 def test_core_rollout_rejects_unrecognized_running_image(monkeypatch):
     monkeypatch.setattr(op, 'core_container', lambda: {'Image': 'unrecognized'})
     with pytest.raises(RuntimeError, match='unrecognized ola42test image'):
-        op.upgrade_core(None, {}, {}, {}, {}, 'candidate-image', 'candidate-build')
+        op.upgrade_core(None, {}, {}, {}, {}, op.SLACK_ADMIN_IMAGE, op.SLACK_ADMIN_BUILD)
+
+
+def test_admin_rollout_checks_source_before_any_mutation(monkeypatch, tmp_path):
+    monkeypatch.setattr(op, 'STATE', tmp_path)
+    monkeypatch.setattr(op, 'core_container', lambda: {'Image': op.SLACK_EMAIL_IMAGE})
+    monkeypatch.setattr(op, 'verify_slack_core_config', lambda *args, **kwargs: None)
+    monkeypatch.setattr(op, 'owner_binding', lambda *args: 'owner')
+    monkeypatch.setattr(op, 'core_query', lambda *args: op.SLACK_ADMIN_REVISION)
+    monkeypatch.setattr(op, 'command', lambda *args, **kwargs: pytest.fail('unexpected mutation'))
+    with pytest.raises(RuntimeError, match='pinned Slack CI candidate'):
+        op.upgrade_core(None, {}, {}, {}, {}, op.SLACK_ADMIN_IMAGE, op.SLACK_EMAIL_BUILD)
+    with pytest.raises(RuntimeError, match='Unexpected ola42test schema revision'):
+        op.upgrade_core(None, {}, {}, {}, {}, op.SLACK_ADMIN_IMAGE, op.SLACK_ADMIN_BUILD)
+    assert not list(tmp_path.iterdir())
 
 
 def test_scoped_helpers_prevent_pruning_and_shared_mutations(monkeypatch, tmp_path):
