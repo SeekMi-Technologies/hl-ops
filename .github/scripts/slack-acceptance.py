@@ -490,15 +490,19 @@ def enable_card_route(cfg, owner, signing_secret):
     if current not in {PREVIOUS_RULE, INTERACTION_RULE}:
         raise RuntimeError('Unexpected dedicated Slack router rule')
     if current == PREVIOUS_RULE:
-        command(['docker', 'service', 'update', '--detach=false', '--label-add',
-                 f'{ROUTER_LABEL}={INTERACTION_RULE}', service])
+        set_card_route(INTERACTION_RULE)
     try:
         verify_interaction_route(signing_secret)
     except Exception:
         if current == PREVIOUS_RULE:
-            command(['docker', 'service', 'update', '--detach=false', '--label-add',
-                     f'{ROUTER_LABEL}={PREVIOUS_RULE}', service])
+            set_card_route(PREVIOUS_RULE)
         raise
+    return current == PREVIOUS_RULE
+
+
+def set_card_route(rule):
+    command(['docker', 'service', 'update', '--detach=false', '--label-add',
+             f'{ROUTER_LABEL}={rule}', STACK + '_edge'])
 
 
 def upgrade_cards(cfg, env, owner, core, edge):
@@ -528,7 +532,11 @@ def upgrade_cards(cfg, env, owner, core, edge):
                           SLACK_CARDS_IMAGE, '-c', "import os; print(os.environ['HL_BUILD_SHA'])"]).strip()
         if actual != SLACK_CARDS_BUILD:
             raise RuntimeError('Candidate image does not match its CI build')
+    route_changed = False
     try:
+        # The existing core validates the same envelope. Verify the route
+        # first so a broken edge does not require a core rollout and rollback.
+        route_changed = enable_card_route(cfg, owner, edge['signing_secret'])
         if current == SLACK_ADMIN_IMAGE:
             command(['docker', 'service', 'update', '--detach=false', '--with-registry-auth',
                      '--image', SLACK_CARDS_IMAGE, service])
@@ -537,8 +545,10 @@ def upgrade_cards(cfg, env, owner, core, edge):
         if (owner_binding(cfg, core, env) != binding
                 or core_query(cfg, core, env, revision_query) != SLACK_ADMIN_REVISION):
             raise RuntimeError('The test database changed during the card rollout')
-        enable_card_route(cfg, owner, edge['signing_secret'])
+        verify_interaction_route(edge['signing_secret'])
     except Exception:
+        if route_changed:
+            set_card_route(PREVIOUS_RULE)
         if current == SLACK_ADMIN_IMAGE and core_container()['Image'] == SLACK_CARDS_IMAGE:
             command(['docker', 'service', 'update', '--detach=false', '--with-registry-auth',
                      '--image', SLACK_ADMIN_IMAGE, service])
@@ -560,10 +570,11 @@ def upgrade_cards(cfg, env, owner, core, edge):
 
 def verify_interaction_route(signing_secret):
     url = 'https://ola42edge.stevin.app/slack/interactions'
-    # This signed payload lacks the app id and must fail core validation before
-    # admission. It cannot create a Slack turn or execute a tool.
+    # The interaction has the normal envelope identifiers. Its invalid event
+    # must fail core validation before admission, so it cannot start a turn.
     raw = urllib.parse.urlencode({'payload': json.dumps({
-        'type': 'block_actions', 'team': {'id': TEAM},
+        'type': 'block_actions', 'team': {'id': TEAM}, 'api_app_id': APP, 'event': [],
+        'actions': [{'action_ts': f'{time.time():.6f}'}],
     })}).encode()
 
     def post(signed):
@@ -588,15 +599,21 @@ def verify_interaction_route(signing_secret):
         raise RuntimeError('Dedicated Slack interaction endpoint did not reject an unsigned request')
     started = datetime.now(timezone.utc).isoformat()
     status = post(True)
-    if status == 200:
-        for _ in range(5):
-            logs = command(['docker', 'service', 'logs', '--since', started, STACK + '_edge'],
-                           merge_output=True)
-            if f'forward team={TEAM} refused by instance: 422' in logs:
-                print('Verified the dedicated interaction path and signed forwarding without admitting a turn',
-                      flush=True)
-                return
-            time.sleep(2)
+    for _ in range(5):
+        logs = command(['docker', 'service', 'logs', '--since', started, STACK + '_edge'],
+                       merge_output=True)
+        if status == 200 and f'forward team={TEAM} refused by instance: 422' in logs:
+            print('Verified the dedicated interaction path and signed forwarding without admitting a turn',
+                  flush=True)
+            return
+        if status != 200:
+            frames = re.findall(r'hl_edge/([a-z_]+\.py)", line (\d+), in ([a-z_]+)', logs)
+            types = re.findall(r'\b([A-Z][A-Za-z]*(?:Error|Exception)):', logs)
+            if frames or types:
+                print('Edge diagnostic: ' + ', '.join(':'.join(frame) for frame in frames[-6:])
+                      + ' ' + ', '.join(types[-6:]), flush=True)
+                break
+        time.sleep(2)
     raise RuntimeError(f'Missing signed interaction Edge-to-Core receipt (edge HTTP {status})')
 
 
