@@ -505,6 +505,40 @@ def set_card_route(rule):
              f'{ROUTER_LABEL}={rule}', STACK + '_edge'])
 
 
+def verify_active_test_route(cfg, owner):
+    code = """import asyncio, os, runpy
+from hl_edge.routing import PostgresRouteStore
+os.environ.update(runpy.run_path('/edge/entry.py')['environment']())
+async def check():
+    store = PostgresRouteStore(os.environ['HLEDGE_DATABASE_URL'])
+    await store.pool.open()
+    try:
+        route = await store.get('T0CEVA9UKS4')
+        if route is None:
+            print('missing')
+        elif (route.instance_base_url != 'https://ola42test.stevin.app'
+              or route.hmac_key_ref != 'HLEDGE_KEY_OLA42TEST' or not route.key()):
+            print('unexpected')
+        else:
+            print(route.status)
+    finally:
+        await store.close()
+asyncio.run(check())
+"""
+    script = '''set -eu
+ids=$(docker ps -q --filter label=com.docker.swarm.service.name=ola42edge_edge)
+test -n "$ids"; test "$(printf '%s\n' "$ids" | wc -l)" -eq 1
+docker exec "$ids" python -c ''' + shlex.quote(code)
+    status = command(['ssh', '-i', str(cfg.node_ssh_key_path), '-o', 'BatchMode=yes',
+                      '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=accept-new',
+                      '-o', 'UserKnownHostsFile=' + str(cfg.node_known_hosts_path),
+                      f'{cfg.node_ssh_user}@{owner["address"]}', script]).strip()
+    if status != 'active':
+        reason = status if status in {'missing', 'unexpected', 'revoked'} else 'unknown'
+        raise RuntimeError(f'Dedicated Slack workspace route is {reason}')
+    print('Dedicated Slack workspace route points to the approved test instance', flush=True)
+
+
 def upgrade_cards(cfg, env, owner, core, edge):
     """Pin the existing test core to a same-schema image, then enable its router."""
     live = core_container()
@@ -524,6 +558,7 @@ def upgrade_cards(cfg, env, owner, core, edge):
     verify(cfg, owner, image=current,
            build=SLACK_ADMIN_BUILD if current == SLACK_ADMIN_IMAGE else SLACK_CARDS_BUILD)
     guard_edge(cfg, owner)
+    verify_active_test_route(cfg, owner)
     preflight(cfg, owner['node'])
     service = ORG + '_core'
     if current == SLACK_ADMIN_IMAGE:
@@ -597,7 +632,7 @@ def verify_interaction_route(signing_secret):
         time.sleep(2)
     else:
         raise RuntimeError('Dedicated Slack interaction endpoint did not reject an unsigned request')
-    started = datetime.now(timezone.utc).isoformat()
+    started = str(int(time.time()))
     status = post(True)
     for _ in range(5):
         logs = command(['docker', 'service', 'logs', '--since', started, STACK + '_edge'],
