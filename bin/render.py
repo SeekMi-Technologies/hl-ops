@@ -466,7 +466,8 @@ CORE_PATHS = (
     "PathPrefix(`/static/`)", "PathPrefix(`/docs`)", "Path(`/openapi.json`)",
     "Path(`/healthz`)", "Path(`/readyz`)", "Path(`/version`)",
     # Vendor OAuth redirect URI, and the one-time deep link chat cards carry (spent server-side).
-    "Path(`/mcps/oauth/callback`)", "PathRegexp(`^/mcps/[^/]+/authorize$`)",
+    # $$: `docker stack deploy` interpolates the rendered file; Traefik receives a literal $.
+    "Path(`/mcps/oauth/callback`)", "PathRegexp(`^/mcps/[^/]+/authorize$$`)",
     "Path(`/live/manifest.webmanifest`)",
 )
 # Above any rule-length default (Traefik's default priority is the rule's length).
