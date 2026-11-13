@@ -692,3 +692,89 @@ def test_moved_org_redirects_its_old_host_but_serves_webhooks_directly():
 def test_a_deployed_domain_override_wins_in_deploy_sh():
     script = (ROOT / "bin" / "deploy.sh").read_text()
     assert '_read_domain "$HERE/orgs/$ORG/config.toml"' in script
+
+
+def test_without_the_webui_flag_core_keeps_the_whole_host():
+    # Turning the sidecar on is per org; every other org's labels must not move.
+    assert render._core_labels("acme", "stevin.app") == render._core_labels("acme", "stevin.app", webui=False)
+    assert "traefik.http.routers.acme-core.rule" not in render._core_labels("acme", "stevin.app")
+
+
+def test_webui_takes_the_host_and_core_keeps_its_paths():
+    core = render._core_labels("acme", "stevin.app", webui=True)
+    webui = render._webui_labels("acme", "stevin.app")
+
+    assert webui["traefik.http.routers.acme.rule"] == "Host(`acme.stevin.app`)"
+    assert webui["traefik.http.routers.acme.service"] == "acme-webui"
+    assert webui["traefik.http.services.acme-webui.loadbalancer.server.port"] == "8080"
+    assert "traefik.http.routers.acme.rule" not in core
+
+    rule = core["traefik.http.routers.acme-core.rule"]
+    assert rule.startswith("Host(`acme.stevin.app`) && (")
+    for path in ("/api/", "/auth/", "/webhook/", "/static/", "/healthz", "/readyz", "/version",
+                 "/mcps/oauth/callback", "/openapi.json", "/live/manifest.webmanifest"):
+        assert f"`{path}`" in rule, path
+    assert "^/mcps/[^/]+/authorize$" in rule
+    assert core["traefik.http.routers.acme-core.service"] == "acme"
+    # Explicit, and above any rule-length default the catch-all router could have.
+    priority = int(core["traefik.http.routers.acme-core.priority"])
+    assert priority > len(webui["traefik.http.routers.acme.rule"])
+    assert priority > len(rule)
+
+
+def test_webui_on_a_moved_org_keeps_the_legacy_redirect_and_hooks():
+    core = render._core_labels("acme", "stevin.app", "hl.olatech.ai", webui=True)
+    assert "traefik.http.routers.acme.service" not in core  # the webui service owns that router
+    assert core["traefik.http.routers.acme-legacy-hooks.service"] == "acme"
+    assert core["traefik.http.routers.acme-legacy.middlewares"] == "acme-legacy"
+
+
+def _render_with(monkeypatch, deploy=None, fleet=None):
+    real = render._load_toml
+
+    def load(path):
+        data = real(path)
+        if path.name == "config.toml" and deploy is not None:
+            return {**data, "deploy": {**data.get("deploy", {}), **deploy}}
+        if path.name == "base.toml" and fleet is not None:
+            return {**data, "fleet": {**data.get("fleet", {}), **fleet}}
+        return data
+
+    monkeypatch.setattr(render, "_load_toml", load)
+    monkeypatch.setattr(sys, "argv", ["render.py", "iris", "test:tag"])
+    import contextlib, io
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        render.main()
+    return json.loads(out.getvalue())
+
+
+def test_webui_flag_adds_a_static_sidecar(monkeypatch):
+    stack = _render_with(monkeypatch, deploy={"webui": True},
+                         fleet={"webui_image": "ghcr.io/x/stevin-webui:main-abc1234"})
+    webui = stack["services"]["webui"]
+    assert webui["image"] == "ghcr.io/x/stevin-webui:main-abc1234"
+    assert webui["networks"] == ["traefik"]
+    assert "secrets" not in webui and "environment" not in webui
+    assert webui["deploy"]["labels"]["traefik.http.routers.iris.service"] == "iris-webui"
+    assert "traefik.http.routers.iris-core.rule" in stack["services"]["core"]["deploy"]["labels"]
+
+
+def test_an_org_may_pin_its_own_webui_image(monkeypatch):
+    stack = _render_with(monkeypatch, deploy={"webui": True, "webui_image": "ghcr.io/x/w:org"},
+                         fleet={"webui_image": "ghcr.io/x/w:fleet"})
+    assert stack["services"]["webui"]["image"] == "ghcr.io/x/w:org"
+
+
+def test_webui_flag_off_renders_no_sidecar(monkeypatch):
+    stack = _render_with(monkeypatch, fleet={"webui_image": "ghcr.io/x/w:fleet"})
+    assert "webui" not in stack["services"]
+
+
+@pytest.mark.parametrize("deploy,fleet", [
+    ({"webui": "true"}, {"webui_image": "ghcr.io/x/w:fleet"}),
+    ({"webui": True}, {"webui_image": ""}),
+])
+def test_webui_refuses_a_bad_flag_or_a_missing_image(monkeypatch, deploy, fleet):
+    with pytest.raises(SystemExit, match="webui"):
+        _render_with(monkeypatch, deploy=deploy, fleet=fleet)

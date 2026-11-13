@@ -54,6 +54,13 @@ core_node_labels = ["landlock=true"]
 # and neither constraints.txt nor memory/embedder_server.py moved in between.
 embedder_image = "ghcr.io/seekmi-technologies/hidden-layer:main-c3decf6"
 
+# The console front end (stevin-webui) an org runs as a sidecar when its config.toml sets
+# [deploy].webui = true. Pinned here like embedder_image: one reviewed tag for the fleet, an org
+# overriding it with [deploy].webui_image (e.g. sandbox trying a newer build). Tags come from
+# stevin-webui's image workflow: ghcr.io/seekmi-technologies/stevin-webui:main-<sha7>. Empty
+# means no org may turn the webui on yet — render.py refuses rather than deploy a blank image.
+webui_image = ""
+
 # The memory envelope every org core gets unless its config.toml [deploy] overrides it.
 # `core_limit_mb` is the cgroup cap (exceed it and the kernel OOM-kills the container);
 # `core_reserve_mb` is what swarm's scheduler bin-packs on — it NEVER looks at real usage, so

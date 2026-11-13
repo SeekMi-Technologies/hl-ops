@@ -47,6 +47,27 @@ services:
         traefik.http.routers.${ORG}.tls: "true"
         traefik.http.services.${ORG}.loadbalancer.server.port: "8080"
 
+  # ONLY when orgs/<org>/config.toml sets [deploy].webui = true. The console front end
+  # (stevin-webui, static nginx) takes the host's catch-all router; core's labels then become a
+  # `${ORG}-core` router — Host(...) && (/api/ /auth/ /webhook/ /static/ /docs /openapi.json
+  # /healthz /readyz /version /mcps/oauth/callback /mcps/*/authorize /live/manifest.webmanifest)
+  # at priority 10000 — instead of the plain Host(...) router above. Flag off = exactly the above.
+  webui:
+    image: ${WEBUI_IMAGE}                 # base.toml [fleet].webui_image, or [deploy].webui_image
+    networks: [traefik]                   # static files only: no secrets, no HL_* env, no DB
+    deploy:
+      replicas: 1
+      placement: { constraints: ["node.role==worker"] }   # role policy only, no node labels
+      resources: { limits: { memory: 64M }, reservations: { memory: 32M } }
+      update_config: { order: start-first, failure_action: rollback }
+      labels:
+        traefik.enable: "true"
+        traefik.http.routers.${ORG}.rule: Host(`${ORG}.${DOMAIN}`)
+        traefik.http.routers.${ORG}.entrypoints: websecure
+        traefik.http.routers.${ORG}.tls: "true"
+        traefik.http.routers.${ORG}.service: ${ORG}-webui
+        traefik.http.services.${ORG}-webui.loadbalancer.server.port: "8080"
+
 # Latest main runs ONE service — `hl run` starts every configured channel (Feishu WS +
 # console) and drives ingest internally. The old `watcher` (hl watch) and `notion`
 # (reconcile loop) services were removed after 071b1e8.
