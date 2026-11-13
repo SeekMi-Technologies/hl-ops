@@ -3,9 +3,13 @@ set -euo pipefail
 args="'$MODE'"
 case "$MODE" in
   core-upgrade)
-    [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]]
+    [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ||
+       "$GITHUB_REF_NAME" == test/ola42-slack-s3-cards ]]
     [[ "$CANDIDATE_IMAGE" =~ ^ghcr\.io/seekmi-technologies/hidden-layer@sha256:[a-f0-9]{64}$ ]]
     [[ "$CANDIDATE_BUILD" =~ ^[a-f0-9]{40}$ ]]
+    if [[ "$GITHUB_REF_NAME" == test/ola42-slack-s3-cards ]]; then
+      [[ "$CANDIDATE_BUILD" == a1c4b3f31c862d4a79f4e8db1861d0d1eb56cc87 ]]
+    fi
     args+=" '$CANDIDATE_IMAGE' '$CANDIDATE_BUILD'"
     ;;
   admin-sign-in-check|bot-token-revoke|bot-token-replace)

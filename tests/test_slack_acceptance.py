@@ -41,7 +41,10 @@ def test_stack_has_private_persistent_route_store_and_exact_images():
     assert edge['deploy']['labels']['traefik.swarm.network'] == 'traefik-public'
     assert 'connect.stevin.app' not in json.dumps(spec)
     assert 'slack_bot_token' not in json.dumps(spec)
-    assert 'Path(`/slack/interactions`)' not in json.dumps(spec)
+    assert edge['deploy']['labels']['traefik.http.routers.ola42edge.rule'] == (
+        'Host(`ola42edge.stevin.app`) && '
+        '(Path(`/slack/events`) || Path(`/slack/interactions`) || Path(`/healthz`))'
+    )
 
 
 def test_secret_entry_exports_only_edge_credentials_and_escapes_password(tmp_path):
@@ -165,7 +168,8 @@ def test_workflow_scopes_feature_ref_and_cannot_run_shared_mutation_in_parallel(
     assert job['steps'][0]['with']['ref'] == '${{ github.sha }}'
     guard = next(s['run'] for s in job['steps'] if s.get('name') == 'Guard scope')
     assert 'test/ola42-slack-acceptance' in guard
-    assert 'core-upgrade) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]]' in guard
+    assert 'core-upgrade) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ||' in guard
+    assert '"$GITHUB_REF_NAME" == test/ola42-slack-s3-cards ]]' in guard
     assert 'admin-sign-in-check) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]]' in guard
     assert 'bot-token-revoke) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]]' in guard
     assert 'bot-token-replace) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]]' in guard
@@ -173,6 +177,34 @@ def test_workflow_scopes_feature_ref_and_cannot_run_shared_mutation_in_parallel(
     assert 'slack_operation' in workflow['jobs']['inspect']['if']
     runner = (ROOT / '.github/scripts/run-slack-acceptance.sh').read_text()
     assert 'git push' not in runner and '~/hl-ops' not in runner
+
+
+@pytest.mark.parametrize('verification_fails', [False, True])
+def test_interaction_route_changes_only_the_test_edge_and_restores_on_failure(
+    monkeypatch, verification_fails,
+):
+    calls = []
+    monkeypatch.setattr(op, 'guard_edge', lambda *_: None)
+    monkeypatch.setattr(op, 'inspect', lambda *_: [
+        {'Spec': {'Labels': {op.ROUTER_LABEL: op.PREVIOUS_RULE}}},
+    ])
+    monkeypatch.setattr(op, 'command', lambda args: calls.append(args))
+
+    def verify(_):
+        if verification_fails:
+            raise RuntimeError('Signed callback failed')
+
+    monkeypatch.setattr(op, 'verify_interaction_route', verify)
+    if verification_fails:
+        with pytest.raises(RuntimeError, match='Signed callback failed'):
+            op.enable_card_route(None, {}, 'fixture')
+    else:
+        op.enable_card_route(None, {}, 'fixture')
+    rules = [op.INTERACTION_RULE, op.PREVIOUS_RULE] if verification_fails else [op.INTERACTION_RULE]
+    assert calls == [
+        ['docker', 'service', 'update', '--detach=false', '--label-add',
+         f'{op.ROUTER_LABEL}={rule}', 'ola42edge_edge'] for rule in rules
+    ]
 
 
 @pytest.mark.parametrize('override', ['HL_SLACK_TEAM_ID', 'HL_SLACK_EMAIL_LINK_ENABLED', 'smtp_password'])

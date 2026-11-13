@@ -94,7 +94,8 @@ jobs:
           MODE: ${{ inputs.slack_operation }}
         run: |
           case "$MODE" in
-            core-upgrade) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]] || exit 1 ;;
+            core-upgrade) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ||
+                             "$GITHUB_REF_NAME" == test/ola42-slack-s3-cards ]] || exit 1 ;;
             admin-sign-in-check) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]] || exit 1 ;;
             bot-token-revoke) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]] || exit 1 ;;
             bot-token-replace) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]] || exit 1 ;;

@@ -37,8 +37,11 @@ from stack import (
     CLIENT,
     CORE_IMAGE,
     EDGE_IMAGE,
+    INTERACTION_RULE,
     ORG,
     PG_IMAGE,
+    PREVIOUS_RULE,
+    ROUTER_LABEL,
     STACK,
     TEAM,
     stack,
@@ -55,8 +58,12 @@ SLACK_EMAIL_REVISION = 'e8b59f54d3c1'
 SLACK_ADMIN_BUILD = '03dd6e90eedbf8bfcd739ffd95dc47e3b1006d06'
 SLACK_ADMIN_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:08e41a6d5fe50eb24fac45f02cf0b448156ade95ffd96a239acb5449163e91ed'
 SLACK_ADMIN_REVISION = 'a91d73c524b0'
+SLACK_CARDS_BUILD = 'a1c4b3f31c862d4a79f4e8db1861d0d1eb56cc87'
+SLACK_CARDS_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:3e7783e7e2198b622b3596e5fdc25c4d087adcd0569e12b14570c532c545ff1e'
 SLACK_TEST_MEMBER_ID = '8ee059aef4bf4f6f856424ba6e1e9389'
 SLACK_TEST_USER_ID = 'U0CGFH33D9D'
+CARD_TEST_IDS = tuple(f'OLA42-S3-{action}-{SLACK_CARDS_BUILD[:8]}'
+                      for action in ('CONFIRM', 'CANCEL'))
 CORE_UPGRADES = {
     (SLACK_EMAIL_IMAGE, SLACK_EMAIL_BUILD): (CORE_IMAGE, BUILD, '4f134b85b6de', SLACK_EMAIL_REVISION),
     (SLACK_ADMIN_IMAGE, SLACK_ADMIN_BUILD): (SLACK_EMAIL_IMAGE, SLACK_EMAIL_BUILD, SLACK_EMAIL_REVISION, SLACK_ADMIN_REVISION),
@@ -475,6 +482,124 @@ def check_admin_sign_in(cfg, env, owner, core, edge):
     signed_probe(edge['signing_secret'])
 
 
+def enable_card_route(cfg, owner, signing_secret):
+    """Update only the dedicated router's service label and verify its callback path."""
+    guard_edge(cfg, owner)
+    service = STACK + '_edge'
+    current = inspect('service', [service])[0]['Spec']['Labels'].get(ROUTER_LABEL)
+    if current not in {PREVIOUS_RULE, INTERACTION_RULE}:
+        raise RuntimeError('Unexpected dedicated Slack router rule')
+    if current == PREVIOUS_RULE:
+        command(['docker', 'service', 'update', '--detach=false', '--label-add',
+                 f'{ROUTER_LABEL}={INTERACTION_RULE}', service])
+    try:
+        verify_interaction_route(signing_secret)
+    except Exception:
+        if current == PREVIOUS_RULE:
+            command(['docker', 'service', 'update', '--detach=false', '--label-add',
+                     f'{ROUTER_LABEL}={PREVIOUS_RULE}', service])
+        raise
+
+
+def upgrade_cards(cfg, env, owner, core, edge):
+    """Pin the existing test core to a same-schema image, then enable its router."""
+    live = core_container()
+    current = live['Image']
+    if current not in {SLACK_ADMIN_IMAGE, SLACK_CARDS_IMAGE}:
+        raise RuntimeError('Refusing to update an unrecognized ola42test image')
+    verify_slack_core_config(live, owner, email_link=True)
+    revision_query = 'SELECT version_num FROM alembic_version;'
+    if core_query(cfg, core, env, revision_query) != SLACK_ADMIN_REVISION:
+        raise RuntimeError('Unexpected ola42test schema revision')
+    fixture_ids = ', '.join(f"'{value}'" for value in CARD_TEST_IDS)
+    if core_query(cfg, core, env, f'SELECT count(*) FROM automations WHERE id IN ({fixture_ids});') != '0':
+        raise RuntimeError('A proposed card fixture unexpectedly matches a live automation')
+    binding = owner_binding(cfg, core, env)
+    if slack_identity(core['slack_bot_token']) != owner['bot_user_id']:
+        raise RuntimeError('Bot identity changed')
+    verify(cfg, owner, image=current,
+           build=SLACK_ADMIN_BUILD if current == SLACK_ADMIN_IMAGE else SLACK_CARDS_BUILD)
+    guard_edge(cfg, owner)
+    preflight(cfg, owner['node'])
+    service = ORG + '_core'
+    if current == SLACK_ADMIN_IMAGE:
+        command(['docker', 'pull', SLACK_CARDS_IMAGE])
+        actual = command(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'python',
+                          SLACK_CARDS_IMAGE, '-c', "import os; print(os.environ['HL_BUILD_SHA'])"]).strip()
+        if actual != SLACK_CARDS_BUILD:
+            raise RuntimeError('Candidate image does not match its CI build')
+    try:
+        if current == SLACK_ADMIN_IMAGE:
+            command(['docker', 'service', 'update', '--detach=false', '--with-registry-auth',
+                     '--image', SLACK_CARDS_IMAGE, service])
+        verify(cfg, owner, image=SLACK_CARDS_IMAGE, build=SLACK_CARDS_BUILD)
+        verify_slack_core_config(core_container(), owner, email_link=True)
+        if (owner_binding(cfg, core, env) != binding
+                or core_query(cfg, core, env, revision_query) != SLACK_ADMIN_REVISION):
+            raise RuntimeError('The test database changed during the card rollout')
+        enable_card_route(cfg, owner, edge['signing_secret'])
+    except Exception:
+        if current == SLACK_ADMIN_IMAGE and core_container()['Image'] == SLACK_CARDS_IMAGE:
+            command(['docker', 'service', 'update', '--detach=false', '--with-registry-auth',
+                     '--image', SLACK_ADMIN_IMAGE, service])
+            verify(cfg, owner, image=SLACK_ADMIN_IMAGE, build=SLACK_ADMIN_BUILD)
+            print('Restored the previous ola42test image after verification failed', flush=True)
+        raise
+    second_account_linked = core_query(cfg, core, env, f"""
+        SELECT EXISTS (SELECT 1 FROM person p JOIN user_identities i ON i.person_id = p.id
+        WHERE p.id = '{SLACK_TEST_MEMBER_ID}' AND p.status = 'active'
+        AND p.login_enabled_at IS NOT NULL AND NOT p.must_change_password
+        AND i.provider = 'slack' AND i.kind = 'user_id'
+        AND i.external_id = '{TEAM}:{SLACK_TEST_USER_ID}');
+    """) == 't'
+    print(json.dumps({'org': ORG, 'image': SLACK_CARDS_IMAGE, 'build': SLACK_CARDS_BUILD,
+                      'schema': SLACK_ADMIN_REVISION, 'interaction_route': 'verified',
+                      'second_account_linked': second_account_linked,
+                      'verified_absent_automation_ids': CARD_TEST_IDS}), flush=True)
+
+
+def verify_interaction_route(signing_secret):
+    url = 'https://ola42edge.stevin.app/slack/interactions'
+    # This signed payload lacks the app id and must fail core validation before
+    # admission. It cannot create a Slack turn or execute a tool.
+    raw = urllib.parse.urlencode({'payload': json.dumps({
+        'type': 'block_actions', 'team': {'id': TEAM},
+    })}).encode()
+
+    def post(signed):
+        headers = {'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'curl/8.0'}
+        if signed:
+            stamp = str(int(time.time()))
+            headers.update({'X-Slack-Request-Timestamp': stamp, 'X-Slack-Signature': 'v0=' +
+                            hmac.new(signing_secret.encode(), b'v0:' + stamp.encode() + b':' + raw,
+                                     hashlib.sha256).hexdigest()})
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, data=raw, headers=headers),
+                                        timeout=10) as response:
+                return response.status
+        except urllib.error.HTTPError as error:
+            return error.code
+
+    for _ in range(12):
+        if post(False) == 401:
+            break
+        time.sleep(2)
+    else:
+        raise RuntimeError('Dedicated Slack interaction endpoint did not reject an unsigned request')
+    started = datetime.now(timezone.utc).isoformat()
+    status = post(True)
+    if status == 200:
+        for _ in range(5):
+            logs = command(['docker', 'service', 'logs', '--since', started, STACK + '_edge'],
+                           merge_output=True)
+            if f'forward team={TEAM} refused by instance: 422' in logs:
+                print('Verified the dedicated interaction path and signed forwarding without admitting a turn',
+                      flush=True)
+                return
+            time.sleep(2)
+    raise RuntimeError(f'Missing signed interaction Edge-to-Core receipt (edge HTTP {status})')
+
+
 def token_rejected(auth):
     return auth.get('ok') is False and auth.get('error') in {'token_revoked', 'invalid_auth', 'account_inactive'}
 
@@ -653,7 +778,9 @@ def main():
     parser.add_argument('image', nargs='?')
     parser.add_argument('build', nargs='?')
     args = parser.parse_args()
-    if args.mode == 'core-upgrade' and (args.image, args.build) not in CORE_UPGRADES:
+    cards = (args.mode == 'core-upgrade'
+             and (args.image, args.build) == (SLACK_CARDS_IMAGE, SLACK_CARDS_BUILD))
+    if args.mode == 'core-upgrade' and not cards and (args.image, args.build) not in CORE_UPGRADES:
         raise RuntimeError('Only a pinned Slack CI candidate is permitted')
     sys.path.insert(0, str(ROOT))
     from bot import config
@@ -700,7 +827,10 @@ def main():
             elif args.mode == 'core-check':
                 verify_core(cfg, core, env)
             elif args.mode == 'core-upgrade':
-                upgrade_core(cfg, env, owner, core, edge, args.image, args.build)
+                if cards:
+                    upgrade_cards(cfg, env, owner, core, edge)
+                else:
+                    upgrade_core(cfg, env, owner, core, edge, args.image, args.build)
             elif args.mode == 'admin-sign-in-check':
                 check_admin_sign_in(cfg, env, owner, core, edge)
             elif args.mode == 'bot-token-revoke':
@@ -734,7 +864,14 @@ def main():
                 verify(cfg, owner)
                 signed_probe(edge['signing_secret'])
         finally:
-            allowed = {ORG + '_core'} if args.mode in {'core', 'core-upgrade', 'bot-token-replace'} else ALLOWED - {ORG + '_core'} if args.mode == 'edge' else set()
+            if cards:
+                allowed = {ORG + '_core', STACK + '_edge'}
+            elif args.mode in {'core', 'core-upgrade', 'bot-token-replace'}:
+                allowed = {ORG + '_core'}
+            elif args.mode == 'edge':
+                allowed = ALLOWED - {ORG + '_core'}
+            else:
+                allowed = set()
             helpers.preserve_others(before, allowed)
 
 

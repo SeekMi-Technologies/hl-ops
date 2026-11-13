@@ -11,6 +11,10 @@ STACK = 'ola42edge'
 TEAM = 'T0CEVA9UKS4'
 APP = 'A0CET35TMSR'
 CLIENT = '12505349971888.12503107939909'
+ROUTER_LABEL = 'traefik.http.routers.ola42edge.rule'
+PREVIOUS_RULE = 'Host(`ola42edge.stevin.app`) && (Path(`/slack/events`) || Path(`/healthz`))'
+INTERACTION_RULE = ('Host(`ola42edge.stevin.app`) && '
+                    '(Path(`/slack/events`) || Path(`/slack/interactions`) || Path(`/healthz`))')
 
 
 def stack(root: Path, node: str, owner: str):
@@ -36,7 +40,7 @@ def stack(root: Path, node: str, owner: str):
     }
     edge['deploy']['labels'].update({
         'traefik.enable': 'true', 'traefik.swarm.network': 'traefik-public',
-        'traefik.http.routers.ola42edge.rule': 'Host(`ola42edge.stevin.app`) && (Path(`/slack/events`) || Path(`/healthz`))',
+        ROUTER_LABEL: INTERACTION_RULE,
         'traefik.http.routers.ola42edge.entrypoints': 'websecure',
         'traefik.http.routers.ola42edge.tls': 'true',
         'traefik.http.services.ola42edge.loadbalancer.server.port': '8090',
