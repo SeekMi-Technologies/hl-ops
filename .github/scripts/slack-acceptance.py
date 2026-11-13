@@ -505,7 +505,7 @@ def set_card_route(rule):
              f'{ROUTER_LABEL}={rule}', STACK + '_edge'])
 
 
-def verify_active_test_route(cfg, owner):
+def test_route_status(cfg, owner):
     code = """import asyncio, os, runpy
 from hl_edge.routing import PostgresRouteStore
 os.environ.update(runpy.run_path('/edge/entry.py')['environment']())
@@ -533,10 +533,10 @@ docker exec "$ids" python -c ''' + shlex.quote(code)
                       '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=accept-new',
                       '-o', 'UserKnownHostsFile=' + str(cfg.node_known_hosts_path),
                       f'{cfg.node_ssh_user}@{owner["address"]}', script]).strip()
-    if status != 'active':
-        reason = status if status in {'missing', 'unexpected', 'revoked'} else 'unknown'
+    if status not in {'active', 'revoked'}:
+        reason = status if status in {'missing', 'unexpected'} else 'unknown'
         raise RuntimeError(f'Dedicated Slack workspace route is {reason}')
-    print('Dedicated Slack workspace route points to the approved test instance', flush=True)
+    return status
 
 
 def upgrade_cards(cfg, env, owner, core, edge):
@@ -558,7 +558,7 @@ def upgrade_cards(cfg, env, owner, core, edge):
     verify(cfg, owner, image=current,
            build=SLACK_ADMIN_BUILD if current == SLACK_ADMIN_IMAGE else SLACK_CARDS_BUILD)
     guard_edge(cfg, owner)
-    verify_active_test_route(cfg, owner)
+    route_status = test_route_status(cfg, owner)
     preflight(cfg, owner['node'])
     service = ORG + '_core'
     if current == SLACK_ADMIN_IMAGE:
@@ -568,7 +568,17 @@ def upgrade_cards(cfg, env, owner, core, edge):
         if actual != SLACK_CARDS_BUILD:
             raise RuntimeError('Candidate image does not match its CI build')
     route_changed = False
+    route_reactivated = False
     try:
+        # The current app token and exact pre-existing destination were
+        # validated above. Restore only this workspace's dedicated route.
+        if route_status == 'revoked':
+            if edge_cli(cfg, owner, ['set-status', '--team-id', TEAM, '--status', 'active']).strip() != 'updated':
+                raise RuntimeError('Dedicated workspace route could not be reactivated')
+            route_reactivated = True
+            if test_route_status(cfg, owner) != 'active':
+                raise RuntimeError('Dedicated workspace route did not become active')
+            print('Reactivated the verified workspace route to ola42test', flush=True)
         # The existing core validates the same envelope. Verify the route
         # first so a broken edge does not require a core rollout and rollback.
         route_changed = enable_card_route(cfg, owner, edge['signing_secret'])
@@ -584,6 +594,8 @@ def upgrade_cards(cfg, env, owner, core, edge):
     except Exception:
         if route_changed:
             set_card_route(PREVIOUS_RULE)
+        if route_reactivated:
+            edge_cli(cfg, owner, ['set-status', '--team-id', TEAM, '--status', 'revoked'])
         if current == SLACK_ADMIN_IMAGE and core_container()['Image'] == SLACK_CARDS_IMAGE:
             command(['docker', 'service', 'update', '--detach=false', '--with-registry-auth',
                      '--image', SLACK_ADMIN_IMAGE, service])
