@@ -714,12 +714,25 @@ def test_webui_takes_the_host_and_core_keeps_its_paths():
     for path in ("/api/", "/auth/", "/webhook/", "/static/", "/healthz", "/readyz", "/version",
                  "/mcps/oauth/callback", "/openapi.json", "/live/manifest.webmanifest"):
         assert f"`{path}`" in rule, path
-    assert "^/mcps/[^/]+/authorize$" in rule
+    assert "^/mcps/[^/]+/authorize$$" in rule
+
     assert core["traefik.http.routers.acme-core.service"] == "acme"
     # Explicit, and above any rule-length default the catch-all router could have.
     priority = int(core["traefik.http.routers.acme-core.priority"])
     assert priority > len(webui["traefik.http.routers.acme.rule"])
     assert priority > len(rule)
+
+
+def test_every_dollar_in_a_rendered_label_survives_stack_interpolation():
+    """`docker stack deploy` treats a lone $ as interpolation and refuses the whole spec
+    (sandbox deploy, 2026-11-13: "invalid interpolation format … authorize$"). Every $ in a
+    label must arrive doubled; $${1} is the redirect's literal ${1}."""
+    for webui in (False, True):
+        labels = {**render._core_labels("acme", "stevin.app", "hl.olatech.ai", webui=webui),
+                  **render._webui_labels("acme", "stevin.app")}
+        for key, value in labels.items():
+            assert "$" not in value.replace("$$", ""), (key, value)
+
 
 
 def test_webui_on_a_moved_org_keeps_the_legacy_redirect_and_hooks():
