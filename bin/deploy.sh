@@ -282,8 +282,18 @@ done
 # dependency-free liveness and can stay green while every authenticated route is blocked.
 url="https://${ORG}.${DOMAIN}/readyz"
 echo "smoke: $url"
+# With the webui sidecar ([deploy].webui) the host's catch-all is the webui, so also prove a
+# console path reaches it — /readyz alone would pass with the webui router broken.
+webui_url=""
+if printf '%s' "$SPEC" | grep -q '"webui": {'; then
+  webui_url="https://${ORG}.${DOMAIN}/__webui/health"
+  echo "smoke: $webui_url"
+fi
 for i in $(seq 1 30); do
-  if curl -fsS --max-time 5 "$url" >/dev/null 2>&1; then echo "healthy"; exit 0; fi
+  if curl -fsS --max-time 5 "$url" >/dev/null 2>&1 \
+      && { [[ -z "$webui_url" ]] || curl -fsS --max-time 5 "$webui_url" >/dev/null 2>&1; }; then
+    echo "healthy"; exit 0
+  fi
   sleep 5
 done
 # The migration already succeeded if we got here, so a failure now is the new image, not

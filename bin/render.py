@@ -458,7 +458,57 @@ def _service(
     return svc
 
 
-def _core_labels(org: str, domain: str, legacy_domain: str = "") -> dict[str, str]:
+# The paths core answers when the webui sidecar owns the rest of the host. Everything here is
+# an API, a machine callback, or a link core itself hands out; every other path is a console
+# page and goes to the webui. Keep in step with stevin-webui src/lib/router.ts (CORE_PATH).
+CORE_PATHS = (
+    "PathPrefix(`/api/`)", "PathPrefix(`/auth/`)", "PathPrefix(`/webhook/`)",
+    "PathPrefix(`/static/`)", "PathPrefix(`/docs`)", "Path(`/openapi.json`)",
+    "Path(`/healthz`)", "Path(`/readyz`)", "Path(`/version`)",
+    # Vendor OAuth redirect URI, and the one-time deep link chat cards carry (spent server-side).
+    "Path(`/mcps/oauth/callback`)", "PathRegexp(`^/mcps/[^/]+/authorize$`)",
+    "Path(`/live/manifest.webmanifest`)",
+)
+# Above any rule-length default (Traefik's default priority is the rule's length).
+CORE_PRIORITY = "10000"
+
+
+def _webui_service(image: str, labels: dict[str, str]) -> dict:
+    """The console front end: static files only, so no secrets, no HL_* env, no database.
+
+    Same role policy as core (off the manager) but none of core's node labels — it needs no
+    Landlock and no big box. start-first with rollback: two nginx tasks fit anywhere, and the
+    image's own HEALTHCHECK (/__webui/health) gates the roll.
+    """
+    return {
+        "image": image,
+        "networks": ["traefik"],
+        "deploy": {
+            "replicas": 1,
+            **_placement(CORE_NODE_ROLE, None),
+            "restart_policy": {"condition": "any"},
+            "resources": {"limits": {"memory": "64M"}, "reservations": {"memory": "32M"}},
+            "update_config": {"order": "start-first", "failure_action": "rollback", "delay": "5s",
+                              "monitor": "30s", "max_failure_ratio": 0},
+            "rollback_config": {"order": "start-first", "failure_action": "pause"},
+            "labels": labels,
+        },
+    }
+
+
+def _webui_labels(org: str, domain: str) -> dict[str, str]:
+    """The webui sidecar takes the host's catch-all router; core's path router outranks it."""
+    return {
+        "traefik.enable": "true",
+        f"traefik.http.routers.{org}.rule": f"Host(`{org}.{domain}`)",
+        f"traefik.http.routers.{org}.entrypoints": "websecure",
+        f"traefik.http.routers.{org}.tls": "true",
+        f"traefik.http.routers.{org}.service": f"{org}-webui",
+        f"traefik.http.services.{org}-webui.loadbalancer.server.port": "8080",
+    }
+
+
+def _core_labels(org: str, domain: str, legacy_domain: str = "", webui: bool = False) -> dict[str, str]:
     """Traefik routes by label on the core service only (:8080 console). Feishu runs over
     an OUTBOUND websocket inside `hl run`, so no other ingress is needed.
 
@@ -468,19 +518,34 @@ def _core_labels(org: str, domain: str, legacy_domain: str = "") -> dict[str, st
     hooks router wins on rule length, Traefik's default priority.
     """
     host = f"{org}.{domain}"
-    labels = {
-        "traefik.enable": "true",
-        f"traefik.http.routers.{org}.rule": f"Host(`{host}`)",
-        f"traefik.http.routers.{org}.entrypoints": "websecure",
-        f"traefik.http.routers.{org}.tls": "true",
-        f"traefik.http.services.{org}.loadbalancer.server.port": "8080",
-    }
+    if webui:
+        # With the webui sidecar the host's catch-all router lives on the webui service
+        # (_webui_labels); core keeps only its own paths, at a priority above that router.
+        core = f"{org}-core"
+        labels = {
+            "traefik.enable": "true",
+            f"traefik.http.routers.{core}.rule": f"Host(`{host}`) && ({' || '.join(CORE_PATHS)})",
+            f"traefik.http.routers.{core}.entrypoints": "websecure",
+            f"traefik.http.routers.{core}.tls": "true",
+            f"traefik.http.routers.{core}.priority": CORE_PRIORITY,
+            f"traefik.http.routers.{core}.service": org,
+            f"traefik.http.services.{org}.loadbalancer.server.port": "8080",
+        }
+    else:
+        labels = {
+            "traefik.enable": "true",
+            f"traefik.http.routers.{org}.rule": f"Host(`{host}`)",
+            f"traefik.http.routers.{org}.entrypoints": "websecure",
+            f"traefik.http.routers.{org}.tls": "true",
+            f"traefik.http.services.{org}.loadbalancer.server.port": "8080",
+        }
     if not legacy_domain or legacy_domain == domain:
         return labels
     old = f"{org}.{legacy_domain}"
     redirect, hooks = f"{org}-legacy", f"{org}-legacy-hooks"
+    if not webui:
+        labels[f"traefik.http.routers.{org}.service"] = org
     labels.update({
-        f"traefik.http.routers.{org}.service": org,
         f"traefik.http.routers.{redirect}.rule": f"Host(`{old}`)",
         f"traefik.http.routers.{redirect}.entrypoints": "websecure",
         f"traefik.http.routers.{redirect}.tls": "true",
@@ -528,8 +593,15 @@ def main() -> None:
         if not PLACEMENT_HOSTNAME or UPDATE_ORDER != "stop-first":
             sys.exit(f"{ORG}: Ola runtime requires node_hostname and stop-first updates")
         env["HL_OLA_RUNTIME_LOCK_DIR"] = "/app/data/ola-runtime"
+    webui = org_deploy.get("webui", False)
+    if not isinstance(webui, bool):
+        sys.exit(f"{ORG}: [deploy].webui must be boolean")
+    webui_image = org_deploy.get("webui_image", fleet.get("webui_image", ""))
+    if webui and not webui_image:
+        sys.exit(f"{ORG}: [deploy].webui needs an image — set [fleet].webui_image in base.toml "
+                 f"or [deploy].webui_image")
     secret_defs, mounts = _secret_defs(ORG)
-    core_labels = _core_labels(ORG, domain, fleet.get("legacy_domain", ""))
+    core_labels = _core_labels(ORG, domain, fleet.get("legacy_domain", ""), webui=webui)
 
     stack = {
         # Latest main runs ONE service — `hl run` starts all configured channels (Feishu WS +
@@ -552,6 +624,8 @@ def main() -> None:
             f"{ORG}_{ENTRY_NAME}": {"file": "./bin/hl-entry.sh"},
         },
     }
+    if webui:
+        stack["services"]["webui"] = _webui_service(webui_image, _webui_labels(ORG, domain))
     if ola_runtime:
         volume = f"{ORG}_ola_runtime"
         stack["volumes"] = {"ola_runtime": {"name": volume}}
