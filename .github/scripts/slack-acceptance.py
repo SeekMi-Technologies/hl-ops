@@ -602,6 +602,7 @@ def upgrade_cards(cfg, env, owner, core, edge):
         route_changed = enable_card_route(cfg, owner, edge['signing_secret'],
                                           edge_image=SLACK_CARDS_EDGE_IMAGE)
         if current != SLACK_CARDS_IMAGE:
+            print('Updating the isolated core image', flush=True)
             command(['docker', 'service', 'update', '--detach=false', '--with-registry-auth',
                      '--image', SLACK_CARDS_IMAGE, service])
         verify(cfg, owner, image=SLACK_CARDS_IMAGE, build=SLACK_CARDS_BUILD, edge_image=SLACK_CARDS_EDGE_IMAGE)
@@ -609,6 +610,7 @@ def upgrade_cards(cfg, env, owner, core, edge):
         if (owner_binding(cfg, core, env) != binding
                 or core_query(cfg, core, env, revision_query) != SLACK_ADMIN_REVISION):
             raise RuntimeError('The test database changed during the card rollout')
+        print('Verifying signed callback after both image updates', flush=True)
         verify_interaction_route(edge['signing_secret'])
     except Exception:
         if route_changed:
@@ -670,10 +672,15 @@ def verify_interaction_route(signing_secret):
     else:
         raise RuntimeError('Dedicated Slack interaction endpoint did not reject an unsigned request')
     started = str(int(time.time()))
-    status = post(True)
-    for _ in range(5):
-        logs = command(['docker', 'service', 'logs', '--since', started, STACK + '_edge'],
-                       merge_output=True)
+    for _ in range(6):
+        status = post(True)
+        try:
+            logs = command(['docker', 'service', 'logs', '--since', started, STACK + '_edge'],
+                           merge_output=True, timeout=15)
+        except (RuntimeError, subprocess.TimeoutExpired):
+            # Swarm can briefly fail to read task logs while a task is being replaced.
+            # Keep the signed proof mandatory and retry this read before rollback.
+            logs = ''
         if status == 200 and f'forward team={TEAM} refused by instance: 422' in logs:
             print('Verified the dedicated interaction path and signed forwarding without admitting a turn',
                   flush=True)
@@ -684,7 +691,6 @@ def verify_interaction_route(signing_secret):
             if frames or types:
                 print('Edge diagnostic: ' + ', '.join(':'.join(frame) for frame in frames[-6:])
                       + ' ' + ', '.join(types[-6:]), flush=True)
-                break
         time.sleep(2)
     raise RuntimeError(f'Missing signed interaction Edge-to-Core receipt (edge HTTP {status})')
 
