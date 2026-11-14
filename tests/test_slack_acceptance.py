@@ -24,6 +24,21 @@ op = load('slack_operator', ROOT / '.github/scripts/slack-acceptance.py')
 entry = load('slack_entry', ROOT / 'services/slack-acceptance/entry.py')
 
 
+def test_card_diagnostic_emits_only_requested_status_and_failure_codes():
+    logs = '\n'.join([
+        '2026-11-14T15:49:01.000Z INFO "POST /slack/interactions HTTP/1.1" 503 Service Unavailable',
+        '2026-11-14T15:49:01.101Z psycopg.OperationalError: password=secret',
+        '2026-11-14T15:49:01.102Z forwarded private text',
+        '2026-11-14T15:49:02.000Z inbound slack: duplicate event question:slack:TEAM:CHANNEL:1.2 dropped',
+        '2026-11-14T15:51:01.000Z INFO "POST /slack/interactions HTTP/1.1" 200 OK',
+    ])
+    assert list(op.card_log_receipts(logs)) == [
+        ['2026-11-14T15:49:01Z', 'http', '503'],
+        ['2026-11-14T15:49:01Z', 'edge_database_error', 'OperationalError'],
+        ['2026-11-14T15:49:02Z', 'core_duplicate_selection'],
+    ]
+
+
 def test_stack_has_private_persistent_route_store_and_exact_images():
     spec = op.stack(ROOT, 'dedicated-worker', 'operation-1')
     edge, db = spec['services']['edge'], spec['services']['route-db']

@@ -840,10 +840,57 @@ docker exec -i "$ids" /usr/local/bin/hl-entry.sh python - ''' + shlex.quote(mode
         pending.replace(checkpoint)
 
 
+def card_log_receipts(lines):
+    markers = {
+        'core_prepare_failed': r'webhook slack: prepare could not decide \((\w+)\)',
+        'core_handling_failed': r'Slack (?:handling|dispatch) failed after admission \((\w+)\)',
+        'core_duplicate_selection': r'inbound slack: duplicate event question:[\w:.]+ dropped',
+        'core_card_edit_failed': r'Slack question card edit failed \((\w+)\)',
+        'core_turn_failed': r'(?:Turn failed|turn failed|Could not check question after turn failure)',
+        'edge_database_error': r'(?:psycopg|psycopg_pool)\.(OperationalError|PoolTimeout)',
+        'edge_upstream_error': r'forward team=T0CEVA9UKS4 (?:failed: (\w+)|(?:instance error|refused by instance): (\d{3}))',
+        'http': r'"POST (?:/slack/interactions|/webhook/slack) HTTP/\d(?:\.\d)?" (\d{3})',
+    }
+    for line in lines.splitlines():
+        stamp = line[:19]
+        if not re.fullmatch(r'2026-11-14T(?:15:4[7-9]|15:50|16:1[4-9]|16:2[0-9]|16:3[0-9]):\d\d', stamp):
+            continue
+        for marker, pattern in markers.items():
+            match = re.search(pattern, line)
+            if match:
+                yield [stamp + 'Z', marker, *[group for group in match.groups() if group]]
+
+
+def diagnose_cards(cfg, core, env, owner):
+    channel_id = 'C0CFAGRGV9U'
+    message_ids = {'first_select': '1794671270.656659', 'control_select': '1794673059.309799',
+                   'first_prompt': '1794671228.450439', 'control_prompt': '1794672985.723759'}
+    keys = {name: f"{'question:' if name.endswith('_select') else ''}slack:{TEAM}:{channel_id}:{ts}"
+            for name, ts in message_ids.items()}
+    values = ', '.join(f"('{label}', '{key}')" for label, key in keys.items())
+    receipts = core_query(cfg, core, env, f"""
+        BEGIN READ ONLY;
+        SELECT label, coalesce(to_char(received AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), 'absent')
+        FROM (VALUES {values}) AS checks(label, key)
+        LEFT JOIN webhook_seen ON source_id = 'slack' AND message_id = key ORDER BY label;
+        ROLLBACK;
+    """)
+    print(json.dumps({'ola42test_admissions': receipts.splitlines()}), flush=True)
+    for service, expected_owner in ((ORG + '_core', None), (STACK + '_edge', owner['operation_id'])):
+        inspected = inspect('service', [service])[0]['Spec']
+        if inspected['Name'] != service or (
+                expected_owner and inspected.get('Labels', {}).get('ola42.owner') != expected_owner):
+            raise RuntimeError('Unexpected diagnostic service identity')
+        logs = command(['docker', 'service', 'logs', '--raw', '--timestamps', '--since',
+                        '2026-11-14T15:47:00Z', service], merge_output=True, timeout=45)
+        print(json.dumps({'service': service, 'matching_receipts': list(card_log_receipts(logs)),
+                          'log_lines_read': len(logs.splitlines())}), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('mode', choices=['preflight', 'prepare', 'core', 'core-check', 'core-upgrade', 'admin-sign-in-check', 'bot-token-revoke', 'bot-token-replace', 'edge', 'route', 'verify', 'pause',
-                                         'dedupe-replay', 'outbox-probe', 'approval-prepare', 'approval-audit'])
+                                         'dedupe-replay', 'outbox-probe', 'approval-prepare', 'approval-audit', 'card-diagnose'])
     parser.add_argument('image', nargs='?')
     parser.add_argument('build', nargs='?')
     args = parser.parse_args()
@@ -929,6 +976,8 @@ def main():
             elif args.mode in {'dedupe-replay', 'outbox-probe', 'approval-prepare', 'approval-audit'}:
                 verify(cfg, owner)
                 behavior_probe(cfg, owner, args.mode)
+            elif args.mode == 'card-diagnose':
+                diagnose_cards(cfg, core, env, owner)
             else:
                 verify(cfg, owner)
                 signed_probe(edge['signing_secret'])

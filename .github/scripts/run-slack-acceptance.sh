@@ -15,6 +15,9 @@ case "$MODE" in
   admin-sign-in-check|bot-token-revoke|bot-token-replace)
     [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]]
     ;;
+  card-diagnose)
+    [[ "$GITHUB_REF_NAME" == test/ola42-slack-s3-cards ]]
+    ;;
   preflight|prepare|core|core-check|edge|route|verify|pause|dedupe-replay|outbox-probe|approval-prepare|approval-audit)
     [[ "$GITHUB_REF_NAME" == test/ola42-slack-acceptance ]]
     ;;
