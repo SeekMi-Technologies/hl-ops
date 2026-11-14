@@ -161,6 +161,43 @@ def test_transport_probe_cannot_pass_without_both_signatures_and_forward_receipt
     with pytest.raises(RuntimeError): op.signed_probe('test-signing')
 
 
+def test_card_upgrade_restores_previous_image_after_route_check_fails(monkeypatch):
+    live = {'Image': op.SLACK_PREVIOUS_CARDS_IMAGE}
+    changed = []
+    monkeypatch.setattr(op, 'core_container', lambda: live)
+    monkeypatch.setattr(op, 'verify_slack_core_config', lambda *args, **kwargs: None)
+    monkeypatch.setattr(op, 'core_query', lambda *args:
+                        op.SLACK_ADMIN_REVISION if 'alembic_version' in args[-1] else '0')
+    monkeypatch.setattr(op, 'owner_binding', lambda *args: 'binding')
+    monkeypatch.setattr(op, 'slack_identity', lambda *_: 'test-bot')
+    monkeypatch.setattr(op, 'verify', lambda cfg, owner, *, image, build:
+                        image == live['Image'] or pytest.fail('Unexpected live image'))
+    monkeypatch.setattr(op, 'guard_edge', lambda *_: None)
+    monkeypatch.setattr(op, 'test_route_status', lambda *_: 'active')
+    monkeypatch.setattr(op, 'preflight', lambda *_: None)
+    monkeypatch.setattr(op, 'enable_card_route', lambda *_: False)
+
+    def command(args):
+        if args[:2] == ['docker', 'run']:
+            return op.SLACK_CARDS_BUILD
+        if args[:3] == ['docker', 'service', 'update']:
+            assert args[-1] == 'ola42test_core'
+            live['Image'] = args[args.index('--image') + 1]
+            changed.append(live['Image'])
+        return ''
+
+    def verify_interaction_route(_secret):
+        raise RuntimeError('test route verification failed')
+
+    monkeypatch.setattr(op, 'command', command)
+    monkeypatch.setattr(op, 'verify_interaction_route', verify_interaction_route)
+    with pytest.raises(RuntimeError, match='test route verification failed'):
+        op.upgrade_cards(None, {}, {'bot_user_id': 'test-bot', 'node': 'test-node'},
+                         {'slack_bot_token': 'test-token'}, {'signing_secret': 'test-key'})
+
+    assert changed == [op.SLACK_CARDS_IMAGE, op.SLACK_PREVIOUS_CARDS_IMAGE]
+
+
 def test_workflow_scopes_feature_ref_and_cannot_run_shared_mutation_in_parallel():
     workflow = yaml.safe_load((ROOT / '.github/workflows/manager-diagnostics.yml').read_text())
     job = workflow['jobs']['slack-acceptance']

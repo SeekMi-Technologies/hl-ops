@@ -58,8 +58,10 @@ SLACK_EMAIL_REVISION = 'e8b59f54d3c1'
 SLACK_ADMIN_BUILD = '03dd6e90eedbf8bfcd739ffd95dc47e3b1006d06'
 SLACK_ADMIN_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:08e41a6d5fe50eb24fac45f02cf0b448156ade95ffd96a239acb5449163e91ed'
 SLACK_ADMIN_REVISION = 'a91d73c524b0'
-SLACK_CARDS_BUILD = 'a1c4b3f31c862d4a79f4e8db1861d0d1eb56cc87'
-SLACK_CARDS_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:3e7783e7e2198b622b3596e5fdc25c4d087adcd0569e12b14570c532c545ff1e'
+SLACK_PREVIOUS_CARDS_BUILD = 'a1c4b3f31c862d4a79f4e8db1861d0d1eb56cc87'
+SLACK_CARDS_BUILD = 'eaa31e4cb9cb186a260760bc2d20ff7cb52fdfb9'
+SLACK_PREVIOUS_CARDS_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:3e7783e7e2198b622b3596e5fdc25c4d087adcd0569e12b14570c532c545ff1e'
+SLACK_CARDS_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:cc26df81c7fb446ea83b5a34c7e940dd8ccd885f781e52ba054c287ec55f89a5'
 SLACK_TEST_MEMBER_ID = '8ee059aef4bf4f6f856424ba6e1e9389'
 SLACK_TEST_USER_ID = 'U0CGFH33D9D'
 CARD_TEST_IDS = tuple(f'OLA42-S3-{action}-{SLACK_CARDS_BUILD[:8]}'
@@ -543,7 +545,11 @@ def upgrade_cards(cfg, env, owner, core, edge):
     """Pin the existing test core to a same-schema image, then enable its router."""
     live = core_container()
     current = live['Image']
-    if current not in {SLACK_ADMIN_IMAGE, SLACK_CARDS_IMAGE}:
+    known_builds = {
+        SLACK_PREVIOUS_CARDS_IMAGE: SLACK_PREVIOUS_CARDS_BUILD,
+        SLACK_CARDS_IMAGE: SLACK_CARDS_BUILD,
+    }
+    if current not in known_builds:
         raise RuntimeError('Refusing to update an unrecognized ola42test image')
     verify_slack_core_config(live, owner, email_link=True)
     revision_query = 'SELECT version_num FROM alembic_version;'
@@ -555,13 +561,12 @@ def upgrade_cards(cfg, env, owner, core, edge):
     binding = owner_binding(cfg, core, env)
     if slack_identity(core['slack_bot_token']) != owner['bot_user_id']:
         raise RuntimeError('Bot identity changed')
-    verify(cfg, owner, image=current,
-           build=SLACK_ADMIN_BUILD if current == SLACK_ADMIN_IMAGE else SLACK_CARDS_BUILD)
+    verify(cfg, owner, image=current, build=known_builds[current])
     guard_edge(cfg, owner)
     route_status = test_route_status(cfg, owner)
     preflight(cfg, owner['node'])
     service = ORG + '_core'
-    if current == SLACK_ADMIN_IMAGE:
+    if current != SLACK_CARDS_IMAGE:
         command(['docker', 'pull', SLACK_CARDS_IMAGE])
         actual = command(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'python',
                           SLACK_CARDS_IMAGE, '-c', "import os; print(os.environ['HL_BUILD_SHA'])"]).strip()
@@ -582,7 +587,7 @@ def upgrade_cards(cfg, env, owner, core, edge):
         # The existing core validates the same envelope. Verify the route
         # first so a broken edge does not require a core rollout and rollback.
         route_changed = enable_card_route(cfg, owner, edge['signing_secret'])
-        if current == SLACK_ADMIN_IMAGE:
+        if current != SLACK_CARDS_IMAGE:
             command(['docker', 'service', 'update', '--detach=false', '--with-registry-auth',
                      '--image', SLACK_CARDS_IMAGE, service])
         verify(cfg, owner, image=SLACK_CARDS_IMAGE, build=SLACK_CARDS_BUILD)
@@ -596,10 +601,10 @@ def upgrade_cards(cfg, env, owner, core, edge):
             set_card_route(PREVIOUS_RULE)
         if route_reactivated:
             edge_cli(cfg, owner, ['set-status', '--team-id', TEAM, '--status', 'revoked'])
-        if current == SLACK_ADMIN_IMAGE and core_container()['Image'] == SLACK_CARDS_IMAGE:
+        if current != SLACK_CARDS_IMAGE and core_container()['Image'] == SLACK_CARDS_IMAGE:
             command(['docker', 'service', 'update', '--detach=false', '--with-registry-auth',
-                     '--image', SLACK_ADMIN_IMAGE, service])
-            verify(cfg, owner, image=SLACK_ADMIN_IMAGE, build=SLACK_ADMIN_BUILD)
+                     '--image', current, service])
+            verify(cfg, owner, image=current, build=known_builds[current])
             print('Restored the previous ola42test image after verification failed', flush=True)
         raise
     second_account_linked = core_query(cfg, core, env, f"""
