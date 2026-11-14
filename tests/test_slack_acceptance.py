@@ -221,7 +221,7 @@ def test_card_upgrade_restores_previous_image_after_route_check_fails(monkeypatc
             changed.append((args[-1], target['Image']))
         return ''
 
-    def verify_interaction_route(_secret):
+    def verify_interaction_route(_cfg, _owner, _secret):
         raise RuntimeError('test route verification failed')
 
     monkeypatch.setattr(op, 'command', command)
@@ -265,7 +265,7 @@ def test_interaction_route_changes_only_the_test_edge_and_restores_on_failure(
     ])
     monkeypatch.setattr(op, 'command', lambda args: calls.append(args))
 
-    def verify(_):
+    def verify(*_):
         if verification_fails:
             raise RuntimeError('Signed callback failed')
 

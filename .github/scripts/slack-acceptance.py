@@ -508,7 +508,7 @@ def enable_card_route(cfg, owner, signing_secret, *, edge_image=EDGE_IMAGE):
     if current == PREVIOUS_RULE:
         set_card_route(INTERACTION_RULE)
     try:
-        verify_interaction_route(signing_secret)
+        verify_interaction_route(cfg, owner, signing_secret)
     except Exception:
         if current == PREVIOUS_RULE:
             set_card_route(PREVIOUS_RULE)
@@ -624,7 +624,7 @@ def upgrade_cards(cfg, env, owner, core, edge):
                 or core_query(cfg, core, env, revision_query) != SLACK_ADMIN_REVISION):
             raise RuntimeError('The test database changed during the card rollout')
         print('Verifying signed callback after both image updates', flush=True)
-        verify_interaction_route(edge['signing_secret'])
+        verify_interaction_route(cfg, owner, edge['signing_secret'])
     except Exception:
         if route_changed:
             set_card_route(PREVIOUS_RULE)
@@ -655,7 +655,7 @@ def upgrade_cards(cfg, env, owner, core, edge):
                       'verified_absent_automation_ids': CARD_TEST_IDS}), flush=True)
 
 
-def verify_interaction_route(signing_secret):
+def verify_interaction_route(cfg, owner, signing_secret):
     url = 'https://ola42edge.stevin.app/slack/interactions'
     # The interaction has the normal envelope identifiers. Its invalid event
     # must fail core validation before admission, so it cannot start a turn.
@@ -684,15 +684,23 @@ def verify_interaction_route(signing_secret):
         time.sleep(2)
     else:
         raise RuntimeError('Dedicated Slack interaction endpoint did not reject an unsigned request')
-    started = str(int(time.time()))
+    started = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    # Read from the one running container on its owner-pinned worker. The
+    # Swarm manager can return partial streams while tasks are being replaced.
+    logs_script = '''set -eu
+ids=$(docker ps -q --filter label=com.docker.swarm.service.name=ola42edge_edge)
+test -n "$ids"; test "$(printf '%s\\n' "$ids" | wc -l)" -eq 1
+docker logs --since ''' + started + ' "$ids" 2>&1'
+    worker = ['ssh', '-i', str(cfg.node_ssh_key_path), '-o', 'BatchMode=yes',
+              '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=accept-new',
+              '-o', 'UserKnownHostsFile=' + str(cfg.node_known_hosts_path),
+              f'{cfg.node_ssh_user}@{owner["address"]}', logs_script]
     for _ in range(6):
         status = post(True)
         try:
-            logs = command(['docker', 'service', 'logs', '--since', started, STACK + '_edge'],
-                           merge_output=True, timeout=15)
+            logs = command(worker, timeout=15)
         except (RuntimeError, subprocess.TimeoutExpired):
-            # Swarm can briefly fail to read task logs while a task is being replaced.
-            # Keep the signed proof mandatory and retry this read before rollback.
+            # Keep signed proof mandatory even if the worker log read needs retry.
             logs = ''
         if status == 200 and f'forward team={TEAM} refused by instance: 422' in logs:
             print('Verified the dedicated interaction path and signed forwarding without admitting a turn',
