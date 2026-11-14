@@ -325,11 +325,24 @@ def verify(cfg, owner, *, image=CORE_IMAGE, build=BUILD, edge_image=EDGE_IMAGE):
     entry_name = next(iter(stack(ROOT, owner['node'], owner['operation_id'])['configs']))
     helpers.verify_tasks(STACK + '_edge', edge_image, config_name=STACK + '_' + entry_name)
     helpers.verify_tasks(STACK + '_route-db', PG_IMAGE)
-    if public_json(ORG, 'version').get('build') != build:
-        raise RuntimeError('Public instance is not the reviewed build')
-    public_json(ORG, 'readyz')
-    public_json(STACK, 'healthz')
+    verify_public_route(ORG, 'version', 'build', build)
+    verify_public_route(ORG, 'readyz', 'status', 'ready')
+    verify_public_route(STACK, 'healthz', 'status', 'ok')
     print('Infrastructure ready at exact candidate; real Slack acceptance is still pending')
+
+
+def verify_public_route(host, path, field, expected):
+    # Swarm's desired task can be running before Traefik sees its replacement.
+    for attempt in range(10):
+        try:
+            if public_json(host, path).get(field) == expected:
+                return
+            detail = 'unexpected response'
+        except (RuntimeError, urllib.error.URLError, TimeoutError) as exc:
+            detail = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+        if attempt < 9:
+            time.sleep(3)
+    raise RuntimeError(f'Scoped public route {host}/{path} did not converge ({detail})')
 
 
 def core_query(cfg, core, env, query):

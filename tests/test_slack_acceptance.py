@@ -39,6 +39,19 @@ def test_card_diagnostic_emits_only_requested_status_and_failure_codes():
     ]
 
 
+def test_public_route_waits_for_replacement_edge(monkeypatch):
+    replies = iter([RuntimeError('HTTP 404'), {'status': 'ok'}])
+    def probe(host, path):
+        assert (host, path) == ('ola42edge', 'healthz')
+        result = next(replies)
+        if isinstance(result, RuntimeError):
+            raise result
+        return result
+    monkeypatch.setattr(op, 'public_json', probe)
+    monkeypatch.setattr(op.time, 'sleep', lambda _: None)
+    op.verify_public_route('ola42edge', 'healthz', 'status', 'ok')
+
+
 def test_stack_has_private_persistent_route_store_and_exact_images():
     spec = op.stack(ROOT, 'dedicated-worker', 'operation-1')
     edge, db = spec['services']['edge'], spec['services']['route-db']
