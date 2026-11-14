@@ -178,27 +178,34 @@ def test_transport_probe_cannot_pass_without_both_signatures_and_forward_receipt
 
 def test_card_upgrade_restores_previous_image_after_route_check_fails(monkeypatch):
     live = {'Image': op.SLACK_PREVIOUS_CARDS_IMAGE}
+    live_edge = {'Image': op.EDGE_IMAGE}
+    candidate_edge = 'ghcr.io/seekmi-technologies/hl-edge@sha256:' + '1' * 64
     changed = []
+    monkeypatch.setattr(op, 'SLACK_CARDS_EDGE_IMAGE', candidate_edge)
     monkeypatch.setattr(op, 'core_container', lambda: live)
+    monkeypatch.setattr(op, 'inspect', lambda kind, names: [{
+        'Spec': {'TaskTemplate': {'ContainerSpec': live_edge}},
+    }] if kind == 'service' and names == ['ola42edge_edge'] else pytest.fail('Unexpected service'))
     monkeypatch.setattr(op, 'verify_slack_core_config', lambda *args, **kwargs: None)
     monkeypatch.setattr(op, 'core_query', lambda *args:
                         op.SLACK_ADMIN_REVISION if 'alembic_version' in args[-1] else '0')
     monkeypatch.setattr(op, 'owner_binding', lambda *args: 'binding')
     monkeypatch.setattr(op, 'slack_identity', lambda *_: 'test-bot')
-    monkeypatch.setattr(op, 'verify', lambda cfg, owner, *, image, build:
-                        image == live['Image'] or pytest.fail('Unexpected live image'))
-    monkeypatch.setattr(op, 'guard_edge', lambda *_: None)
+    monkeypatch.setattr(op, 'verify', lambda cfg, owner, *, image, build, edge_image:
+                        (image, edge_image) == (live['Image'], live_edge['Image'])
+                        or pytest.fail('Unexpected live image pair'))
+    monkeypatch.setattr(op, 'guard_edge', lambda *args, **kwargs: None)
     monkeypatch.setattr(op, 'test_route_status', lambda *_: 'active')
     monkeypatch.setattr(op, 'preflight', lambda *_: None)
-    monkeypatch.setattr(op, 'enable_card_route', lambda *_: False)
+    monkeypatch.setattr(op, 'enable_card_route', lambda *args, **kwargs: False)
 
     def command(args):
         if args[:2] == ['docker', 'run']:
             return op.SLACK_CARDS_BUILD
         if args[:3] == ['docker', 'service', 'update']:
-            assert args[-1] == 'ola42test_core'
-            live['Image'] = args[args.index('--image') + 1]
-            changed.append(live['Image'])
+            target = {'ola42test_core': live, 'ola42edge_edge': live_edge}[args[-1]]
+            target['Image'] = args[args.index('--image') + 1]
+            changed.append((args[-1], target['Image']))
         return ''
 
     def verify_interaction_route(_secret):
@@ -210,7 +217,10 @@ def test_card_upgrade_restores_previous_image_after_route_check_fails(monkeypatc
         op.upgrade_cards(None, {}, {'bot_user_id': 'test-bot', 'node': 'test-node'},
                          {'slack_bot_token': 'test-token'}, {'signing_secret': 'test-key'})
 
-    assert changed == [op.SLACK_CARDS_IMAGE, op.SLACK_PREVIOUS_CARDS_IMAGE]
+    assert changed == [
+        ('ola42edge_edge', candidate_edge), ('ola42test_core', op.SLACK_CARDS_IMAGE),
+        ('ola42test_core', op.SLACK_PREVIOUS_CARDS_IMAGE), ('ola42edge_edge', op.EDGE_IMAGE),
+    ]
 
 
 def test_workflow_scopes_feature_ref_and_cannot_run_shared_mutation_in_parallel():
@@ -236,7 +246,7 @@ def test_interaction_route_changes_only_the_test_edge_and_restores_on_failure(
     monkeypatch, verification_fails,
 ):
     calls = []
-    monkeypatch.setattr(op, 'guard_edge', lambda *_: None)
+    monkeypatch.setattr(op, 'guard_edge', lambda *args, **kwargs: None)
     monkeypatch.setattr(op, 'inspect', lambda *_: [
         {'Spec': {'Labels': {op.ROUTER_LABEL: op.PREVIOUS_RULE}}},
     ])

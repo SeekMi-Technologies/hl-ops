@@ -58,10 +58,11 @@ SLACK_EMAIL_REVISION = 'e8b59f54d3c1'
 SLACK_ADMIN_BUILD = '03dd6e90eedbf8bfcd739ffd95dc47e3b1006d06'
 SLACK_ADMIN_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:08e41a6d5fe50eb24fac45f02cf0b448156ade95ffd96a239acb5449163e91ed'
 SLACK_ADMIN_REVISION = 'a91d73c524b0'
-SLACK_PREVIOUS_CARDS_BUILD = 'eaa31e4cb9cb186a260760bc2d20ff7cb52fdfb9'
-SLACK_CARDS_BUILD = '12496c16195421a95ae30ab3dc55598ae1972970'
-SLACK_PREVIOUS_CARDS_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:cc26df81c7fb446ea83b5a34c7e940dd8ccd885f781e52ba054c287ec55f89a5'
-SLACK_CARDS_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:2c5e6ea6370ea28baec72d5591dac434dd0854de7f8728dd76872f433c533846'
+SLACK_PREVIOUS_CARDS_BUILD = '12496c16195421a95ae30ab3dc55598ae1972970'
+SLACK_CARDS_BUILD = 'cc25c9d22f0cdc0f504eb95b5be419992d47685b'
+SLACK_PREVIOUS_CARDS_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:2c5e6ea6370ea28baec72d5591dac434dd0854de7f8728dd76872f433c533846'
+SLACK_CARDS_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:0fe86a0c1a8f6978afd756fa67a265194049c0700fcc966a6c21d329bcd65111'
+SLACK_CARDS_EDGE_IMAGE = 'ghcr.io/seekmi-technologies/hl-edge@sha256:d7e1d61e37cf9aa7428bafd4eeafb45604876455c5b445f0feb3946a2688fbfd'
 SLACK_TEST_MEMBER_ID = '8ee059aef4bf4f6f856424ba6e1e9389'
 SLACK_TEST_USER_ID = 'U0CGFH33D9D'
 CARD_TEST_IDS = tuple(f'OLA42-S3-{action}-{SLACK_CARDS_BUILD[:8]}'
@@ -260,7 +261,7 @@ docker exec "$ids" python /edge/entry.py ''' + ' '.join(args)
         f'{cfg.node_ssh_user}@{owner["address"]}', script])
 
 
-def guard_edge(cfg, owner):
+def guard_edge(cfg, owner, *, edge_image=EDGE_IMAGE):
     for kind in ('service', 'network', 'config'):
         names = command(['docker', kind, 'ls', '--format', '{{.Name}}']).splitlines()
         scoped = [n for n in names if n.startswith(STACK + '_')]
@@ -270,7 +271,7 @@ def guard_edge(cfg, owner):
             for service in inspect(kind, scoped):
                 if service['Spec'].get('Labels', {}).get('ola42.owner') != owner['operation_id']:
                     raise RuntimeError('Refusing to adopt another edge service')
-                expected = {STACK + '_edge': EDGE_IMAGE, STACK + '_route-db': PG_IMAGE}
+                expected = {STACK + '_edge': edge_image, STACK + '_route-db': PG_IMAGE}
                 if service['Spec']['TaskTemplate']['ContainerSpec']['Image'] != expected.get(service['Spec']['Name']):
                     raise RuntimeError('Existing edge image is outside this candidate')
     script = "docker volume inspect ola42edge_routes --format '{{json .Labels}}'"
@@ -319,10 +320,10 @@ def verify_core(cfg, core, env):
     print('Candidate core and owner verified')
 
 
-def verify(cfg, owner, *, image=CORE_IMAGE, build=BUILD):
+def verify(cfg, owner, *, image=CORE_IMAGE, build=BUILD, edge_image=EDGE_IMAGE):
     helpers.verify_tasks(ORG + '_core', image)
     entry_name = next(iter(stack(ROOT, owner['node'], owner['operation_id'])['configs']))
-    helpers.verify_tasks(STACK + '_edge', EDGE_IMAGE, config_name=STACK + '_' + entry_name)
+    helpers.verify_tasks(STACK + '_edge', edge_image, config_name=STACK + '_' + entry_name)
     helpers.verify_tasks(STACK + '_route-db', PG_IMAGE)
     if public_json(ORG, 'version').get('build') != build:
         raise RuntimeError('Public instance is not the reviewed build')
@@ -484,9 +485,9 @@ def check_admin_sign_in(cfg, env, owner, core, edge):
     signed_probe(edge['signing_secret'])
 
 
-def enable_card_route(cfg, owner, signing_secret):
+def enable_card_route(cfg, owner, signing_secret, *, edge_image=EDGE_IMAGE):
     """Update only the dedicated router's service label and verify its callback path."""
-    guard_edge(cfg, owner)
+    guard_edge(cfg, owner, edge_image=edge_image)
     service = STACK + '_edge'
     current = inspect('service', [service])[0]['Spec']['Labels'].get(ROUTER_LABEL)
     if current not in {PREVIOUS_RULE, INTERACTION_RULE}:
@@ -542,9 +543,13 @@ docker exec "$ids" python -c ''' + shlex.quote(code)
 
 
 def upgrade_cards(cfg, env, owner, core, edge):
-    """Pin the existing test core to a same-schema image, then enable its router."""
+    """Pin the isolated core and edge to the reviewed card candidates."""
     live = core_container()
     current = live['Image']
+    edge_service = STACK + '_edge'
+    current_edge = inspect('service', [edge_service])[0]['Spec']['TaskTemplate']['ContainerSpec']['Image']
+    if current_edge not in {EDGE_IMAGE, SLACK_CARDS_EDGE_IMAGE}:
+        raise RuntimeError('Refusing to update an unrecognized dedicated Slack edge image')
     known_builds = {
         SLACK_PREVIOUS_CARDS_IMAGE: SLACK_PREVIOUS_CARDS_BUILD,
         SLACK_CARDS_IMAGE: SLACK_CARDS_BUILD,
@@ -561,8 +566,8 @@ def upgrade_cards(cfg, env, owner, core, edge):
     binding = owner_binding(cfg, core, env)
     if slack_identity(core['slack_bot_token']) != owner['bot_user_id']:
         raise RuntimeError('Bot identity changed')
-    verify(cfg, owner, image=current, build=known_builds[current])
-    guard_edge(cfg, owner)
+    verify(cfg, owner, image=current, build=known_builds[current], edge_image=current_edge)
+    guard_edge(cfg, owner, edge_image=current_edge)
     route_status = test_route_status(cfg, owner)
     preflight(cfg, owner['node'])
     service = ORG + '_core'
@@ -572,8 +577,11 @@ def upgrade_cards(cfg, env, owner, core, edge):
                           SLACK_CARDS_IMAGE, '-c', "import os; print(os.environ['HL_BUILD_SHA'])"]).strip()
         if actual != SLACK_CARDS_BUILD:
             raise RuntimeError('Candidate image does not match its CI build')
+    if current_edge != SLACK_CARDS_EDGE_IMAGE:
+        command(['docker', 'pull', SLACK_CARDS_EDGE_IMAGE])
     route_changed = False
     route_reactivated = False
+    edge_update_started = False
     try:
         # The current app token and exact pre-existing destination were
         # validated above. Restore only this workspace's dedicated route.
@@ -584,13 +592,19 @@ def upgrade_cards(cfg, env, owner, core, edge):
             if test_route_status(cfg, owner) != 'active':
                 raise RuntimeError('Dedicated workspace route did not become active')
             print('Reactivated the verified workspace route to ola42test', flush=True)
-        # The existing core validates the same envelope. Verify the route
-        # first so a broken edge does not require a core rollout and rollback.
-        route_changed = enable_card_route(cfg, owner, edge['signing_secret'])
+        if current_edge != SLACK_CARDS_EDGE_IMAGE:
+            edge_update_started = True
+            command(['docker', 'service', 'update', '--detach=false', '--with-registry-auth',
+                     '--image', SLACK_CARDS_EDGE_IMAGE, edge_service])
+            verify(cfg, owner, image=current, build=known_builds[current], edge_image=SLACK_CARDS_EDGE_IMAGE)
+        # The existing core validates the same envelope. Verify it on the
+        # dedicated edge before switching the core's identity budget.
+        route_changed = enable_card_route(cfg, owner, edge['signing_secret'],
+                                          edge_image=SLACK_CARDS_EDGE_IMAGE)
         if current != SLACK_CARDS_IMAGE:
             command(['docker', 'service', 'update', '--detach=false', '--with-registry-auth',
                      '--image', SLACK_CARDS_IMAGE, service])
-        verify(cfg, owner, image=SLACK_CARDS_IMAGE, build=SLACK_CARDS_BUILD)
+        verify(cfg, owner, image=SLACK_CARDS_IMAGE, build=SLACK_CARDS_BUILD, edge_image=SLACK_CARDS_EDGE_IMAGE)
         verify_slack_core_config(core_container(), owner, email_link=True)
         if (owner_binding(cfg, core, env) != binding
                 or core_query(cfg, core, env, revision_query) != SLACK_ADMIN_REVISION):
@@ -601,11 +615,16 @@ def upgrade_cards(cfg, env, owner, core, edge):
             set_card_route(PREVIOUS_RULE)
         if route_reactivated:
             edge_cli(cfg, owner, ['set-status', '--team-id', TEAM, '--status', 'revoked'])
-        if current != SLACK_CARDS_IMAGE and core_container()['Image'] == SLACK_CARDS_IMAGE:
+        rolled_back_core = current != SLACK_CARDS_IMAGE and core_container()['Image'] == SLACK_CARDS_IMAGE
+        if rolled_back_core:
             command(['docker', 'service', 'update', '--detach=false', '--with-registry-auth',
                      '--image', current, service])
-            verify(cfg, owner, image=current, build=known_builds[current])
-            print('Restored the previous ola42test image after verification failed', flush=True)
+        if edge_update_started:
+            command(['docker', 'service', 'update', '--detach=false', '--with-registry-auth',
+                     '--image', current_edge, edge_service])
+        if rolled_back_core or edge_update_started:
+            verify(cfg, owner, image=current, build=known_builds[current], edge_image=current_edge)
+            print('Restored the previous ola42test images after verification failed', flush=True)
         raise
     second_account_linked = core_query(cfg, core, env, f"""
         SELECT EXISTS (SELECT 1 FROM person p JOIN user_identities i ON i.person_id = p.id
@@ -615,6 +634,7 @@ def upgrade_cards(cfg, env, owner, core, edge):
         AND i.external_id = '{TEAM}:{SLACK_TEST_USER_ID}');
     """) == 't'
     print(json.dumps({'org': ORG, 'image': SLACK_CARDS_IMAGE, 'build': SLACK_CARDS_BUILD,
+                      'edge_image': SLACK_CARDS_EDGE_IMAGE,
                       'schema': SLACK_ADMIN_REVISION, 'interaction_route': 'verified',
                       'second_account_linked': second_account_linked,
                       'verified_absent_automation_ids': CARD_TEST_IDS}), flush=True)
@@ -842,6 +862,9 @@ docker exec -i "$ids" /usr/local/bin/hl-entry.sh python - ''' + shlex.quote(mode
 
 def card_log_receipts(lines):
     markers = {
+        'core_slack_identity_timeout': r'Slack (card|message) identity lookup timed out at (profile|account)',
+        'edge_route_unavailable': r'Slack route database unavailable',
+        'edge_ack_timeout': r'Slack interaction acknowledgment deadline exceeded',
         'core_prepare_failed': r'webhook slack: prepare could not decide \((\w+)\)',
         'core_handling_failed': r'Slack (?:handling|dispatch) failed after admission \((\w+)\)',
         'core_duplicate_selection': r'inbound slack: duplicate event question:[\w:.]+ dropped',
