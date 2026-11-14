@@ -8,7 +8,7 @@ case "$MODE" in
     [[ "$CANDIDATE_IMAGE" =~ ^ghcr\.io/seekmi-technologies/hidden-layer@sha256:[a-f0-9]{64}$ ]]
     [[ "$CANDIDATE_BUILD" =~ ^[a-f0-9]{40}$ ]]
     if [[ "$GITHUB_REF_NAME" == test/ola42-slack-s3-cards ]]; then
-      [[ "$CANDIDATE_BUILD" == cbac200a3f358c4bcf415473cd3a7377feb95994 ]]
+      [[ "$CANDIDATE_BUILD" == 7e46ff1208586df34af9b0740f7bb1de006ab4c2 ]]
     fi
     args+=" '$CANDIDATE_IMAGE' '$CANDIDATE_BUILD'"
     ;;
