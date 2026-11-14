@@ -23,7 +23,7 @@ HL_CORS_ORIGINS = "https://sandbox.hl.olatech.ai"
 # the host, core keeps its own paths. Its own image pin until base.toml [fleet].webui_image is
 # set for everyone. Rollback: delete these two lines and let CD redeploy.
 webui = true
-webui_image = "ghcr.io/seekmi-technologies/stevin-webui:main-95feaa3"
+webui_image = "ghcr.io/seekmi-technologies/stevin-webui:main-d99976a"
 
 # On the new domain ahead of the fleet (OLA-15). The old host redirects: render.py _core_labels.
 domain = "stevin.app"
