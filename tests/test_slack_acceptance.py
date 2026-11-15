@@ -48,13 +48,17 @@ def test_recap_preflight_requires_public_history_only(monkeypatch, scopes, permi
             op.verify_recap_grant('fake-test-token', {'bot_user_id': 'UTEST'})
 
 
-def test_recap_rollback_only_reverts_test_core(monkeypatch):
+@pytest.mark.parametrize('starting_with_recap', [False, True])
+@pytest.mark.parametrize('failed_probe', [False, True])
+def test_recap_rollout_changes_only_test_core(monkeypatch, starting_with_recap, failed_probe):
     candidate = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:' + '1' * 64
-    previous = {'Image': op.SLACK_CARDS_IMAGE, 'Env': []}
+    previous = {'Image': candidate, 'Env': [op.SLACK_RECAP_CANARY]} if starting_with_recap else {
+        'Image': op.SLACK_CARDS_IMAGE, 'Env': [],
+    }
     current = {'Image': candidate, 'Env': [op.SLACK_RECAP_CHANNELS]}
-    states = iter([previous, current, current])
+    states = iter([previous, current, current, previous])
     ran = []
-    probes = iter([None, RuntimeError('failed signed probe after release')])
+    probes = iter([None, RuntimeError('failed signed probe after release') if failed_probe else None])
 
     def probe(_, *, read_logs):
         assert callable(read_logs)
@@ -78,15 +82,21 @@ def test_recap_rollback_only_reverts_test_core(monkeypatch):
     monkeypatch.setattr(op, 'signed_probe', probe)
     monkeypatch.setattr(op, 'preflight', lambda *args: None)
     monkeypatch.setattr(op, 'command', command)
-    with pytest.raises(RuntimeError, match='failed signed probe'):
-        op.upgrade_recap(None, {}, {'node': 'fixture-node'}, {'slack_bot_token': 'fixture'},
-                         {'signing_secret': 'fixture'})
+    args = (None, {}, {'node': 'fixture-node'}, {'slack_bot_token': 'fixture'}, {'signing_secret': 'fixture'})
+    if failed_probe:
+        with pytest.raises(RuntimeError, match='failed signed probe'):
+            op.upgrade_recap(*args)
+    else:
+        op.upgrade_recap(*args)
     updates = [args for args in ran if args[:2] == ['docker', 'service']]
-    assert updates == [
-        ['docker', 'service', 'update', '--detach=false', '--with-registry-auth',
-         '--image', candidate, '--env-add', op.SLACK_RECAP_CHANNELS, 'ola42test_core'],
-        ['docker', 'service', 'rollback', '--detach=false', 'ola42test_core'],
+    image_args = [] if starting_with_recap else ['--with-registry-auth', '--image', candidate]
+    expected = [
+        ['docker', 'service', 'update', '--detach=false', *image_args,
+         '--env-add', op.SLACK_RECAP_CHANNELS, 'ola42test_core'],
     ]
+    if failed_probe:
+        expected.append(['docker', 'service', 'rollback', '--detach=false', 'ola42test_core'])
+    assert updates == expected
 
 
 def test_card_diagnostic_emits_only_requested_status_and_failure_codes():

@@ -65,7 +65,15 @@ SLACK_CARDS_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:bc8e903e1d2
 SLACK_CARDS_EDGE_IMAGE = 'ghcr.io/seekmi-technologies/hl-edge@sha256:d7e1d61e37cf9aa7428bafd4eeafb45604876455c5b445f0feb3946a2688fbfd'
 SLACK_RECAP_BUILD = '477da0ec9f4bd80418b155b7cbcee4712c764536'
 SLACK_RECAP_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:9d7bb0d08d26c891252737d4c4c853b360560c2de1d97d1eefe23e57202be27a'
-SLACK_RECAP_CHANNELS = 'HL_SLACK_HISTORY_CHANNELS=["C0CFAGRGV9U"]'
+SLACK_RECAP_ENV = 'HL_SLACK_HISTORY_CHANNELS='
+SLACK_RECAP_CANARY = SLACK_RECAP_ENV + '["C0CFAGRGV9U"]'
+SLACK_RECAP_CHANNEL_IDS = (
+    'C0CDKHLNXEK',  # all-stevinhq
+    'C0CE2S3HYG1',  # new-channel
+    'C0CFAGRGV9U',  # slack-sso-test
+    'C0CDZ0CSBRU',  # social
+)
+SLACK_RECAP_CHANNELS = SLACK_RECAP_ENV + json.dumps(SLACK_RECAP_CHANNEL_IDS, separators=(',', ':'))
 SLACK_TEST_MEMBER_ID = '8ee059aef4bf4f6f856424ba6e1e9389'
 SLACK_TEST_USER_ID = 'U0CGFH33D9D'
 CARD_TEST_IDS = tuple(f'OLA42-S3-{action}-{SLACK_CARDS_BUILD[:8]}'
@@ -670,14 +678,18 @@ def verify_recap_grant(token, owner):
 
 
 def upgrade_recap(cfg, env, owner, core, edge):
-    """Replace only the tested core image and set the one-channel recap allowlist."""
+    """Roll out the pinned recap and enable it in the four Stevinhq public channels."""
+    def history_env(container):
+        return [value for value in container['Env'] if value.startswith(SLACK_RECAP_ENV)]
+
     live = core_container()
     known = {SLACK_CARDS_IMAGE: SLACK_CARDS_BUILD, SLACK_RECAP_IMAGE: SLACK_RECAP_BUILD}
     current = live['Image']
     if current not in known:
         raise RuntimeError('Refusing to update an unrecognized ola42test image')
-    recap_vars = [value for value in live['Env'] if value.startswith('HL_SLACK_HISTORY_CHANNELS=')]
-    if recap_vars != ([SLACK_RECAP_CHANNELS] if current == SLACK_RECAP_IMAGE else []):
+    recap_vars = history_env(live)
+    allowed_history_vars = ([SLACK_RECAP_CANARY], [SLACK_RECAP_CHANNELS]) if current == SLACK_RECAP_IMAGE else ([],)
+    if recap_vars not in allowed_history_vars:
         raise RuntimeError('Unexpected existing ola42test history allowlist')
     verify_slack_core_config(live, owner, email_link=True)
     revision_query = 'SELECT version_num FROM alembic_version;'
@@ -697,33 +709,42 @@ def upgrade_recap(cfg, env, owner, core, edge):
     signed_probe(edge['signing_secret'], read_logs=read_edge_logs)
     preflight(cfg, owner['node'])
     service = ORG + '_core'
+    update_started = False
     try:
+        image_args = []
         if current != SLACK_RECAP_IMAGE:
             command(['docker', 'pull', SLACK_RECAP_IMAGE])
             actual = command(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'python',
                               SLACK_RECAP_IMAGE, '-c', "import os; print(os.environ['HL_BUILD_SHA'])"]).strip()
             if actual != SLACK_RECAP_BUILD:
                 raise RuntimeError('Candidate image does not match its Linux CI build')
-            command(['docker', 'service', 'update', '--detach=false', '--with-registry-auth',
-                     '--image', SLACK_RECAP_IMAGE, '--env-add', SLACK_RECAP_CHANNELS, service])
+            image_args = ['--with-registry-auth', '--image', SLACK_RECAP_IMAGE]
+        if image_args or recap_vars != [SLACK_RECAP_CHANNELS]:
+            update_started = True
+            command(['docker', 'service', 'update', '--detach=false', *image_args,
+                     '--env-add', SLACK_RECAP_CHANNELS, service])
         verify(cfg, owner, image=SLACK_RECAP_IMAGE, build=SLACK_RECAP_BUILD,
                edge_image=SLACK_CARDS_EDGE_IMAGE)
         candidate = core_container()
         verify_slack_core_config(candidate, owner, email_link=True)
-        if [value for value in candidate['Env'] if value.startswith('HL_SLACK_HISTORY_CHANNELS=')] != [SLACK_RECAP_CHANNELS]:
+        if history_env(candidate) != [SLACK_RECAP_CHANNELS]:
             raise RuntimeError('The recap allowlist did not converge')
         if (owner_binding(cfg, core, env) != binding
                 or core_query(cfg, core, env, revision_query) != SLACK_ADMIN_REVISION):
             raise RuntimeError('The test database changed during the recap rollout')
         signed_probe(edge['signing_secret'], read_logs=read_edge_logs)
     except Exception:
-        if current != SLACK_RECAP_IMAGE and core_container()['Image'] == SLACK_RECAP_IMAGE:
-            command(['docker', 'service', 'rollback', '--detach=false', service])
-            verify(cfg, owner, image=current, build=known[current], edge_image=SLACK_CARDS_EDGE_IMAGE)
-            print('Restored the previous ola42test core after verification failed', flush=True)
+        if update_started:
+            failed = core_container()
+            if failed['Image'] == SLACK_RECAP_IMAGE and history_env(failed) == [SLACK_RECAP_CHANNELS]:
+                command(['docker', 'service', 'rollback', '--detach=false', service])
+                verify(cfg, owner, image=current, build=known[current], edge_image=SLACK_CARDS_EDGE_IMAGE)
+                if history_env(core_container()) != recap_vars:
+                    raise RuntimeError('The previous ola42test history allowlist was not restored')
+                print('Restored the previous ola42test core after verification failed', flush=True)
         raise
     print(json.dumps({'org': ORG, 'image': SLACK_RECAP_IMAGE, 'build': SLACK_RECAP_BUILD,
-                      'history_channels': ['C0CFAGRGV9U'], 'schema': SLACK_ADMIN_REVISION}), flush=True)
+                      'history_channels': SLACK_RECAP_CHANNEL_IDS, 'schema': SLACK_ADMIN_REVISION}), flush=True)
 
 
 def edge_log_command(cfg, owner, started):
