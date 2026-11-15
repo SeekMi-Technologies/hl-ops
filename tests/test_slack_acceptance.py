@@ -24,6 +24,70 @@ op = load('slack_operator', ROOT / '.github/scripts/slack-acceptance.py')
 entry = load('slack_entry', ROOT / 'services/slack-acceptance/entry.py')
 
 
+@pytest.mark.parametrize('scopes, permitted', [
+    ('chat:write, channels:history', True),
+    ('chat:write', False),
+    ('channels:history, groups:history', False),
+])
+def test_recap_preflight_requires_public_history_only(monkeypatch, scopes, permitted):
+    class Response:
+        headers = {'x-oauth-scopes': scopes}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(op, 'slack_identity', lambda token: 'UTEST')
+    monkeypatch.setattr(op.urllib.request, 'urlopen', lambda request, timeout: Response())
+    if permitted:
+        op.verify_recap_grant('fake-test-token', {'bot_user_id': 'UTEST'})
+    else:
+        with pytest.raises(RuntimeError, match='public-only history grant'):
+            op.verify_recap_grant('fake-test-token', {'bot_user_id': 'UTEST'})
+
+
+def test_recap_rollback_only_reverts_test_core(monkeypatch):
+    candidate = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:' + '1' * 64
+    previous = {'Image': op.SLACK_CARDS_IMAGE, 'Env': []}
+    current = {'Image': candidate, 'Env': [op.SLACK_RECAP_CHANNELS]}
+    states = iter([previous, current, current])
+    ran = []
+    probes = iter([None, RuntimeError('failed signed probe after release')])
+
+    def probe(_):
+        result = next(probes)
+        if result:
+            raise result
+
+    def command(args):
+        ran.append(args)
+        return op.SLACK_RECAP_BUILD if args[:2] == ['docker', 'run'] else ''
+
+    monkeypatch.setattr(op, 'SLACK_RECAP_IMAGE', candidate)
+    monkeypatch.setattr(op, 'core_container', lambda: next(states))
+    monkeypatch.setattr(op, 'verify_slack_core_config', lambda *args, **kwargs: None)
+    monkeypatch.setattr(op, 'core_query', lambda *args: op.SLACK_ADMIN_REVISION)
+    monkeypatch.setattr(op, 'owner_binding', lambda *args: 'fixture-owner')
+    monkeypatch.setattr(op, 'verify_recap_grant', lambda *args: None)
+    monkeypatch.setattr(op, 'verify', lambda *args, **kwargs: None)
+    monkeypatch.setattr(op, 'guard_edge', lambda *args, **kwargs: None)
+    monkeypatch.setattr(op, 'test_route_status', lambda *args: 'active')
+    monkeypatch.setattr(op, 'signed_probe', probe)
+    monkeypatch.setattr(op, 'preflight', lambda *args: None)
+    monkeypatch.setattr(op, 'command', command)
+    with pytest.raises(RuntimeError, match='failed signed probe'):
+        op.upgrade_recap(None, {}, {'node': 'fixture-node'}, {'slack_bot_token': 'fixture'},
+                         {'signing_secret': 'fixture'})
+    updates = [args for args in ran if args[:2] == ['docker', 'service']]
+    assert updates == [
+        ['docker', 'service', 'update', '--detach=false', '--with-registry-auth',
+         '--image', candidate, '--env-add', op.SLACK_RECAP_CHANNELS, 'ola42test_core'],
+        ['docker', 'service', 'rollback', '--detach=false', 'ola42test_core'],
+    ]
+
+
 def test_card_diagnostic_emits_only_requested_status_and_failure_codes():
     logs = '\n'.join([
         '2026-11-14T15:49:01.000Z INFO "POST /slack/interactions HTTP/1.1" 503 Service Unavailable',

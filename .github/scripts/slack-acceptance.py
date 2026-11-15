@@ -63,6 +63,9 @@ SLACK_CARDS_BUILD = 'a4afcd8ee0cce1d9865241d11a8f20799265db2f'
 SLACK_PREVIOUS_CARDS_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:bb357b6fcf195b1cc4f449425d18c8d2ac7d968a0f2294e26086309d5b6abf4b'
 SLACK_CARDS_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:bc8e903e1d24169efbfd903943bdda87ef8ebdc0c5289c4b592bb7fded6ab7ad'
 SLACK_CARDS_EDGE_IMAGE = 'ghcr.io/seekmi-technologies/hl-edge@sha256:d7e1d61e37cf9aa7428bafd4eeafb45604876455c5b445f0feb3946a2688fbfd'
+SLACK_RECAP_BUILD = '477da0ec9f4bd80418b155b7cbcee4712c764536'
+SLACK_RECAP_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:9d7bb0d08d26c891252737d4c4c853b360560c2de1d97d1eefe23e57202be27a'
+SLACK_RECAP_CHANNELS = 'HL_SLACK_HISTORY_CHANNELS=["C0CFAGRGV9U"]'
 SLACK_TEST_MEMBER_ID = '8ee059aef4bf4f6f856424ba6e1e9389'
 SLACK_TEST_USER_ID = 'U0CGFH33D9D'
 CARD_TEST_IDS = tuple(f'OLA42-S3-{action}-{SLACK_CARDS_BUILD[:8]}'
@@ -655,6 +658,70 @@ def upgrade_cards(cfg, env, owner, core, edge):
                       'verified_absent_automation_ids': CARD_TEST_IDS}), flush=True)
 
 
+def verify_recap_grant(token, owner):
+    if slack_identity(token) != owner['bot_user_id']:
+        raise RuntimeError('Bot identity changed')
+    request = urllib.request.Request('https://slack.com/api/auth.test', data=b'',
+                                     headers={'Authorization': 'Bearer ' + token})
+    with urllib.request.urlopen(request, timeout=15) as response:
+        scopes = {scope.strip() for scope in response.headers.get('x-oauth-scopes', '').split(',')}
+    if 'channels:history' not in scopes or 'groups:history' in scopes:
+        raise RuntimeError('The installed test Bot token lacks the approved public-only history grant')
+
+
+def upgrade_recap(cfg, env, owner, core, edge):
+    """Replace only the tested core image and set the one-channel recap allowlist."""
+    live = core_container()
+    known = {SLACK_CARDS_IMAGE: SLACK_CARDS_BUILD, SLACK_RECAP_IMAGE: SLACK_RECAP_BUILD}
+    current = live['Image']
+    if current not in known:
+        raise RuntimeError('Refusing to update an unrecognized ola42test image')
+    recap_vars = [value for value in live['Env'] if value.startswith('HL_SLACK_HISTORY_CHANNELS=')]
+    if recap_vars != ([SLACK_RECAP_CHANNELS] if current == SLACK_RECAP_IMAGE else []):
+        raise RuntimeError('Unexpected existing ola42test history allowlist')
+    verify_slack_core_config(live, owner, email_link=True)
+    revision_query = 'SELECT version_num FROM alembic_version;'
+    if core_query(cfg, core, env, revision_query) != SLACK_ADMIN_REVISION:
+        raise RuntimeError('Unexpected ola42test schema revision')
+    binding = owner_binding(cfg, core, env)
+    verify_recap_grant(core['slack_bot_token'], owner)
+    print('The existing test Bot token has the approved public-channel history scope', flush=True)
+    verify(cfg, owner, image=current, build=known[current], edge_image=SLACK_CARDS_EDGE_IMAGE)
+    guard_edge(cfg, owner, edge_image=SLACK_CARDS_EDGE_IMAGE)
+    if test_route_status(cfg, owner) != 'active':
+        raise RuntimeError('The dedicated Slack route is inactive')
+    signed_probe(edge['signing_secret'])
+    preflight(cfg, owner['node'])
+    service = ORG + '_core'
+    try:
+        if current != SLACK_RECAP_IMAGE:
+            command(['docker', 'pull', SLACK_RECAP_IMAGE])
+            actual = command(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'python',
+                              SLACK_RECAP_IMAGE, '-c', "import os; print(os.environ['HL_BUILD_SHA'])"]).strip()
+            if actual != SLACK_RECAP_BUILD:
+                raise RuntimeError('Candidate image does not match its Linux CI build')
+            command(['docker', 'service', 'update', '--detach=false', '--with-registry-auth',
+                     '--image', SLACK_RECAP_IMAGE, '--env-add', SLACK_RECAP_CHANNELS, service])
+        verify(cfg, owner, image=SLACK_RECAP_IMAGE, build=SLACK_RECAP_BUILD,
+               edge_image=SLACK_CARDS_EDGE_IMAGE)
+        candidate = core_container()
+        verify_slack_core_config(candidate, owner, email_link=True)
+        if [value for value in candidate['Env'] if value.startswith('HL_SLACK_HISTORY_CHANNELS=')] != [SLACK_RECAP_CHANNELS]:
+            raise RuntimeError('The recap allowlist did not converge')
+        if (owner_binding(cfg, core, env) != binding
+                or core_query(cfg, core, env, revision_query) != SLACK_ADMIN_REVISION):
+            raise RuntimeError('The test database changed during the recap rollout')
+        signed_probe(edge['signing_secret'])
+    except Exception:
+        if current != SLACK_RECAP_IMAGE and core_container()['Image'] == SLACK_RECAP_IMAGE:
+            command(['docker', 'service', 'rollback', '--detach=false', service])
+            verify(cfg, owner, image=current, build=known[current], edge_image=SLACK_CARDS_EDGE_IMAGE)
+            print('Restored the previous ola42test core after verification failed', flush=True)
+        raise
+    print(json.dumps({'org': ORG, 'image': SLACK_RECAP_IMAGE, 'build': SLACK_RECAP_BUILD,
+                      'history_channels': ['C0CFAGRGV9U'], 'schema': SLACK_ADMIN_REVISION}), flush=True)
+
+
 def verify_interaction_route(cfg, owner, signing_secret):
     url = 'https://ola42edge.stevin.app/slack/interactions'
     # The interaction has the normal envelope identifiers. Its invalid event
@@ -939,7 +1006,7 @@ def diagnose_cards(cfg, core, env, owner):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('mode', choices=['preflight', 'prepare', 'core', 'core-check', 'core-upgrade', 'admin-sign-in-check', 'bot-token-revoke', 'bot-token-replace', 'edge', 'route', 'verify', 'pause',
+    parser.add_argument('mode', choices=['preflight', 'prepare', 'core', 'core-check', 'core-upgrade', 'recap-upgrade', 'admin-sign-in-check', 'bot-token-revoke', 'bot-token-replace', 'edge', 'route', 'verify', 'pause',
                                          'dedupe-replay', 'outbox-probe', 'approval-prepare', 'approval-audit', 'card-diagnose'])
     parser.add_argument('image', nargs='?')
     parser.add_argument('build', nargs='?')
@@ -948,6 +1015,10 @@ def main():
              and (args.image, args.build) == (SLACK_CARDS_IMAGE, SLACK_CARDS_BUILD))
     if args.mode == 'core-upgrade' and not cards and (args.image, args.build) not in CORE_UPGRADES:
         raise RuntimeError('Only a pinned Slack CI candidate is permitted')
+    if args.mode == 'recap-upgrade' and (
+        not SLACK_RECAP_IMAGE or (args.image, args.build) != (SLACK_RECAP_IMAGE, SLACK_RECAP_BUILD)
+    ):
+        raise RuntimeError('Only the pinned recap CI candidate is permitted')
     sys.path.insert(0, str(ROOT))
     from bot import config
     cfg = dataclasses.replace(config.load(), repo_dir=ROOT)
@@ -970,7 +1041,7 @@ def main():
         owner, core, edge = load_state(env)
         os.environ['DOCKER_CONFIG'] = docker_config
         env['DOCKER_CONFIG'] = docker_config
-        if args.mode in {'core', 'core-upgrade', 'edge'}:
+        if args.mode in {'core', 'core-upgrade', 'recap-upgrade', 'edge'}:
             command(['docker', 'login', 'ghcr.io', '-u', cfg.ghcr_user, '--password-stdin'], input=cfg.ghcr_token)
         before = helpers.service_versions()
         try:
@@ -997,6 +1068,8 @@ def main():
                     upgrade_cards(cfg, env, owner, core, edge)
                 else:
                     upgrade_core(cfg, env, owner, core, edge, args.image, args.build)
+            elif args.mode == 'recap-upgrade':
+                upgrade_recap(cfg, env, owner, core, edge)
             elif args.mode == 'admin-sign-in-check':
                 check_admin_sign_in(cfg, env, owner, core, edge)
             elif args.mode == 'bot-token-revoke':
@@ -1034,7 +1107,7 @@ def main():
         finally:
             if cards:
                 allowed = {ORG + '_core', STACK + '_edge'}
-            elif args.mode in {'core', 'core-upgrade', 'bot-token-replace'}:
+            elif args.mode in {'core', 'core-upgrade', 'recap-upgrade', 'bot-token-replace'}:
                 allowed = {ORG + '_core'}
             elif args.mode == 'edge':
                 allowed = ALLOWED - {ORG + '_core'}
