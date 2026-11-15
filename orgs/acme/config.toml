@@ -62,6 +62,12 @@ HL_WA_BRIDGE_URL = "http://acme-wa:8091"
 # HL_PUBLIC_URL = "https://acme.hl.<DOMAIN>"
 
 [deploy]
+# stevin-webui console sidecar (render.py _webui_service): the webui takes the host, core keeps
+# its own paths (CORE_PATHS — /api/phone/, /webhook/, /live/manifest… stay on core). Needs core
+# >= main-a557b51 (/api/login-options, #1081, #1082). Rollback: delete these two lines.
+webui = true
+webui_image = "ghcr.io/seekmi-technologies/stevin-webui:main-c2de9f2"
+
 # On the new domain ahead of the fleet (OLA-15). The old host redirects: render.py _core_labels.
 domain = "stevin.app"
 # Temporary incident placement: vmi3575323 rejects replacement tasks with ENOSPC.
