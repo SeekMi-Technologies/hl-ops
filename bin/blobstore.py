@@ -158,12 +158,32 @@ class ContaboApi:
                     break
                 except BlobError:
                     continue
-            match = [r for r in rows if r.get("objectStorageId") == storage_id]
-            if match:
-                return match[0]["accessKey"], match[0]["secretKey"]
+            entry = next((r for r in rows if r.get("objectStorageId") == storage_id), None)
+            if entry is not None:
+                # Current list responses contain metadata. Older responses may include the pair.
+                keys = _s3_key_pair(entry)
+                if keys is not None:
+                    return keys
+                credential_id = entry.get("credentialId")
+                if type(credential_id) is int and credential_id > 0:
+                    detail_path = (f"/v1/users/{user_id}/object-storages/{storage_id}"
+                                   f"/credentials/{credential_id}")
+                    for detail in self.call("GET", detail_path).get("data", []):
+                        if (detail.get("objectStorageId") == storage_id
+                                and detail.get("credentialId") == credential_id):
+                            keys = _s3_key_pair(detail)
+                            if keys is not None:
+                                return keys
             if time.monotonic() >= deadline:
-                raise BlobError(f"user {user_id} has no S3 keys for {storage_id} yet")
+                raise BlobError(f"user {user_id} has no usable S3 keys for {storage_id} yet")
             time.sleep(3)
+
+
+def _s3_key_pair(row: dict) -> tuple[str, str] | None:
+    access, secret = row.get("accessKey"), row.get("secretKey")
+    if isinstance(access, str) and access and isinstance(secret, str) and secret:
+        return access, secret
+    return None
 
 
 def s3_client(endpoint: str, access_key: str, secret_key: str):

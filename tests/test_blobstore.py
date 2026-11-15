@@ -27,6 +27,45 @@ ADMIN = {"userId": "u-admin", "email": "ops@x.co",
          "roles": [{"roleId": 1, "customerId": "15258631"}]}
 
 
+@pytest.mark.parametrize("detail_required", [True, False])
+def test_s3_keys_reads_the_matching_storage_credential(monkeypatch, detail_required):
+    api = object.__new__(blobstore.ContaboApi)
+    path = "/v1/users/u-admin/object-storages"
+    keys = {"accessKey": "fixture-access", "secretKey": "fixture-secret"}
+    entry = {"objectStorageId": "st-1", "credentialId": 42}
+    if not detail_required:
+        entry.update(keys)
+    calls = []
+
+    def call(method, route):
+        calls.append((method, route))
+        if route == f"{path}/credentials":
+            return {"data": [{"objectStorageId": "other", "credentialId": 11}, entry]}
+        assert route == f"{path}/st-1/credentials/42"
+        return {"data": [{**entry, **keys}]}
+
+    monkeypatch.setattr(api, "call", call)
+
+    assert api.s3_keys("u-admin", "st-1") == ("fixture-access", "fixture-secret")
+    expected = [("GET", f"{path}/credentials")]
+    if detail_required:
+        expected.append(("GET", f"{path}/st-1/credentials/42"))
+    assert calls == expected
+
+
+def test_s3_keys_rejects_details_for_a_different_storage(monkeypatch):
+    api = object.__new__(blobstore.ContaboApi)
+    responses = iter([
+        {"data": [{"objectStorageId": "st-1", "credentialId": 42}]},
+        {"data": [{"objectStorageId": "other", "credentialId": 42,
+                   "accessKey": "fixture-access", "secretKey": "fixture-secret"}]},
+    ])
+    monkeypatch.setattr(api, "call", lambda *_: next(responses))
+
+    with pytest.raises(blobstore.BlobError, match="no usable S3 keys"):
+        api.s3_keys("u-admin", "st-1")
+
+
 class FakeApi:
     def __init__(self):
         self.api_user = "ops@x.co"
