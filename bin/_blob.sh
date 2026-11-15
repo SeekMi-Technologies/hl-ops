@@ -28,9 +28,27 @@
 
 HL_FLEETBOT_SERVICE="${HL_FLEETBOT_SERVICE:-fleetbot_bot}"
 
+hl_slack_onboarding_without_artifacts() {
+  [[ "$1" == slackonboardtest ]] || return 1
+  awk '
+    /^[[:space:]]*\[/ { deploy = ($0 ~ /^[[:space:]]*\[deploy\][[:space:]]*(#.*)?$/) }
+    deploy && /^[[:space:]]*artifact_store[[:space:]]*=[[:space:]]*"disabled"[[:space:]]*(#.*)?$/ { disabled = 1 }
+    END { exit !disabled }
+  ' "$2"
+}
+
 hl_blob_ensure() {
   local org="$1" here bot
   here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  if hl_slack_onboarding_without_artifacts "$org" "$here/orgs/$org/config.toml"; then
+    if docker secret inspect "${org}_blob_access_key" >/dev/null 2>&1 \
+      || docker secret inspect "${org}_blob_secret_key" >/dev/null 2>&1; then
+      echo "FAILED: $org has artifact credentials; resolve them before disabling its store" >&2
+      return 1
+    fi
+    echo "artifact store disabled for Slack onboarding org $org"
+    return 0
+  fi
   if docker secret inspect "${org}_blob_access_key" >/dev/null 2>&1; then
     return 0
   fi
