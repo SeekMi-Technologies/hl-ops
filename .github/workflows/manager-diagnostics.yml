@@ -4,6 +4,10 @@ run-name: "Voice recording ${{ inputs.recording_operation || 'diagnostic' }} ${{
 on:
   workflow_dispatch:
     inputs:
+      inspect_slackonboard_contabo:
+        description: "Read only the field shapes of Contabo credentials for the blocked Slack test org"
+        type: boolean
+        default: false
       prune_unused_images:
         description: "Remove Docker images not referenced by any container"
         required: true
@@ -34,8 +38,21 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Inspect Contabo credential response fields
+        if: ${{ inputs.inspect_slackonboard_contabo }}
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+        run: |
+          install -m600 /dev/stdin key <<< "$SSH_KEY"
+          trap 'rm -f key' EXIT
+          ssh -i key -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new \
+            "$SSH_USER@$SSH_HOST" \
+            'set -eu; bot=$(docker ps -q -f label=com.docker.swarm.service.name=fleetbot_bot); test -n "$bot"; docker exec -i -e CONTABO_ENV_FILE=/run/secrets/fleetbot_contabo_env "$bot" python3 -' \
+            < .github/scripts/probe-contabo-credentials.py
       - name: Guarded voice recording operation
-        if: ${{ inputs.recording_operation != 'none' && inputs.recording_operation != '' }}
+        if: ${{ !inputs.inspect_slackonboard_contabo && inputs.recording_operation != 'none' && inputs.recording_operation != '' }}
         env:
           SSH_KEY: ${{ secrets.SSH_KEY }}
           SSH_USER: ${{ secrets.SSH_USER }}
@@ -47,7 +64,7 @@ jobs:
           BUILD: ${{ inputs.candidate_build }}
         run: bash .github/scripts/run-voice-recording.sh
       - name: Inspect manager disk usage
-        if: ${{ inputs.recording_operation == 'none' || inputs.recording_operation == '' }}
+        if: ${{ !inputs.inspect_slackonboard_contabo && (inputs.recording_operation == 'none' || inputs.recording_operation == '') }}
         env:
           SSH_KEY: ${{ secrets.SSH_KEY }}
         run: |
@@ -57,7 +74,7 @@ jobs:
             'df -h / "$HOME"; docker system df; docker service ls; docker node ls'
 
       - name: Prune unused images and verify free space
-        if: ${{ inputs.prune_unused_images }}
+        if: ${{ !inputs.inspect_slackonboard_contabo && inputs.prune_unused_images }}
         env:
           SSH_KEY: ${{ secrets.SSH_KEY }}
         run: |
