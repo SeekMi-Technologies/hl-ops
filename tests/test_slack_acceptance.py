@@ -56,7 +56,8 @@ def test_recap_rollback_only_reverts_test_core(monkeypatch):
     ran = []
     probes = iter([None, RuntimeError('failed signed probe after release')])
 
-    def probe(_):
+    def probe(_, *, read_logs):
+        assert callable(read_logs)
         result = next(probes)
         if result:
             raise result

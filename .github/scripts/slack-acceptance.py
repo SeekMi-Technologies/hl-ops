@@ -690,7 +690,11 @@ def upgrade_recap(cfg, env, owner, core, edge):
     guard_edge(cfg, owner, edge_image=SLACK_CARDS_EDGE_IMAGE)
     if test_route_status(cfg, owner) != 'active':
         raise RuntimeError('The dedicated Slack route is inactive')
-    signed_probe(edge['signing_secret'])
+    def read_edge_logs(started):
+        return command(edge_log_command(cfg, owner, started), timeout=15)
+
+    print('Checking the signed Slack events route before core update', flush=True)
+    signed_probe(edge['signing_secret'], read_logs=read_edge_logs)
     preflight(cfg, owner['node'])
     service = ORG + '_core'
     try:
@@ -711,7 +715,7 @@ def upgrade_recap(cfg, env, owner, core, edge):
         if (owner_binding(cfg, core, env) != binding
                 or core_query(cfg, core, env, revision_query) != SLACK_ADMIN_REVISION):
             raise RuntimeError('The test database changed during the recap rollout')
-        signed_probe(edge['signing_secret'])
+        signed_probe(edge['signing_secret'], read_logs=read_edge_logs)
     except Exception:
         if current != SLACK_RECAP_IMAGE and core_container()['Image'] == SLACK_RECAP_IMAGE:
             command(['docker', 'service', 'rollback', '--detach=false', service])
@@ -720,6 +724,19 @@ def upgrade_recap(cfg, env, owner, core, edge):
         raise
     print(json.dumps({'org': ORG, 'image': SLACK_RECAP_IMAGE, 'build': SLACK_RECAP_BUILD,
                       'history_channels': ['C0CFAGRGV9U'], 'schema': SLACK_ADMIN_REVISION}), flush=True)
+
+
+def edge_log_command(cfg, owner, started):
+    # Read from the one running container on its owner-pinned worker. The
+    # Swarm manager can return partial streams or reject service log reads.
+    script = '''set -eu
+ids=$(docker ps -q --filter label=com.docker.swarm.service.name=ola42edge_edge)
+test -n "$ids"; test "$(printf '%s\\n' "$ids" | wc -l)" -eq 1
+docker logs --since ''' + shlex.quote(started) + ' "$ids" 2>&1'
+    return ['ssh', '-i', str(cfg.node_ssh_key_path), '-o', 'BatchMode=yes',
+            '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=accept-new',
+            '-o', 'UserKnownHostsFile=' + str(cfg.node_known_hosts_path),
+            f'{cfg.node_ssh_user}@{owner["address"]}', script]
 
 
 def verify_interaction_route(cfg, owner, signing_secret):
@@ -752,16 +769,7 @@ def verify_interaction_route(cfg, owner, signing_secret):
     else:
         raise RuntimeError('Dedicated Slack interaction endpoint did not reject an unsigned request')
     started = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-    # Read from the one running container on its owner-pinned worker. The
-    # Swarm manager can return partial streams while tasks are being replaced.
-    logs_script = '''set -eu
-ids=$(docker ps -q --filter label=com.docker.swarm.service.name=ola42edge_edge)
-test -n "$ids"; test "$(printf '%s\\n' "$ids" | wc -l)" -eq 1
-docker logs --since ''' + started + ' "$ids" 2>&1'
-    worker = ['ssh', '-i', str(cfg.node_ssh_key_path), '-o', 'BatchMode=yes',
-              '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=accept-new',
-              '-o', 'UserKnownHostsFile=' + str(cfg.node_known_hosts_path),
-              f'{cfg.node_ssh_user}@{owner["address"]}', logs_script]
+    worker = edge_log_command(cfg, owner, started)
     for _ in range(6):
         status = post(True)
         try:
@@ -872,7 +880,7 @@ def replace_bot_token(cfg, env, owner, core, edge):
     signed_probe(edge['signing_secret'])
 
 
-def signed_probe(signing_secret):
+def signed_probe(signing_secret, *, read_logs=None):
     def post(payload, signed=True):
         raw = json.dumps(payload, separators=(',', ':')).encode()
         stamp = str(int(time.time()))
@@ -893,11 +901,12 @@ def signed_probe(signing_secret):
     code, raw = post(payload)
     if code != 200 or json.loads(raw).get('challenge') != challenge:
         raise RuntimeError('Signed Slack challenge failed')
-    started = str(int(time.time()))
+    started = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     # Empty delivery_id passes edge signing/routing but fails the core schema at 422.
     # This deliberately cannot admit a turn or contact Slack users.
     route_status = post({'type': 'event_callback', 'team_id': TEAM, 'api_app_id': APP, 'event': {}})[0]
-    logs = command(['docker', 'service', 'logs', '--since', started, STACK + '_edge'], merge_output=True)
+    logs = (read_logs(started) if read_logs is not None else
+            command(['docker', 'service', 'logs', '--since', started, STACK + '_edge'], merge_output=True))
     if route_status != 200:
         # Only forward status codes are logged; upstream response bodies may contain org data.
         statuses = re.findall(rf'forward team={TEAM} refused by instance: ([1-5][0-9]{{2}})', logs)
