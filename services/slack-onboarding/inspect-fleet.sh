@@ -6,7 +6,7 @@ set -euo pipefail
 [[ -n "${SSH_KEY:-}" && -n "${SSH_HOST:-}" && -n "${SSH_USER:-}" ]]
 key="$(mktemp)"
 trap 'rm -f "$key"' EXIT
-install -m600 /dev/stdin "$key" <<< "$SSH_KEY"
+printf '%s\n' "$SSH_KEY" > "$key"
 ssh -i "$key" -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
     -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
     "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
