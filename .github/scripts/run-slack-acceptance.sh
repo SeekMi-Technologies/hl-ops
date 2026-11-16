@@ -15,7 +15,7 @@ case "$MODE" in
   recap-upgrade)
     [[ "$GITHUB_REF_NAME" == test/ola42-slack-recap ]]
     [[ "$CANDIDATE_IMAGE" =~ ^ghcr\.io/seekmi-technologies/hidden-layer@sha256:[a-f0-9]{64}$ ]]
-    [[ "$CANDIDATE_BUILD" == 477da0ec9f4bd80418b155b7cbcee4712c764536 ]]
+    [[ "$CANDIDATE_BUILD" == acfb5c6e757b854ad43647bcb108a0381ab68013 ]]
     args+=" '$CANDIDATE_IMAGE' '$CANDIDATE_BUILD'"
     ;;
   admin-sign-in-check|bot-token-revoke|bot-token-replace)

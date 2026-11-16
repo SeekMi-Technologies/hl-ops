@@ -63,8 +63,10 @@ SLACK_CARDS_BUILD = 'a4afcd8ee0cce1d9865241d11a8f20799265db2f'
 SLACK_PREVIOUS_CARDS_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:bb357b6fcf195b1cc4f449425d18c8d2ac7d968a0f2294e26086309d5b6abf4b'
 SLACK_CARDS_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:bc8e903e1d24169efbfd903943bdda87ef8ebdc0c5289c4b592bb7fded6ab7ad'
 SLACK_CARDS_EDGE_IMAGE = 'ghcr.io/seekmi-technologies/hl-edge@sha256:d7e1d61e37cf9aa7428bafd4eeafb45604876455c5b445f0feb3946a2688fbfd'
-SLACK_RECAP_BUILD = '477da0ec9f4bd80418b155b7cbcee4712c764536'
-SLACK_RECAP_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:9d7bb0d08d26c891252737d4c4c853b360560c2de1d97d1eefe23e57202be27a'
+SLACK_PREVIOUS_RECAP_BUILD = '477da0ec9f4bd80418b155b7cbcee4712c764536'
+SLACK_PREVIOUS_RECAP_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:9d7bb0d08d26c891252737d4c4c853b360560c2de1d97d1eefe23e57202be27a'
+SLACK_RECAP_BUILD = 'acfb5c6e757b854ad43647bcb108a0381ab68013'
+SLACK_RECAP_IMAGE = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:d9c542ce1e3e6fd6c6209a9563317db5019fd56812daa2a90f423c31306b000d'
 SLACK_RECAP_ENV = 'HL_SLACK_HISTORY_CHANNELS='
 SLACK_RECAP_CANARY = SLACK_RECAP_ENV + '["C0CFAGRGV9U"]'
 SLACK_RECAP_CHANNEL_IDS = (
@@ -683,12 +685,18 @@ def upgrade_recap(cfg, env, owner, core, edge):
         return [value for value in container['Env'] if value.startswith(SLACK_RECAP_ENV)]
 
     live = core_container()
-    known = {SLACK_CARDS_IMAGE: SLACK_CARDS_BUILD, SLACK_RECAP_IMAGE: SLACK_RECAP_BUILD}
+    known = {
+        SLACK_CARDS_IMAGE: SLACK_CARDS_BUILD,
+        SLACK_PREVIOUS_RECAP_IMAGE: SLACK_PREVIOUS_RECAP_BUILD,
+        SLACK_RECAP_IMAGE: SLACK_RECAP_BUILD,
+    }
     current = live['Image']
     if current not in known:
         raise RuntimeError('Refusing to update an unrecognized ola42test image')
     recap_vars = history_env(live)
-    allowed_history_vars = ([SLACK_RECAP_CANARY], [SLACK_RECAP_CHANNELS]) if current == SLACK_RECAP_IMAGE else ([],)
+    allowed_history_vars = ([],) if current == SLACK_CARDS_IMAGE else (
+        [SLACK_RECAP_CANARY], [SLACK_RECAP_CHANNELS],
+    )
     if recap_vars not in allowed_history_vars:
         raise RuntimeError('Unexpected existing ola42test history allowlist')
     verify_slack_core_config(live, owner, email_link=True)

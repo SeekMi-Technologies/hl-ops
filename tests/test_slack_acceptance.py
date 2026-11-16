@@ -48,16 +48,21 @@ def test_recap_preflight_requires_public_history_only(monkeypatch, scopes, permi
             op.verify_recap_grant('fake-test-token', {'bot_user_id': 'UTEST'})
 
 
-@pytest.mark.parametrize('starting_with_recap', [False, True])
+@pytest.mark.parametrize('starting_image', ['cards', 'previous_recap', 'current_recap'])
 @pytest.mark.parametrize('failed_probe', [False, True])
-def test_recap_rollout_changes_only_test_core(monkeypatch, starting_with_recap, failed_probe):
+def test_recap_rollout_changes_only_test_core(monkeypatch, starting_image, failed_probe):
     candidate = 'ghcr.io/seekmi-technologies/hidden-layer@sha256:' + '1' * 64
-    previous = {'Image': candidate, 'Env': [op.SLACK_RECAP_CANARY]} if starting_with_recap else {
-        'Image': op.SLACK_CARDS_IMAGE, 'Env': [],
-    }
+    image, variables, build = {
+        'cards': (op.SLACK_CARDS_IMAGE, [], op.SLACK_CARDS_BUILD),
+        'previous_recap': (op.SLACK_PREVIOUS_RECAP_IMAGE, [op.SLACK_RECAP_CHANNELS],
+                           op.SLACK_PREVIOUS_RECAP_BUILD),
+        'current_recap': (candidate, [op.SLACK_RECAP_CANARY], op.SLACK_RECAP_BUILD),
+    }[starting_image]
+    previous = {'Image': image, 'Env': variables}
     current = {'Image': candidate, 'Env': [op.SLACK_RECAP_CHANNELS]}
     states = iter([previous, current, current, previous])
     ran = []
+    verified = []
     probes = iter([None, RuntimeError('failed signed probe after release') if failed_probe else None])
 
     def probe(_, *, read_logs):
@@ -70,13 +75,16 @@ def test_recap_rollout_changes_only_test_core(monkeypatch, starting_with_recap, 
         ran.append(args)
         return op.SLACK_RECAP_BUILD if args[:2] == ['docker', 'run'] else ''
 
+    def verify(*args, image, build, edge_image):
+        verified.append((image, build))
+
     monkeypatch.setattr(op, 'SLACK_RECAP_IMAGE', candidate)
     monkeypatch.setattr(op, 'core_container', lambda: next(states))
     monkeypatch.setattr(op, 'verify_slack_core_config', lambda *args, **kwargs: None)
     monkeypatch.setattr(op, 'core_query', lambda *args: op.SLACK_ADMIN_REVISION)
     monkeypatch.setattr(op, 'owner_binding', lambda *args: 'fixture-owner')
     monkeypatch.setattr(op, 'verify_recap_grant', lambda *args: None)
-    monkeypatch.setattr(op, 'verify', lambda *args, **kwargs: None)
+    monkeypatch.setattr(op, 'verify', verify)
     monkeypatch.setattr(op, 'guard_edge', lambda *args, **kwargs: None)
     monkeypatch.setattr(op, 'test_route_status', lambda *args: 'active')
     monkeypatch.setattr(op, 'signed_probe', probe)
@@ -89,7 +97,7 @@ def test_recap_rollout_changes_only_test_core(monkeypatch, starting_with_recap, 
     else:
         op.upgrade_recap(*args)
     updates = [args for args in ran if args[:2] == ['docker', 'service']]
-    image_args = [] if starting_with_recap else ['--with-registry-auth', '--image', candidate]
+    image_args = [] if image == candidate else ['--with-registry-auth', '--image', candidate]
     expected = [
         ['docker', 'service', 'update', '--detach=false', *image_args,
          '--env-add', op.SLACK_RECAP_CHANNELS, 'ola42test_core'],
@@ -97,6 +105,9 @@ def test_recap_rollout_changes_only_test_core(monkeypatch, starting_with_recap, 
     if failed_probe:
         expected.append(['docker', 'service', 'rollback', '--detach=false', 'ola42test_core'])
     assert updates == expected
+    assert verified == [(image, build), (candidate, op.SLACK_RECAP_BUILD)] + (
+        [(image, build)] if failed_probe else []
+    )
 
 
 def test_card_diagnostic_emits_only_requested_status_and_failure_codes():
