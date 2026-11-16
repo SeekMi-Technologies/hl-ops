@@ -35,6 +35,8 @@ SETTABLE = (
     "wa_bridge_token",
     "slack_client_id",
     "slack_client_secret",
+    "slack_edge_key",
+    "resource_secret_key",
 )
 REQUIRED = ("jwt_secret", "pg_password", "admin_email", "admin_password")
 

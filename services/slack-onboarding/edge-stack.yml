@@ -1,0 +1,74 @@
+version: '3.8'
+services:
+  edge:
+    image: ghcr.io/seekmi-technologies/hl-edge@sha256:d7e1d61e37cf9aa7428bafd4eeafb45604876455c5b445f0feb3946a2688fbfd
+    entrypoint: ["python", "/edge/entry.py"]
+    command: ["serve"]
+    read_only: true
+    environment:
+      PYTHONDONTWRITEBYTECODE: '1'
+    networks: [traefik, routes]
+    configs:
+      - source: entry
+        target: /edge/entry.py
+    secrets:
+      - source: slackonboardedge_signing_secret
+        target: signing_secret
+      - source: slackonboardtest_slack_edge_key
+        target: envelope_key
+      - source: slackonboardedge_route_db_password
+        target: route_db_password
+    deploy:
+      replicas: 1
+      placement:
+        constraints: ["node.hostname==${SLACK_ONBOARD_EDGE_NODE:?set the pilot worker}"]
+      resources:
+        limits: {memory: 256M}
+        reservations: {memory: 64M}
+      update_config: {order: stop-first, failure_action: pause}
+      labels:
+        traefik.enable: 'true'
+        traefik.swarm.network: traefik-public
+        traefik.http.routers.slackonboardedge.rule: 'Host(`slackonboardedge.stevin.app`) && (Path(`/slack/events`) || Path(`/slack/interactions`) || Path(`/healthz`))'
+        traefik.http.routers.slackonboardedge.entrypoints: websecure
+        traefik.http.routers.slackonboardedge.tls: 'true'
+        traefik.http.services.slackonboardedge.loadbalancer.server.port: '8090'
+  route-db:
+    image: postgres@sha256:e0e53cfa0884f3cc216a621033e4f38dceb49e52218ac77facc8e48f02973093
+    networks: [routes]
+    environment:
+      POSTGRES_DB: slackroute
+      POSTGRES_USER: slackroute
+      POSTGRES_PASSWORD_FILE: /run/secrets/route_db_password
+    volumes: ["routes:/var/lib/postgresql/data"]
+    secrets:
+      - source: slackonboardedge_route_db_password
+        target: route_db_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U slackroute -d slackroute"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    deploy:
+      replicas: 1
+      placement:
+        constraints: ["node.hostname==${SLACK_ONBOARD_EDGE_NODE:?set the pilot worker}"]
+      resources:
+        limits: {memory: 256M}
+        reservations: {memory: 128M}
+networks:
+  traefik:
+    external: true
+    name: traefik-public
+  routes:
+    driver: overlay
+    internal: true
+volumes:
+  routes:
+configs:
+  entry:
+    file: ./edge-entry.py
+secrets:
+  slackonboardedge_signing_secret: {external: true}
+  slackonboardtest_slack_edge_key: {external: true}
+  slackonboardedge_route_db_password: {external: true}

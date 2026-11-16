@@ -103,3 +103,26 @@ def test_real_entrypoint_exports_both_slack_files(tmp_path):
     ], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert "test-client-secret" not in result.stdout + result.stderr
+
+
+def test_managed_slack_pilot_mounts_only_its_own_installation_keys(isolated_render_repo):
+    pilot = _module("slack_pilot_config", "services/slack-onboarding/core-config.py")
+    orgs = isolated_render_repo / "orgs"
+    org = orgs / pilot.ORG
+    org.mkdir()
+    image = "ghcr.io/seekmi-technologies/stevin-webui@sha256:" + "a" * 64
+    source = '[env]\n\n[deploy]\nimage_channel = "org"\nartifact_store = "disabled"\n'
+    (org / "config.toml").write_text(pilot.render(source, "ATEST", image))
+    slots = ("slack_client_id", "slack_client_secret", "slack_edge_key", "resource_secret_key")
+    offered = [f"{pilot.ORG}_{slot}" for slot in slots]
+    stack = _render(isolated_render_repo, pilot.ORG, offered)
+    core = stack["services"]["core"]
+    assert stack["services"]["webui"]["image"] == image
+    assert core["environment"]["HL_SLACK_TEAM_ID"] == pilot.TEAM
+    assert core["environment"]["HL_SLACK_MANAGED_INSTALL_ENABLED"] == "true"
+    for slot in slots:
+        assert {"source": f"{pilot.ORG}_{slot}", "target": slot} in core["secrets"]
+        assert f"HL_{slot.upper()}" not in core["environment"]
+    other = _render(isolated_render_repo, "unrelated", offered)
+    assert "webui" not in other["services"]
+    assert not (set(offered) & set(other["secrets"]))
