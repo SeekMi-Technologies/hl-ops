@@ -27,6 +27,7 @@ services:
         reservations: {memory: 64M}
       update_config: {order: stop-first, failure_action: pause}
       labels:
+        stevin.slack-app: A0CJBUL0N9J
         traefik.enable: 'true'
         traefik.swarm.network: traefik-public
         traefik.http.routers.slackonboardedge.rule: 'Host(`slackonboardedge.stevin.app`) && (Path(`/slack/events`) || Path(`/slack/interactions`) || Path(`/healthz`))'
@@ -56,6 +57,8 @@ services:
       resources:
         limits: {memory: 256M}
         reservations: {memory: 128M}
+      labels:
+        stevin.slack-app: A0CJBUL0N9J
 networks:
   traefik:
     external: true

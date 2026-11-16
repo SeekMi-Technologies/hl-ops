@@ -72,19 +72,23 @@ if [ -z "$EMBEDDER_IMAGE" ]; then
   echo "base.toml [fleet].embedder_image is unset; refusing to fall back to this org's tag" >&2
   exit 1
 fi
-# Before anything pulls: drop the app images earlier deploys left on this node and refuse
-# to go on if the disk is still short (bin/_disk.sh — a full root disk takes shared PG down).
-# shellcheck source=bin/_disk.sh
-source "$HERE/bin/_disk.sh"
-hl_disk_preflight "$IMAGE_TAG"
-
-"$HERE/bin/embedder.sh" "$EMBEDDER_IMAGE"
-
-# Refresh secrets (a config/secret edit may have changed them; no-op if unchanged in effect).
-"$HERE/bin/secrets.sh" org "$ORG"
-# First adoption of shared Live also works for existing orgs. This narrow operation
-# only creates an absent secret; it never rotates this or any other shared key.
-"$HERE/bin/secrets.sh" shared-live
+if [[ "${3:-}" == --use-existing-prerequisites ]]; then
+  # An isolated rollout stages its own secrets and can use the fleet's services only as-is.
+  docker network inspect hl-data traefik-public >/dev/null
+  docker service inspect embedder >/dev/null
+  avail_kb="$(df -Pk "$HERE" | awk 'NR==2 {print $4}')"
+  if [[ ! "$avail_kb" =~ ^[0-9]+$ ]] || (( avail_kb < 3 * 1024 * 1024 )); then
+    echo 'At least 3 GiB are required on the manager before the isolated rollout.' >&2
+    exit 1
+  fi
+else
+  # shellcheck source=bin/_disk.sh
+  source "$HERE/bin/_disk.sh"
+  hl_disk_preflight "$IMAGE_TAG"
+  "$HERE/bin/embedder.sh" "$EMBEDDER_IMAGE"
+  "$HERE/bin/secrets.sh" org "$ORG"
+  "$HERE/bin/secrets.sh" shared-live
+fi
 
 # The org's artifact blob store, BEFORE render: render.py sets HL_BLOB_BUCKET only for an
 # org whose keys exist, so the keys have to be there when PRESENT_SECRETS is read. A no-op

@@ -24,6 +24,10 @@ on:
         description: "Read-only preflight for the scoped slackonboardtest pilot"
         type: boolean
         default: false
+      slack_onboarding_deploy:
+        description: "Deploy and verify the Olatech Slack pilot only"
+        type: boolean
+        default: false
       expected_build_sha:
         description: "Required full candidate code SHA"
         default: ""
@@ -43,7 +47,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: ${{ !inputs.slack_onboarding_inspect && (!inputs.public_phone_mode || inputs.public_phone_mode == 'none') }}
+    if: ${{ !inputs.slack_onboarding_inspect && !inputs.slack_onboarding_deploy && (!inputs.public_phone_mode || inputs.public_phone_mode == 'none') }}
     runs-on: ubuntu-latest
     # The fleet flock waits up to 900 s (bin/_flock.sh), then a roll + readyz window. Without
     # a bound, a dead ssh hangs the job for GitHub's 6 h default.
@@ -116,7 +120,7 @@ jobs:
              bin/deploy.sh '$ORG' \"\$IMAGE_TAG\""
 
   public-phone:
-    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.slack_onboarding_inspect && inputs.public_phone_mode != 'none' && inputs.public_phone_mode != '' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.slack_onboarding_inspect && !inputs.slack_onboarding_deploy && inputs.public_phone_mode != 'none' && inputs.public_phone_mode != '' }}
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 45
@@ -178,3 +182,22 @@ jobs:
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_HOST: ${{ secrets.SSH_HOST }}
         run: bash services/slack-onboarding/inspect-fleet.sh
+
+  slack-onboarding-deploy:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.slack_onboarding_deploy && !inputs.slack_onboarding_inspect && inputs.public_phone_mode == 'none' }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy and verify the isolated Slack pilot
+        env:
+          TARGET_ORG: ${{ inputs.org }}
+          CORE_IMAGE: ${{ inputs.image_tag }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          PILOT_SOPS: ${{ secrets.SLACK_ONBOARDING_PILOT_SOPS }}
+        run: bash services/slack-onboarding/run-pilot.sh
