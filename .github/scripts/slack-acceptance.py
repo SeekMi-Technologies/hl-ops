@@ -1044,10 +1044,11 @@ def diagnose_cards(cfg, core, env, owner):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('mode', choices=['preflight', 'prepare', 'core', 'core-check', 'core-upgrade', 'recap-upgrade', 'admin-sign-in-check', 'bot-token-revoke', 'bot-token-replace', 'edge', 'route', 'verify', 'pause',
+    parser.add_argument('mode', choices=['preflight', 'prepare', 'core', 'core-check', 'core-upgrade', 'recap-upgrade', 'account-onboarding-inspect', 'account-onboarding-upgrade', 'admin-sign-in-check', 'bot-token-revoke', 'bot-token-replace', 'edge', 'route', 'verify', 'pause',
                                          'dedupe-replay', 'outbox-probe', 'approval-prepare', 'approval-audit', 'card-diagnose'])
     parser.add_argument('image', nargs='?')
     parser.add_argument('build', nargs='?')
+    parser.add_argument('webui', nargs='?')
     args = parser.parse_args()
     cards = (args.mode == 'core-upgrade'
              and (args.image, args.build) == (SLACK_CARDS_IMAGE, SLACK_CARDS_BUILD))
@@ -1079,7 +1080,7 @@ def main():
         owner, core, edge = load_state(env)
         os.environ['DOCKER_CONFIG'] = docker_config
         env['DOCKER_CONFIG'] = docker_config
-        if args.mode in {'core', 'core-upgrade', 'recap-upgrade', 'edge'}:
+        if args.mode in {'core', 'core-upgrade', 'recap-upgrade', 'account-onboarding-upgrade', 'edge'}:
             command(['docker', 'login', 'ghcr.io', '-u', cfg.ghcr_user, '--password-stdin'], input=cfg.ghcr_token)
         before = helpers.service_versions()
         try:
@@ -1108,6 +1109,18 @@ def main():
                     upgrade_core(cfg, env, owner, core, edge, args.image, args.build)
             elif args.mode == 'recap-upgrade':
                 upgrade_recap(cfg, env, owner, core, edge)
+            elif args.mode in {'account-onboarding-inspect', 'account-onboarding-upgrade'}:
+                module_path = ROOT / '.github/scripts/ola42-account-onboarding.py'
+                module_spec = importlib.util.spec_from_file_location('account_onboarding', module_path)
+                operator = importlib.util.module_from_spec(module_spec)
+                module_spec.loader.exec_module(operator)
+                if args.mode == 'account-onboarding-inspect':
+                    operator.inspect_rollout(sys.modules[__name__], cfg, env, owner, core, edge)
+                else:
+                    operator.upgrade(
+                        sys.modules[__name__], cfg, env, owner, core, edge,
+                        args.image, args.build, args.webui,
+                    )
             elif args.mode == 'admin-sign-in-check':
                 check_admin_sign_in(cfg, env, owner, core, edge)
             elif args.mode == 'bot-token-revoke':
@@ -1143,7 +1156,9 @@ def main():
                 verify(cfg, owner)
                 signed_probe(edge['signing_secret'])
         finally:
-            if cards:
+            if args.mode == 'account-onboarding-upgrade':
+                allowed = {ORG + '_core', ORG + '_webui'}
+            elif cards:
                 allowed = {ORG + '_core', STACK + '_edge'}
             elif args.mode in {'core', 'core-upgrade', 'recap-upgrade', 'bot-token-replace'}:
                 allowed = {ORG + '_core'}

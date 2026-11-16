@@ -26,10 +26,13 @@ on:
       candidate_build:
         description: "Full reviewed candidate build SHA (optional)"
         default: ""
+      candidate_webui:
+        description: "Pinned stevin-webui digest for the ola42test onboarding trial"
+        default: ""
       slack_operation:
         description: "OLA-42 isolated acceptance only; feature branch guard required"
         type: choice
-        options: [none, preflight, prepare, core, core-check, core-upgrade, recap-upgrade, admin-sign-in-check, bot-token-revoke, bot-token-replace, edge, route, verify, pause, dedupe-replay, outbox-probe, approval-prepare, approval-audit, card-diagnose]
+        options: [none, preflight, prepare, core, core-check, core-upgrade, recap-upgrade, account-onboarding-inspect, account-onboarding-upgrade, admin-sign-in-check, bot-token-revoke, bot-token-replace, edge, route, verify, pause, dedupe-replay, outbox-probe, approval-prepare, approval-audit, card-diagnose]
         default: none
 
 concurrency:
@@ -97,6 +100,7 @@ jobs:
             core-upgrade) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ||
                              "$GITHUB_REF_NAME" == test/ola42-slack-s3-cards ]] || exit 1 ;;
             recap-upgrade) [[ "$GITHUB_REF_NAME" == test/ola42-slack-recap ]] || exit 1 ;;
+            account-onboarding-inspect|account-onboarding-upgrade) [[ "$GITHUB_REF_NAME" == ops/ola42-slack-account-onboarding ]] || exit 1 ;;
             card-diagnose) [[ "$GITHUB_REF_NAME" == test/ola42-slack-s3-cards ]] || exit 1 ;;
             admin-sign-in-check) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]] || exit 1 ;;
             bot-token-revoke) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]] || exit 1 ;;
@@ -115,6 +119,7 @@ jobs:
           MODE: ${{ inputs.slack_operation }}
           CANDIDATE_IMAGE: ${{ inputs.candidate_image }}
           CANDIDATE_BUILD: ${{ inputs.candidate_build }}
+          CANDIDATE_WEBUI: ${{ inputs.candidate_webui }}
           SSH_KEY: ${{ secrets.SSH_KEY }}
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_HOST: ${{ secrets.SSH_HOST }}

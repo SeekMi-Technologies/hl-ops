@@ -18,6 +18,16 @@ case "$MODE" in
     [[ "$CANDIDATE_BUILD" == acfb5c6e757b854ad43647bcb108a0381ab68013 ]]
     args+=" '$CANDIDATE_IMAGE' '$CANDIDATE_BUILD'"
     ;;
+  account-onboarding-inspect)
+    [[ "$GITHUB_REF_NAME" == ops/ola42-slack-account-onboarding ]]
+    ;;
+  account-onboarding-upgrade)
+    [[ "$GITHUB_REF_NAME" == ops/ola42-slack-account-onboarding ]]
+    [[ "$CANDIDATE_IMAGE" =~ ^ghcr\.io/seekmi-technologies/hidden-layer@sha256:[a-f0-9]{64}$ ]]
+    [[ "$CANDIDATE_BUILD" =~ ^[a-f0-9]{40}$ ]]
+    [[ "$CANDIDATE_WEBUI" =~ ^ghcr\.io/seekmi-technologies/stevin-webui@sha256:[a-f0-9]{64}$ ]]
+    args+=" '$CANDIDATE_IMAGE' '$CANDIDATE_BUILD' '$CANDIDATE_WEBUI'"
+    ;;
   admin-sign-in-check|bot-token-revoke|bot-token-replace)
     [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]]
     ;;
@@ -31,7 +41,8 @@ case "$MODE" in
 esac
 [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
 bundle="/opt/hl-fleet/slack-acceptance/runs/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-install -m600 /dev/stdin key <<< "$SSH_KEY"
+umask 077
+printf '%s\n' "$SSH_KEY" > key
 trap 'rm -f key slack-credentials.enc' EXIT
 if [[ "$MODE" == prepare ]]; then
   [[ -n "$CREDENTIALS_SOPS" ]]
@@ -54,7 +65,8 @@ cid=$(docker inspect --type task --format "{{.Status.ContainerStatus.ContainerID
 test "$(docker inspect --format "{{.State.Running}}" "$cid")" = true
 '
 tar -cf - base.toml .sops.yaml bin bot shared orgs services/slack-acceptance \
-  .github/scripts/slack-acceptance.py .github/scripts/public-phone-operator.py slack-credentials.enc \
+  .github/scripts/slack-acceptance.py .github/scripts/ola42-account-onboarding.py \
+  .github/scripts/public-phone-operator.py slack-credentials.enc \
   | timeout 120 "${SSH[@]}" "$SELECT
     docker exec \"\$cid\" mkdir -p '$bundle'
     docker exec -i \"\$cid\" tar -xf - -C '$bundle'"
