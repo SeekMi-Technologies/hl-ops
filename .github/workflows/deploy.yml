@@ -20,6 +20,10 @@ on:
         type: choice
         options: [none, preflight, prepare, provision, router, verify]
         default: none
+      slack_onboarding_inspect:
+        description: "Read-only preflight for the scoped slackonboardtest pilot"
+        type: boolean
+        default: false
       expected_build_sha:
         description: "Required full candidate code SHA"
         default: ""
@@ -39,7 +43,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: ${{ !inputs.public_phone_mode || inputs.public_phone_mode == 'none' }}
+    if: ${{ !inputs.slack_onboarding_inspect && (!inputs.public_phone_mode || inputs.public_phone_mode == 'none') }}
     runs-on: ubuntu-latest
     # The fleet flock waits up to 900 s (bin/_flock.sh), then a roll + readyz window. Without
     # a bound, a dead ssh hangs the job for GitHub's 6 h default.
@@ -112,7 +116,7 @@ jobs:
              bin/deploy.sh '$ORG' \"\$IMAGE_TAG\""
 
   public-phone:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.public_phone_mode != 'none' && inputs.public_phone_mode != '' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.slack_onboarding_inspect && inputs.public_phone_mode != 'none' && inputs.public_phone_mode != '' }}
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 45
@@ -156,3 +160,21 @@ jobs:
             git commit -m "ops(phone): prepare $ORG encrypted SIP credentials"
             git push origin "HEAD:$GITHUB_REF_NAME"
           fi
+
+
+  slack-onboarding-inspect:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.slack_onboarding_inspect }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 4
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect the pilot only
+        env:
+          TARGET_ORG: ${{ inputs.org }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+        run: bash services/slack-onboarding/inspect-fleet.sh
