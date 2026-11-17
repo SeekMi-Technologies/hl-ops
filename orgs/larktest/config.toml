@@ -21,7 +21,7 @@ image_channel = "main"
 
 # Serve the Stevin console from the tested webui sidecar; core keeps API and auth routes.
 webui = true
-webui_image = "ghcr.io/seekmi-technologies/stevin-webui:main-2566daa"
+webui_image = "ghcr.io/seekmi-technologies/stevin-webui:main-80a959e"
 # No node pin: swarm places by memory reservation (render.py). Add node_hostname
 # here only if this org must live on a specific box, or node_labels to require a
 # node CAPABILITY instead (e.g. node_labels = ["landlock=true"]).
