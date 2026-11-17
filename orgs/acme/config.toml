@@ -66,7 +66,7 @@ HL_WA_BRIDGE_URL = "http://acme-wa:8091"
 # its own paths (CORE_PATHS — /api/phone/, /webhook/, /live/manifest… stay on core). Needs core
 # >= main-a557b51 (/api/login-options, #1081, #1082). Rollback: delete these two lines.
 webui = true
-webui_image = "ghcr.io/seekmi-technologies/stevin-webui:main-c2de9f2"
+webui_image = "ghcr.io/seekmi-technologies/stevin-webui:main-2566daa"
 
 # On the new domain ahead of the fleet (OLA-15). The old host redirects: render.py _core_labels.
 domain = "stevin.app"
