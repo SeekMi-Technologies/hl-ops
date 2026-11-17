@@ -26,5 +26,9 @@ HL_INGEST_REPO = ""
 HL_CORS_ORIGINS = "https://stevinus.hl.olatech.ai"
 
 [deploy]
-image_channel = "org"
+image_channel = "main"
+
+# Serve the latest Stevin console sidecar while core keeps API and phone routes.
+webui = true
+webui_image = "ghcr.io/seekmi-technologies/stevin-webui:main-80a959e"
 node_labels = ["landlock=true"]
