@@ -594,7 +594,17 @@ def main() -> None:
         if not PLACEMENT_HOSTNAME or UPDATE_ORDER != "stop-first":
             sys.exit(f"{ORG}: Ola runtime requires node_hostname and stop-first updates")
         env["HL_OLA_RUNTIME_LOCK_DIR"] = "/app/data/ola-runtime"
-    webui = org_deploy.get("webui", False)
+    # The fleet default ([fleet].webui) turns the sidecar on for every org that does not say
+    # otherwise; an org's own [deploy].webui always wins. A DEFAULTED webui is further gated on
+    # the org's core actually serving the webui's API (core >= main-a557b51): deploy.sh probes
+    # /api/login-options and passes HL_WEBUI_CORE_OK=0 when it 404s, so an org on an old core
+    # keeps the Jinja pages instead of a console that cannot sign in.
+    if "webui" in org_deploy:
+        webui = org_deploy["webui"]
+    else:
+        webui = fleet.get("webui", False)
+        if webui is True and os.environ.get("HL_WEBUI_CORE_OK", "1") == "0":
+            webui = False
     if not isinstance(webui, bool):
         sys.exit(f"{ORG}: [deploy].webui must be boolean")
     webui_image = org_deploy.get("webui_image", fleet.get("webui_image", ""))

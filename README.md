@@ -185,6 +185,17 @@ Push to `main` or `org/<org>` in the **code repo** → CI tests + isolation gate
 `…:<org>-<sha>`, dispatches hl-ops → rolling update + `/readyz` smoke. Watch
 `docker service ps <org>_core`. **Rollback:** `bin/deploy.sh <org> …:<org>-<prev-sha>`.
 
+### Webui releases (automatic)
+
+Push to stevin-webui `main` → its `image` workflow builds `stevin-webui:main-<sha7>` and
+dispatches `webui-release` here (`.github/workflows/webui-release.yml`). That workflow commits the
+tag to `base.toml [fleet].webui_image`, then runs `bin/webui-rollout.sh` on the manager: every
+provisioned org is redeployed at its **current** core image (only the sidecar changes), sandbox →
+acme → the rest, stopping at the first org whose `/__webui/health` smoke fails. Orgs with
+`webui = false` are skipped; orgs whose core does not yet serve `/api/login-options` stay on
+Jinja pages until their core is upgraded (deploy.sh's gate). **Rollback:** run the `webui release`
+workflow by hand with an older `main-<sha7>`; the `orgs` input limits it to some orgs.
+
 ### When the release changes the schema
 
 `deploy.sh` asks the image what the migration would do (`hl db-plan`) and takes one of
@@ -236,6 +247,8 @@ and sizes the core. Each key has a fleet-wide default; the org only states what 
 | `node_labels` | unset | require a node capability: `["landlock=true"]` → `node.labels.landlock==true` |
 | `core_limit_mb` | `[fleet].core_limit_mb` (1280) | cgroup cap — exceed it and the kernel OOM-kills the container |
 | `core_reserve_mb` | `[fleet].core_reserve_mb` (768) | what swarm's scheduler bin-packs on |
+| `webui` | `[fleet].webui` (`true`) | stevin-webui console sidecar; `false` opts out (Jinja pages). A defaulted `true` waits for core ≥ main-a557b51 |
+| `webui_image` | `[fleet].webui_image` | pin this org to its own webui build instead of the fleet's auto-released one |
 
 Prefer `node_labels` over `node_hostname` when the requirement is a *capability*: a hostname pin
 quietly becomes wrong the day the box is replaced, whereas a label follows the capability

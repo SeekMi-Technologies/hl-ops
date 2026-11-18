@@ -93,6 +93,20 @@ hl_disk_preflight "$IMAGE_TAG"
 hl_blob_ensure "$ORG" || exit 1
 
 echo "deploying $ORG @ $IMAGE_TAG"
+# Gate for the FLEET-DEFAULT webui (base.toml [fleet].webui; an org's own [deploy].webui is never
+# gated): the console needs core >= main-a557b51, the first to serve /api/login-options. An org
+# already running the sidecar passed this before, so a flaky probe must never take it away; an
+# org without one gets it only once the running core answers 200. A new core that adds the
+# route turns the webui on at the NEXT deploy (render can't probe an image that isn't up yet).
+if docker service inspect "${ORG}_webui" >/dev/null 2>&1; then
+  WEBUI_CORE_OK=1
+elif [[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
+          "https://${ORG}.${DOMAIN}/api/login-options" 2>/dev/null)" == "200" ]]; then
+  WEBUI_CORE_OK=1
+else
+  WEBUI_CORE_OK=0
+fi
+echo "webui core gate: HL_WEBUI_CORE_OK=$WEBUI_CORE_OK"
 # Tell render.py which secrets actually exist so it never references a skipped (blank/optional)
 # one — an external secret that isn't present makes `docker stack deploy` fail "secret not found".
 PRESENT_SECRETS="$(docker secret ls --format '{{.Name}}' | paste -sd, -)"
@@ -100,7 +114,7 @@ PRESENT_SECRETS="$(docker secret ls --format '{{.Name}}' | paste -sd, -)"
 # Mount the hl-ops root read-only at /ops for base.toml + orgs/<org>/config.toml. cd to $HERE so
 # the compose's relative `./bin/hl-entry.sh` config path resolves on the HOST at deploy time.
 cd "$HERE"
-SPEC="$(docker run --rm -e HL_PRESENT_SECRETS="$PRESENT_SECRETS" -v "$HERE":/ops:ro -w /ops \
+SPEC="$(docker run --rm -e HL_PRESENT_SECRETS="$PRESENT_SECRETS" -e HL_WEBUI_CORE_OK="$WEBUI_CORE_OK" -v "$HERE":/ops:ro -w /ops \
   --entrypoint python3 "$IMAGE_TAG" bin/render.py "$ORG" "$IMAGE_TAG")"
 
 # Schema BEFORE the roll. The connection details come out of the spec we just rendered
@@ -210,6 +224,7 @@ if (( pending > 0 )); then
     # an old task in front of a schema it cannot read — worse than a stopped roll.
     SPEC="$(docker run --rm \
       -e HL_PRESENT_SECRETS="$PRESENT_SECRETS" -e HL_DEPLOY_NO_ROLLBACK=1 \
+      -e HL_WEBUI_CORE_OK="$WEBUI_CORE_OK" \
       -v "$HERE":/ops:ro -w /ops --entrypoint python3 "$IMAGE_TAG" \
       bin/render.py "$ORG" "$IMAGE_TAG")"
   fi

@@ -1,0 +1,102 @@
+name: webui release
+
+# Automatic stevin-webui rollout. stevin-webui's image workflow builds
+# ghcr.io/seekmi-technologies/stevin-webui:main-<sha7> on every main push and dispatches
+# `webui-release` here with that tag. This workflow:
+#   1. pins it as base.toml [fleet].webui_image (one commit to main — the audit trail),
+#   2. redeploys the fleet on the manager with bin/webui-rollout.sh: every provisioned org at
+#      its CURRENT core image, sandbox → acme → the rest, stopping at the first unhealthy org.
+# Run it by hand (workflow_dispatch) to roll back: pass an older main-<sha7> tag.
+# Orgs opt out with [deploy].webui = false; orgs on a core older than main-a557b51 are skipped
+# by deploy.sh's /api/login-options gate until their core is upgraded.
+
+on:
+  repository_dispatch:
+    types: [webui-release]
+  workflow_dispatch:
+    inputs:
+      image:
+        description: "full webui image ref, ghcr.io/seekmi-technologies/stevin-webui:main-<sha7>"
+        required: true
+      orgs:
+        description: "space-separated orgs to roll (blank = whole fleet)"
+        default: ""
+
+permissions:
+  contents: write
+
+# Releases queue, never cancel: a half-rolled fleet is finished by the next run anyway, but
+# cancelling mid-deploy.sh would leave one org mid-roll.
+concurrency:
+  group: webui-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    environment: production
+    # One org's deploy.sh can wait 900 s on the fleet flock plus a roll window; the fleet is ~16.
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - id: target
+        env:
+          DISPATCH_IMAGE: ${{ github.event.client_payload.image }}
+          INPUT_IMAGE: ${{ inputs.image }}
+          INPUT_ORGS: ${{ inputs.orgs }}
+        run: |
+          image="${DISPATCH_IMAGE:-$INPUT_IMAGE}"
+          [[ "$image" =~ ^ghcr\.io/seekmi-technologies/stevin-webui:main-[0-9a-f]{7}$ ]] || {
+            echo "refusing image '$image' (want ghcr.io/seekmi-technologies/stevin-webui:main-<sha7>)" >&2
+            exit 2
+          }
+          orgs="${INPUT_ORGS:-}"
+          [[ "$orgs" =~ ^[a-z0-9\ -]*$ ]] || { echo "bad orgs list '$orgs'" >&2; exit 2; }
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "orgs=$orgs" >> "$GITHUB_OUTPUT"
+
+      - name: Pin the image in base.toml
+        env:
+          IMAGE: ${{ steps.target.outputs.image }}
+        run: |
+          sed -i -E "s#^webui_image = \".*\"#webui_image = \"${IMAGE}\"#" base.toml
+          grep -qx "webui_image = \"${IMAGE}\"" base.toml || { echo "base.toml rewrite failed" >&2; exit 1; }
+          changed="$(git diff --name-only)"
+          [[ -z "$changed" || "$changed" == base.toml ]] || { echo "unexpected changes: $changed" >&2; exit 2; }
+          git config user.name 'hl webui release'
+          git config user.email 'fleetbot@olatech.ai'
+          git add base.toml
+          if git diff --cached --quiet; then
+            echo "base.toml already pins ${IMAGE}; rolling anyway (re-run / partial-fleet retry)"
+          else
+            git commit -m "chore(fleet): webui ${IMAGE##*:}"
+            # main may have moved while we ran; retry on top of it (base.toml line is ours alone).
+            for i in 1 2 3; do
+              git push origin HEAD:main && break
+              git pull --rebase origin main
+              [[ $i == 3 ]] && { echo "could not push the pin" >&2; exit 1; }
+            done
+          fi
+
+      - name: Roll the fleet on the manager
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
+          GHCR_USER: ${{ secrets.GHCR_USER }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+          ORGS: ${{ steps.target.outputs.orgs }}
+        run: |
+          install -m600 /dev/stdin key <<< "$SSH_KEY"
+          trap 'rm -f key' EXIT
+          ssh_opts=(-i key -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=accept-new)
+          rsync -az -e "ssh ${ssh_opts[*]}" --exclude .git ./ "$SSH_USER@$SSH_HOST:~/hl-ops/"
+          ssh "${ssh_opts[@]}" "$SSH_USER@$SSH_HOST" \
+            "export SOPS_AGE_KEY='$SOPS_AGE_KEY'; cd ~/hl-ops && \
+             docker login ghcr.io -u '$GHCR_USER' -p '$GHCR_TOKEN' >/dev/null && \
+             bin/webui-rollout.sh $ORGS"
