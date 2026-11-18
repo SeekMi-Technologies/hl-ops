@@ -96,7 +96,10 @@ jobs:
           trap 'rm -f key' EXIT
           ssh_opts=(-i key -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=accept-new)
           rsync -az -e "ssh ${ssh_opts[*]}" --exclude .git ./ "$SSH_USER@$SSH_HOST:~/hl-ops/"
-          ssh "${ssh_opts[@]}" "$SSH_USER@$SSH_HOST" \
-            "export SOPS_AGE_KEY='$SOPS_AGE_KEY'; cd ~/hl-ops && \
-             docker login ghcr.io -u '$GHCR_USER' -p '$GHCR_TOKEN' >/dev/null && \
+          # Secrets ride ssh STDIN (base64, one per line), never the remote command line: argv is
+          # world-readable in `ps` on the manager for the whole deploy.
+          printf '%s\n%s\n' "$(printf '%s' "$SOPS_AGE_KEY" | base64 -w0)" "$(printf '%s' "$GHCR_TOKEN" | base64 -w0)" \
+            | ssh "${ssh_opts[@]}" "$SSH_USER@$SSH_HOST" \
+            "IFS= read -r _k; IFS= read -r _g; export SOPS_AGE_KEY=\"\$(printf %s \"\$_k\" | base64 -d)\"; cd ~/hl-ops && \
+             printf %s \"\$_g\" | base64 -d | docker login ghcr.io -u '$GHCR_USER' --password-stdin >/dev/null && \
              bin/webui-rollout.sh $ORGS"

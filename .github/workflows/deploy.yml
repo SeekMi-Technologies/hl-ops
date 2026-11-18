@@ -89,6 +89,7 @@ jobs:
           IMAGE_TAG: ${{ steps.target.outputs.image_tag }}
           SSH_KEY: ${{ secrets.SSH_KEY }}
           SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
         run: |
           install -m600 /dev/stdin key <<< "$SSH_KEY"
           # Ship the repo to the manager and run deploy.sh there (docker + sops + swarm live there).
@@ -98,9 +99,12 @@ jobs:
           rsync -az -e "ssh -i key -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=accept-new" \
             --exclude .git ./ "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:~/hl-ops/"
           # A config edit must preserve every org's exact running image, including digest.
-          ssh -i key -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=accept-new \
+          # Secrets ride ssh STDIN (base64, one per line), never the remote command line: argv is
+          # world-readable in `ps` on the manager for the whole deploy.
+          printf '%s\n%s\n' "$(printf '%s' "$SOPS_AGE_KEY" | base64 -w0)" "$(printf '%s' "$GHCR_TOKEN" | base64 -w0)" \
+            | ssh -i key -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=accept-new \
             "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
-            "export SOPS_AGE_KEY='$SOPS_AGE_KEY'; cd ~/hl-ops && \
+            "IFS= read -r _k; IFS= read -r _g; export SOPS_AGE_KEY=\"\$(printf %s \"\$_k\" | base64 -d)\"; cd ~/hl-ops && \
              if [ '$IMAGE_TAG' = 'CURRENT' ]; then \
                IMAGE_TAG=\$(docker service inspect --format '{{ (index .Spec.TaskTemplate.ContainerSpec.Image) }}' ${ORG}_core 2>/dev/null); \
                if [ -z \"\$IMAGE_TAG\" ]; then \
@@ -108,7 +112,7 @@ jobs:
                  exit 0; \
                fi; \
              else IMAGE_TAG='$IMAGE_TAG'; fi; \
-             docker login ghcr.io -u '${{ secrets.GHCR_USER }}' -p '${{ secrets.GHCR_TOKEN }}'; \
+             printf %s \"\$_g\" | base64 -d | docker login ghcr.io -u '${{ secrets.GHCR_USER }}' --password-stdin; \
              bin/deploy.sh '$ORG' \"\$IMAGE_TAG\""
 
   public-phone:
