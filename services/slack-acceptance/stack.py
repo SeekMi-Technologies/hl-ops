@@ -17,7 +17,7 @@ INTERACTION_RULE = ('Host(`ola42edge.stevin.app`) && '
                     '(Path(`/slack/events`) || Path(`/slack/interactions`) || Path(`/healthz`))')
 
 
-def stack(root: Path, node: str, owner: str):
+def stack(root: Path, node: str, owner: str, *, stack_name: str = STACK, edge_image: str = EDGE_IMAGE):
     entry = root / 'services/slack-acceptance/entry.py'
     name = 'entry_' + hashlib.sha256(entry.read_bytes()).hexdigest()[:12]
     def deploy(reserve):
@@ -30,20 +30,20 @@ def stack(root: Path, node: str, owner: str):
             'update_config': {'order': 'stop-first', 'failure_action': 'pause'},
         }
     edge = {
-        'image': EDGE_IMAGE, 'entrypoint': ['python', '/edge/entry.py'], 'command': ['serve'],
+        'image': edge_image, 'entrypoint': ['python', '/edge/entry.py'], 'command': ['serve'],
         'read_only': True, 'environment': {'PYTHONDONTWRITEBYTECODE': '1'},
         'networks': ['traefik', 'routes'],
         'configs': [{'source': name, 'target': '/edge/entry.py'}],
-        'secrets': [{'source': STACK + '_' + key, 'target': key}
+        'secrets': [{'source': stack_name + '_' + key, 'target': key}
                     for key in ('signing_secret', 'envelope_key', 'route_db_password')],
         'deploy': deploy('64M'),
     }
     edge['deploy']['labels'].update({
         'traefik.enable': 'true', 'traefik.swarm.network': 'traefik-public',
-        ROUTER_LABEL: INTERACTION_RULE,
-        'traefik.http.routers.ola42edge.entrypoints': 'websecure',
-        'traefik.http.routers.ola42edge.tls': 'true',
-        'traefik.http.services.ola42edge.loadbalancer.server.port': '8090',
+        f'traefik.http.routers.{stack_name}.rule': INTERACTION_RULE.replace(STACK, stack_name),
+        f'traefik.http.routers.{stack_name}.entrypoints': 'websecure',
+        f'traefik.http.routers.{stack_name}.tls': 'true',
+        f'traefik.http.services.{stack_name}.loadbalancer.server.port': '8090',
     })
     return {
         'version': '3.8',
@@ -53,7 +53,7 @@ def stack(root: Path, node: str, owner: str):
                 'image': PG_IMAGE, 'networks': ['routes'],
                 'environment': {'POSTGRES_DB': 'slackroute', 'POSTGRES_USER': 'slackroute',
                                 'POSTGRES_PASSWORD_FILE': '/run/secrets/route_db_password'},
-                'secrets': [{'source': STACK + '_route_db_password', 'target': 'route_db_password'}],
+                'secrets': [{'source': stack_name + '_route_db_password', 'target': 'route_db_password'}],
                 'volumes': ['routes:/var/lib/postgresql/data'],
                 'healthcheck': {'test': ['CMD-SHELL', 'pg_isready -U slackroute -d slackroute'],
                                 'interval': '5s', 'timeout': '3s', 'retries': 12},
@@ -64,6 +64,6 @@ def stack(root: Path, node: str, owner: str):
                      'routes': {'driver': 'overlay', 'internal': True, 'labels': {'ola42.owner': owner}}},
         'volumes': {'routes': {'labels': {'ola42.owner': owner}}},
         'configs': {name: {'file': str(entry)}},
-        'secrets': {STACK + '_' + key: {'external': True}
+        'secrets': {stack_name + '_' + key: {'external': True}
                     for key in ('signing_secret', 'envelope_key', 'route_db_password')},
     }

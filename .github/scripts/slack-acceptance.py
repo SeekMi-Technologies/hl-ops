@@ -755,11 +755,11 @@ def upgrade_recap(cfg, env, owner, core, edge):
                       'history_channels': SLACK_RECAP_CHANNEL_IDS, 'schema': SLACK_ADMIN_REVISION}), flush=True)
 
 
-def edge_log_command(cfg, owner, started):
+def edge_log_command(cfg, owner, started, *, edge_stack=STACK):
     # Read from the one running container on its owner-pinned worker. The
     # Swarm manager can return partial streams or reject service log reads.
-    script = '''set -eu
-ids=$(docker ps -q --filter label=com.docker.swarm.service.name=ola42edge_edge)
+    script = f'''set -eu
+ids=$(docker ps -q --filter label=com.docker.swarm.service.name={edge_stack}_edge)
 test -n "$ids"; test "$(printf '%s\\n' "$ids" | wc -l)" -eq 1
 docker logs --since ''' + shlex.quote(started) + ' "$ids" 2>&1'
     return ['ssh', '-i', str(cfg.node_ssh_key_path), '-o', 'BatchMode=yes',
@@ -909,7 +909,7 @@ def replace_bot_token(cfg, env, owner, core, edge):
     signed_probe(edge['signing_secret'])
 
 
-def signed_probe(signing_secret, *, read_logs=None):
+def signed_probe(signing_secret, *, read_logs=None, edge_stack=STACK, app_id=APP):
     def post(payload, signed=True):
         raw = json.dumps(payload, separators=(',', ':')).encode()
         stamp = str(int(time.time()))
@@ -917,7 +917,7 @@ def signed_probe(signing_secret, *, read_logs=None):
         if signed:
             headers.update({'X-Slack-Request-Timestamp': stamp, 'X-Slack-Signature': 'v0=' +
                 hmac.new(signing_secret.encode(), b'v0:' + stamp.encode() + b':' + raw, hashlib.sha256).hexdigest()})
-        request = urllib.request.Request('https://ola42edge.stevin.app/slack/events', data=raw, headers=headers)
+        request = urllib.request.Request(f'https://{edge_stack}.stevin.app/slack/events', data=raw, headers=headers)
         try:
             with urllib.request.urlopen(request, timeout=15) as response:
                 return response.status, response.read()
@@ -933,9 +933,9 @@ def signed_probe(signing_secret, *, read_logs=None):
     started = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     # Empty delivery_id passes edge signing/routing but fails the core schema at 422.
     # This deliberately cannot admit a turn or contact Slack users.
-    route_status = post({'type': 'event_callback', 'team_id': TEAM, 'api_app_id': APP, 'event': {}})[0]
+    route_status = post({'type': 'event_callback', 'team_id': TEAM, 'api_app_id': app_id, 'event': {}})[0]
     logs = (read_logs(started) if read_logs is not None else
-            command(['docker', 'service', 'logs', '--since', started, STACK + '_edge'], merge_output=True))
+            command(['docker', 'service', 'logs', '--since', started, edge_stack + '_edge'], merge_output=True))
     if route_status != 200:
         # Only forward status codes are logged; upstream response bodies may contain org data.
         statuses = re.findall(rf'forward team={TEAM} refused by instance: ([1-5][0-9]{{2}})', logs)
@@ -1045,7 +1045,7 @@ def diagnose_cards(cfg, core, env, owner):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('mode', choices=['preflight', 'prepare', 'core', 'core-check', 'core-upgrade', 'recap-upgrade', 'account-onboarding-inspect', 'account-onboarding-upgrade', 'admin-sign-in-check', 'bot-token-revoke', 'bot-token-replace', 'edge', 'route', 'verify', 'pause',
-                                         'dedupe-replay', 'outbox-probe', 'approval-prepare', 'approval-audit', 'card-diagnose'])
+                                         'dedupe-replay', 'outbox-probe', 'approval-prepare', 'approval-audit', 'card-diagnose', 'marketplace-check', 'marketplace-switch'])
     parser.add_argument('image', nargs='?')
     parser.add_argument('build', nargs='?')
     parser.add_argument('webui', nargs='?')
@@ -1080,9 +1080,10 @@ def main():
         owner, core, edge = load_state(env)
         os.environ['DOCKER_CONFIG'] = docker_config
         env['DOCKER_CONFIG'] = docker_config
-        if args.mode in {'core', 'core-upgrade', 'recap-upgrade', 'account-onboarding-upgrade', 'edge'}:
+        if args.mode in {'core', 'core-upgrade', 'recap-upgrade', 'account-onboarding-upgrade', 'edge', 'marketplace-switch'}:
             command(['docker', 'login', 'ghcr.io', '-u', cfg.ghcr_user, '--password-stdin'], input=cfg.ghcr_token)
         before = helpers.service_versions()
+        marketplace_services = set()
         try:
             if args.mode == 'core':
                 preflight(cfg, owner['node'])
@@ -1121,6 +1122,13 @@ def main():
                         sys.modules[__name__], cfg, env, owner, core, edge,
                         args.image, args.build, args.webui,
                     )
+            elif args.mode in {'marketplace-check', 'marketplace-switch'}:
+                module_path = ROOT / '.github/scripts/stevin-marketplace-ola42.py'
+                module_spec = importlib.util.spec_from_file_location('marketplace', module_path)
+                operator = importlib.util.module_from_spec(module_spec)
+                module_spec.loader.exec_module(operator)
+                marketplace_services = operator.SWITCH_SERVICES
+                operator.run(sys.modules[__name__], cfg, env, owner, core, args.mode)
             elif args.mode == 'admin-sign-in-check':
                 check_admin_sign_in(cfg, env, owner, core, edge)
             elif args.mode == 'bot-token-revoke':
@@ -1158,6 +1166,8 @@ def main():
         finally:
             if args.mode == 'account-onboarding-upgrade':
                 allowed = {ORG + '_core', ORG + '_webui'}
+            elif args.mode == 'marketplace-switch':
+                allowed = marketplace_services
             elif cards:
                 allowed = {ORG + '_core', STACK + '_edge'}
             elif args.mode in {'core', 'core-upgrade', 'recap-upgrade', 'bot-token-replace'}:

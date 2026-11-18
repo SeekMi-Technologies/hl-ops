@@ -21,6 +21,9 @@ case "$MODE" in
   account-onboarding-inspect)
     [[ "$GITHUB_REF_NAME" == ops/ola42-slack-account-onboarding ]]
     ;;
+  marketplace-check|marketplace-switch)
+    [[ "$GITHUB_REF_NAME" == ops/stevin-marketplace-ola42 && -n "$MARKETPLACE_SOPS" ]]
+    ;;
   account-onboarding-upgrade)
     [[ "$GITHUB_REF_NAME" == ops/ola42-slack-account-onboarding ]]
     [[ "$CANDIDATE_IMAGE" =~ ^ghcr\.io/seekmi-technologies/hidden-layer@sha256:[a-f0-9]{64}$ ]]
@@ -50,6 +53,8 @@ if [[ "$MODE" == prepare ]]; then
 elif [[ "$MODE" == bot-token-replace ]]; then
   [[ -n "$BOT_TOKEN_REPLACEMENT_SOPS" ]]
   install -m600 /dev/stdin slack-credentials.enc <<< "$BOT_TOKEN_REPLACEMENT_SOPS"
+elif [[ "$MODE" == marketplace-check || "$MODE" == marketplace-switch ]]; then
+  install -m600 /dev/stdin slack-credentials.enc <<< "$MARKETPLACE_SOPS"
 else
   install -m600 /dev/null slack-credentials.enc
 fi
@@ -66,7 +71,7 @@ test "$(docker inspect --format "{{.State.Running}}" "$cid")" = true
 '
 tar -cf - base.toml .sops.yaml bin bot shared orgs services/slack-acceptance \
   .github/scripts/slack-acceptance.py .github/scripts/ola42-account-onboarding.py \
-  .github/scripts/public-phone-operator.py slack-credentials.enc \
+  .github/scripts/public-phone-operator.py .github/scripts/stevin-marketplace-ola42.py slack-credentials.enc \
   | timeout 120 "${SSH[@]}" "$SELECT
     docker exec \"\$cid\" mkdir -p '$bundle'
     docker exec -i \"\$cid\" tar -xf - -C '$bundle'"

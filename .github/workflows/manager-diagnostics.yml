@@ -32,7 +32,7 @@ on:
       slack_operation:
         description: "OLA-42 isolated acceptance only; feature branch guard required"
         type: choice
-        options: [none, preflight, prepare, core, core-check, core-upgrade, recap-upgrade, account-onboarding-inspect, account-onboarding-upgrade, admin-sign-in-check, bot-token-revoke, bot-token-replace, edge, route, verify, pause, dedupe-replay, outbox-probe, approval-prepare, approval-audit, card-diagnose]
+        options: [none, preflight, prepare, core, core-check, core-upgrade, recap-upgrade, account-onboarding-inspect, account-onboarding-upgrade, marketplace-check, marketplace-switch, admin-sign-in-check, bot-token-revoke, bot-token-replace, edge, route, verify, pause, dedupe-replay, outbox-probe, approval-prepare, approval-audit, card-diagnose]
         default: none
 
 concurrency:
@@ -101,6 +101,7 @@ jobs:
                              "$GITHUB_REF_NAME" == test/ola42-slack-s3-cards ]] || exit 1 ;;
             recap-upgrade) [[ "$GITHUB_REF_NAME" == test/ola42-slack-recap ]] || exit 1 ;;
             account-onboarding-inspect|account-onboarding-upgrade) [[ "$GITHUB_REF_NAME" == ops/ola42-slack-account-onboarding ]] || exit 1 ;;
+            marketplace-check|marketplace-switch) [[ "$GITHUB_REF_NAME" == ops/stevin-marketplace-ola42 ]] || exit 1 ;;
             card-diagnose) [[ "$GITHUB_REF_NAME" == test/ola42-slack-s3-cards ]] || exit 1 ;;
             admin-sign-in-check) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]] || exit 1 ;;
             bot-token-revoke) [[ "$GITHUB_REF_NAME" == test/ola42-slack-email-rollout ]] || exit 1 ;;
@@ -124,5 +125,6 @@ jobs:
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_HOST: ${{ secrets.SSH_HOST }}
           CREDENTIALS_SOPS: ${{ secrets.OLA42_SLACK_CREDENTIALS_SOPS }}
+          MARKETPLACE_SOPS: ${{ startsWith(inputs.slack_operation, 'marketplace-') && secrets.STEVIN_MARKETPLACE_PILOT_SOPS || '' }}
           BOT_TOKEN_REPLACEMENT_SOPS: ${{ secrets.OLA42_SLACK_BOT_TOKEN_NEXT_SOPS }}
         run: bash .github/scripts/run-slack-acceptance.sh
