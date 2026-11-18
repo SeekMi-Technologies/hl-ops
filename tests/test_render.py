@@ -780,8 +780,34 @@ def test_an_org_may_pin_its_own_webui_image(monkeypatch):
 
 
 def test_webui_flag_off_renders_no_sidecar(monkeypatch):
-    stack = _render_with(monkeypatch, fleet={"webui_image": "ghcr.io/x/w:fleet"})
+    stack = _render_with(monkeypatch, fleet={"webui": False, "webui_image": "ghcr.io/x/w:fleet"})
     assert "webui" not in stack["services"]
+
+
+def test_fleet_webui_default_turns_the_sidecar_on(monkeypatch):
+    monkeypatch.delenv("HL_WEBUI_CORE_OK", raising=False)
+    stack = _render_with(monkeypatch, fleet={"webui": True, "webui_image": "ghcr.io/x/w:fleet"})
+    assert stack["services"]["webui"]["image"] == "ghcr.io/x/w:fleet"
+
+
+def test_an_org_opts_out_of_the_fleet_webui(monkeypatch):
+    stack = _render_with(monkeypatch, deploy={"webui": False},
+                         fleet={"webui": True, "webui_image": "ghcr.io/x/w:fleet"})
+    assert "webui" not in stack["services"]
+
+
+def test_old_core_gate_suppresses_only_the_defaulted_webui(monkeypatch):
+    monkeypatch.setenv("HL_WEBUI_CORE_OK", "0")
+    fleet = {"webui": True, "webui_image": "ghcr.io/x/w:fleet"}
+    assert "webui" not in _render_with(monkeypatch, fleet=fleet)["services"]
+    # An org that turned the webui on itself is never gated.
+    assert "webui" in _render_with(monkeypatch, deploy={"webui": True}, fleet=fleet)["services"]
+
+
+def test_base_toml_ships_a_fleet_webui_image():
+    fleet = render._load_toml(render.ROOT / "base.toml")["fleet"]
+    assert fleet["webui"] is True
+    assert fleet["webui_image"].startswith("ghcr.io/seekmi-technologies/stevin-webui:main-")
 
 
 @pytest.mark.parametrize("deploy,fleet", [

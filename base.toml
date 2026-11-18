@@ -54,12 +54,14 @@ core_node_labels = ["landlock=true"]
 # and neither constraints.txt nor memory/embedder_server.py moved in between.
 embedder_image = "ghcr.io/seekmi-technologies/hidden-layer:main-c3decf6"
 
-# The console front end (stevin-webui) an org runs as a sidecar when its config.toml sets
-# [deploy].webui = true. Pinned here like embedder_image: one reviewed tag for the fleet, an org
-# overriding it with [deploy].webui_image (e.g. sandbox trying a newer build). Tags come from
-# stevin-webui's image workflow: ghcr.io/seekmi-technologies/stevin-webui:main-<sha7>. Empty
-# means no org may turn the webui on yet — render.py refuses rather than deploy a blank image.
-webui_image = ""
+# The console front end (stevin-webui), run as a sidecar next to every org core. `webui` is the
+# fleet default; an org opts out with [deploy].webui = false. A defaulted webui only turns on
+# once the org's core serves /api/login-options (core >= main-a557b51) — deploy.sh probes it.
+# `webui_image` is rewritten automatically by .github/workflows/webui-release.yml on every
+# stevin-webui main build, which then redeploys the fleet (bin/webui-rollout.sh). An org may
+# still pin its own [deploy].webui_image (e.g. trying a branch build). Empty refuses to render.
+webui = true
+webui_image = "ghcr.io/seekmi-technologies/stevin-webui:main-2566daa"
 
 # The memory envelope every org core gets unless its config.toml [deploy] overrides it.
 # `core_limit_mb` is the cgroup cap (exceed it and the kernel OOM-kills the container);
