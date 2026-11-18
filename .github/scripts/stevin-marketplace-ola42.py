@@ -90,7 +90,12 @@ def prepare_edge(ops, cfg, owner, values, services):
 
 def checked_entrypoint(ops, container):
     mounts = [item for item in container["Configs"] if item.get("File", {}).get("Name") == ENTRY_PATH]
-    if len(mounts) != 1 or not mounts[0]["ConfigName"].startswith(ORG + "_hl_entry_"):
+    # Swarm stack deploy prefixes the rendered ola42test_hl_entry_<digest>
+    # name with the stack name. The file target remains the canonical entrypoint.
+    if len(mounts) != 1 or not re.fullmatch(r"(?:ola42test_){1,2}hl_entry_[0-9a-f]{8}",
+                                             mounts[0]["ConfigName"]):
+        names = [item.get("ConfigName") for item in mounts]
+        print("Existing entrypoint config names:", names, flush=True)
         raise RuntimeError("Unexpected existing ola42test entrypoint configuration")
     old = mounts[0]["ConfigName"]
     config = ops.inspect("config", [old])[0]["Spec"]
@@ -113,7 +118,7 @@ def replacement_args(ops, container, values):
     else:
         ops.command(["docker", "config", "create", new_config, "-"], input=data)
     by_target = {item["File"]["Name"]: item["SecretName"] for item in container["Secrets"]}
-    if any(by_target.get(key) != ORG + "_" + key for key in OLD_FIELDS):
+    if any(by_target.get(key) not in {ORG + "_" + key, f"{ORG}_{ORG}_{key}"} for key in OLD_FIELDS):
         raise RuntimeError("Unexpected secret mapping for the old Slack connection")
     args = [
         "--config-rm", old_config,
