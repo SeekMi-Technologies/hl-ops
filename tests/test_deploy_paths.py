@@ -72,7 +72,15 @@ echo "backed up $1: {dump} (1MiB, head abc123)"
     # bin/_disk.sh reads the free space of / — a test decides it, not the CI runner's disk.
     _exe(bindir / "df", '#!/usr/bin/env bash\necho "Filesystem 1024-blocks Used Available"\n'
          'echo "/dev/fake 41943040 1 ${FAKE_DF_AVAIL_KB:-20971520}"\n')
-    _exe(bindir / "curl", '#!/usr/bin/env bash\necho "curl $*" >> "$CALLS"\nexit "${FAKE_SMOKE_RC:-0}"\n')
+    _exe(bindir / "curl", '''#!/usr/bin/env bash
+echo "curl $*" >> "$CALLS"
+if [[ "$*" == *login-options* ]]; then
+  n=$(( $(cat "$ROLL_COUNT.login" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$ROLL_COUNT.login"
+  IFS=, read -ra codes <<< "${FAKE_LOGIN_CODES:-404}"
+  printf '%s' "${codes[$(( n <= ${#codes[@]} ? n - 1 : ${#codes[@]} - 1 ))]}"
+fi
+exit "${FAKE_SMOKE_RC:-0}"
+''')
     _exe(bindir / "docker", '''#!/usr/bin/env bash
 set -u
 echo "docker $*" >> "$CALLS"
@@ -96,6 +104,7 @@ case "$1 ${2:-}" in
       if [[ -n "${FAKE_SERVICE_IDS:-}" && "$*" == *"ContainerSpec.Image}}" ]]; then
         echo "${FAKE_SERVICE_IMAGE:-}"; exit 0; fi
       [[ "${FAKE_SERVICE_EXISTS:-1}" == "1" ]] || exit 1
+      [[ "$*" == *probe_webui* && "${FAKE_WEBUI_EXISTS:-1}" != "1" ]] && exit 1
       # deploy.sh asks this twice with different formats: once for the image, once for
       # the replica count it has to put back.
       if [[ "$*" == *Replicas* ]]; then echo "${FAKE_REPLICAS:-1}"
@@ -116,9 +125,12 @@ case "$1 ${2:-}" in
         rollback) echo "ghcr.io/x/hidden-layer:probe-old@sha256:def|rollback_completed" > "$ROLL_STATE" ;;
         paused) echo "ghcr.io/x/hidden-layer:probe-new@sha256:abc|paused" > "$ROLL_STATE" ;;
       esac
+      [[ "$*" == *"--detach=true"* ]] && exit "${FAKE_WEBUI_ROLL_RC:-0}"
       exit "${FAKE_STACK_RC:-0}" ;;
   "run --rm")
-      if [[ "$*" == *"bin/render.py"* ]]; then
+      if [[ "$*" == *"bin/render.py"* && "$*" == *"HL_WEBUI_CORE_OK=1"* && "${FAKE_FLEET_WEBUI:-0}" == "1" ]]; then
+        printf '%s' '{"services":{"core":{"environment":{"HL_PG_HOST":"pg","HL_PG_PORT":"5432","HL_PG_DBNAME":"hl_probe","HL_PG_USER":"probe"}},"webui": {"image":"w"}}}'
+      elif [[ "$*" == *"bin/render.py"* ]]; then
         printf '%s' '{"services":{"core":{"environment":{"HL_PG_HOST":"pg","HL_PG_PORT":"5432","HL_PG_DBNAME":"hl_probe","HL_PG_USER":"probe"}}}}'
       elif [[ "$*" == *" db-plan"* ]]; then
         # A tag built before this change has NEITHER command. Typer answers an unknown
@@ -475,3 +487,33 @@ def test_a_near_full_disk_stops_the_deploy_before_it_pulls(rig):
     assert "refusing to pull" in done.stderr
     assert "bin/render.py" not in log
     assert "stack deploy" not in log
+
+
+def test_a_new_org_gets_the_fleet_webui_in_its_first_deploy(rig):
+    done, log = rig(FAKE_WEBUI_EXISTS=0, FAKE_FLEET_WEBUI=1, FAKE_LOGIN_CODES="404,200")
+    assert done.returncode == 0, done.stderr
+    assert "webui attached" in done.stdout
+    renders = [ln for ln in log.splitlines() if "bin/render.py" in ln]
+    assert "HL_WEBUI_CORE_OK=0" in renders[0] and "HL_WEBUI_CORE_OK=1" in renders[-1]
+    assert log.count("stack deploy") == 2
+
+
+def test_an_org_already_running_the_webui_rolls_once(rig):
+    done, log = rig(FAKE_FLEET_WEBUI=1)
+    assert done.returncode == 0, done.stderr
+    assert log.count("stack deploy") == 1
+    assert "login-options" not in log
+
+
+def test_a_core_without_the_console_route_stays_without_the_webui(rig):
+    done, log = rig(FAKE_WEBUI_EXISTS=0, FAKE_FLEET_WEBUI=1, FAKE_LOGIN_CODES="404")
+    assert done.returncode == 0, done.stderr
+    assert log.count("stack deploy") == 1
+    assert "webui attached" not in done.stdout
+
+
+def test_a_failed_webui_attach_does_not_fail_a_healthy_deploy(rig):
+    done, log = rig(FAKE_WEBUI_EXISTS=0, FAKE_FLEET_WEBUI=1, FAKE_LOGIN_CODES="404,200",
+                    FAKE_SMOKE_RC=0, FAKE_ROLLS="ok,ok", FAKE_WEBUI_ROLL_RC=1)
+    assert done.returncode == 0, done.stderr
+    assert "webui roll failed" in done.stderr
