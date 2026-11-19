@@ -80,6 +80,9 @@ ORG_SECRETS = {
     # Contabo API (never in secrets.enc); absent → no blob store, no HL_BLOB_BUCKET.
     "blob_access_key": "blob_access_key",
     "blob_secret_key": "blob_secret_key",
+    # Encrypts the managed Slack bot token at rest (urlsafe-base64, 32 bytes). Its presence
+    # is what turns managed Slack on for the org (_merge_env).
+    "resource_secret_key": "resource_secret_key",
 }
 # SHARED secrets (one value fleet-wide) — same target name, source is the shared secret.
 SHARED_SECRETS = {
@@ -157,6 +160,13 @@ def _merge_env(org: str, domain: str) -> dict[str, str]:
     # bucket and the app mounts no save_artifact rather than one that fails every call.
     if _has(f"{org}_blob_access_key"):
         env["HL_BLOB_BUCKET"] = f"hl-{org}"
+    # Managed Slack keeps each workspace's bot token in the encrypted resource store; a core
+    # with the flag on but no key refuses to boot, so without the org's key it stays off.
+    if _has(f"{org}_resource_secret_key"):
+        env.setdefault("HL_RESOURCE_SECRET_PROVIDER", "deployment")
+        env.setdefault("HL_RESOURCE_SECRET_ENCRYPT_IDS", '["channel:managed:slack"]')
+    else:
+        env["HL_SLACK_MANAGED_INSTALL_ENABLED"] = "false"
     return {k: str(v) for k, v in env.items()}
 
 

@@ -817,3 +817,18 @@ def test_base_toml_ships_a_fleet_webui_image():
 def test_webui_refuses_a_bad_flag_or_a_missing_image(monkeypatch, deploy, fleet):
     with pytest.raises(SystemExit, match="webui"):
         _render_with(monkeypatch, deploy=deploy, fleet=fleet)
+
+
+def test_managed_slack_follows_the_orgs_resource_key(monkeypatch):
+    """Managed Slack keeps bot tokens in the encrypted store: the org's key turns it on,
+    and an org without one boots with it off instead of failing closed."""
+    monkeypatch.setattr(render, "PRESENT", {"acme_resource_secret_key"})
+    defs, mounts = render._secret_defs("acme")
+    assert {"source": "acme_resource_secret_key", "target": "resource_secret_key"} in mounts
+    env = render._merge_env("acme", "olatech.ai")
+    assert env["HL_RESOURCE_SECRET_PROVIDER"] == "deployment"
+    assert env["HL_RESOURCE_SECRET_ENCRYPT_IDS"] == '["channel:managed:slack"]'
+    assert env.get("HL_SLACK_MANAGED_INSTALL_ENABLED") != "false"
+    other = render._merge_env("other", "olatech.ai")
+    assert other["HL_SLACK_MANAGED_INSTALL_ENABLED"] == "false"
+    assert "HL_RESOURCE_SECRET_PROVIDER" not in other
