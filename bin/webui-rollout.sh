@@ -12,16 +12,22 @@
 #      quietly shipped whatever base.toml / hl-entry.sh drift had piled up since that org's last
 #      deploy, restarted every core, and paid core's 240 s monitor each time (~85 min a release).
 #      Fleet config reaches cores through deploy.yml / bin/deploy.sh, not through a webui release.
-#      No fleet lock: it touches nothing but this org's webui service.
+#      An org whose spec already names the image is NOT taken on trust: a re-run after a failed
+#      canary would otherwise wave it through. Its update must have completed and its health
+#      must answer (else the rollout stops there); a paused/rolled-back update is forced again.
 #
 #   2. No sidecar yet and its core cannot serve one (defaulted webui, /api/login-options not 200)
 #      — skipped without touching anything. deploy.sh would render it without a webui anyway.
 #
 #   3. No sidecar yet but eligible (core answers 200, or the org sets [deploy].webui = true) —
 #      the FULL PATH: bin/deploy.sh at the org's CURRENT core image, because turning the sidecar
-#      on also moves the host's catch-all router off core. Takes the fleet lock per org with a
-#      short wait; an org whose lock is busy is deferred and retried once at the end (with
-#      deploy.sh's normal wait) instead of failing the whole release.
+#      on also moves the host's catch-all router off core.
+#
+# Both writing paths hold the fleet lock (bin/_flock.sh) for that one org: a core deploy that
+# rendered this org's stack before the new pin would otherwise re-apply the old webui image
+# right after we set the new one. The wait is short (HL_ROLLOUT_LOCK_WAIT); an org whose lock is
+# busy is deferred and retried once at the end with deploy.sh's normal wait, instead of one long
+# CD deploy failing the whole release.
 #
 # Canary order: sandbox, then acme, then everyone else alphabetically. The first failing org
 # stops the rollout (swarm's start-first rollback has already restored that org's sidecar);
@@ -30,7 +36,7 @@
 #   webui-rollout.sh                 # every provisioned org
 #   webui-rollout.sh sandbox acme    # just these
 #
-# Tunables: HL_ROLLOUT_LOCK_WAIT (default 120 s, full path only), HL_WEBUI_SMOKE_TRIES (24, 5 s apart).
+# Tunables: HL_ROLLOUT_LOCK_WAIT (default 120 s), HL_WEBUI_SMOKE_TRIES (24, 5 s apart).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$HERE"
@@ -49,20 +55,36 @@ _toml_str() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\([^\"]*\)\".*
 
 LOCK="${HL_FLEET_LOCK_DIR:-/opt/hl-fleet}/.fleet-op.lock"
 
-# fast_path <org> <image> <domain> — update the webui service in place; 0 = updated and healthy.
-fast_path() {
-  local org="$1" image="$2" domain="$3" spec state url i
-  docker service update --with-registry-auth --detach=false --quiet --image "$image" \
-    "${org}_webui" >/dev/null || true
-  IFS='|' read -r spec state < <(docker service inspect "${org}_webui" --format \
-    '{{.Spec.TaskTemplate.ContainerSpec.Image}}|{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}') || true
-  if [[ "$spec" != "$image" && "$spec" != "$image@"* ]] || [[ "$state" == rollback_* || "$state" == paused ]]; then
-    echo "FAILED: ${org}_webui is on ${spec:-<none>} (update ${state:-unknown}), not $image" >&2
-    docker service ps "${org}_webui" --no-trunc --format '  {{.Image}} {{.CurrentState}} {{.Error}}' \
-      2>/dev/null | head -5 >&2 || true
-    return 1
+# locked <wait> <cmd>... — run cmd holding the fleet lock. 75 = lock busy, nothing ran.
+# Children see HL_FLEET_LOCK_HELD, so deploy.sh does not try to take it again.
+locked() {
+  local wait="$1" rc=0; shift
+  if ! ( : >>"$LOCK" ) 2>/dev/null; then
+    "$@" || rc=$?   # cannot open the lock: run unlocked, as _flock.sh does (and deploy.sh warns)
+    return $(( rc ? 1 : 0 ))
   fi
-  url="https://${org}.${domain}/__webui/health"
+  exec 201>>"$LOCK"
+  if ! flock --wait "$wait" 201; then
+    exec 201>&-
+    echo "fleet lock busy for ${wait}s — deferring" >&2
+    return 75
+  fi
+  HL_FLEET_LOCK_HELD=1 "$@" || rc=$?
+  exec 201>&-
+  return $(( rc ? 1 : 0 ))
+}
+
+# webui_state <org> — "spec-image|update-state" of the org's webui service.
+webui_state() {
+  docker service inspect "${1}_webui" --format \
+    '{{.Spec.TaskTemplate.ContainerSpec.Image}}|{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}' \
+    2>/dev/null || true
+}
+
+on_image() { [[ "$1" == "$2" || "$1" == "$2@"* ]]; }
+
+smoke() {
+  local url="https://${1}.${2}/__webui/health" i
   echo "smoke: $url"
   for (( i = 0; i < ${HL_WEBUI_SMOKE_TRIES:-24}; i++ )); do
     curl -fsS --max-time 5 "$url" >/dev/null 2>&1 && { echo "healthy"; return 0; }
@@ -72,28 +94,56 @@ fast_path() {
   return 1
 }
 
-# full_path <org> <core-image> [wait] — bin/deploy.sh under the fleet lock taken HERE with a
-# short wait. 0 = deployed, 1 = failed, 75 = lock busy (deferred).
-full_path() {
-  local org="$1" core="$2" wait="${3:-${HL_ROLLOUT_LOCK_WAIT:-120}}" rc=0
-  if ! ( : >>"$LOCK" ) 2>/dev/null; then
-    "$HERE/bin/deploy.sh" "$org" "$core" || rc=$?   # deploy.sh warns and runs unlocked
-    return $(( rc ? 1 : 0 ))
+# fast_path <org> <image> <domain> — make the webui service run <image>, healthy. Re-checks the
+# state under the lock: a concurrent op may have changed it since the loop looked.
+fast_path() {
+  local org="$1" image="$2" domain="$3" spec state force=()
+  IFS='|' read -r spec state < <(webui_state "$org") || true
+  if ! on_image "$spec" "$image" || [[ "$state" == paused || "$state" == rollback_* ]]; then
+    # Same image but a paused/rolled-back update: re-applying the spec is a no-op, so force.
+    on_image "$spec" "$image" && force=(--force)
+    docker service update --with-registry-auth --detach=false --quiet "${force[@]}" \
+      --image "$image" "${org}_webui" >/dev/null || true
+    IFS='|' read -r spec state < <(webui_state "$org") || true
   fi
-  exec 201>>"$LOCK"
-  if ! flock --wait "$wait" 201; then
-    exec 201>&-
-    echo "fleet lock busy for ${wait}s — deferring $org"
-    return 75
+  if ! on_image "$spec" "$image" || [[ "$state" == paused || "$state" == rollback_* ]]; then
+    echo "FAILED: ${org}_webui is on ${spec:-<none>} (update ${state:-unknown}), not $image" >&2
+    docker service ps "${org}_webui" --no-trunc --format '  {{.Image}} {{.CurrentState}} {{.Error}}' \
+      2>/dev/null | head -5 >&2 || true
+    return 1
   fi
-  HL_FLEET_LOCK_HELD=1 "$HERE/bin/deploy.sh" "$org" "$core" || rc=$?
-  exec 201>&-
-  return $(( rc ? 1 : 0 ))
+  smoke "$org" "$domain"
 }
 
 fleet_image="$(_toml_str webui_image base.toml)"
 fleet_domain="$(_toml_str domain base.toml)"
-updated=() current=() enabled=() skipped=() deferred=() failed=""
+updated=() current=() enabled=() skipped=() deferred=() still=() failed=""
+
+# record <kind> <org> <rc> — file one attempt's outcome. 1 = stop the rollout.
+record() {
+  local kind="$1" org="$2" rc="$3"
+  case "$rc" in
+    0)  if [[ "$kind" == fast ]]; then updated+=("$org")
+        # deploy.sh renders without the sidecar if the core gate failed by the time it ran.
+        elif docker service inspect "${org}_webui" >/dev/null 2>&1; then enabled+=("$org")
+        else skipped+=("$org(core-too-old)"); fi ;;
+    75) return 75 ;;
+    *)  failed="$org"; return 1 ;;
+  esac
+}
+
+# attempt <kind> <org> <arg> <domain> <wait> — one locked try of the fast or full path.
+attempt() {
+  local kind="$1" org="$2" arg="$3" domain="$4" wait="$5" rc=0
+  echo "::group::webui rollout ($kind): $org → $arg"
+  if [[ "$kind" == fast ]]; then
+    locked "$wait" fast_path "$org" "$arg" "$domain" || rc=$?
+  else
+    locked "$wait" "$HERE/bin/deploy.sh" "$org" "$arg" || rc=$?
+  fi
+  echo "::endgroup::"
+  record "$kind" "$org" "$rc"
+}
 
 for org in "${orgs[@]}"; do
   cfg="orgs/$org/config.toml"
@@ -109,17 +159,19 @@ for org in "${orgs[@]}"; do
   image="$(_toml_str webui_image "$cfg")"; image="${image:-$fleet_image}"
   domain="$(_toml_str domain "$cfg")"; domain="${domain:-$fleet_domain}"
 
-  have="$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' \
-            "${org}_webui" 2>/dev/null || true)"
+  IFS='|' read -r have state < <(webui_state "$org") || true
   if [[ -n "$have" ]]; then
-    if [[ "$have" == "$image" || "$have" == "$image@"* ]]; then
-      current+=("$org"); continue
+    # Already on the image with a finished update: no write, so no lock — but it must be healthy
+    # before the rollout moves past it (a failed canary must not pass on a re-run).
+    if on_image "$have" "$image" && [[ "$state" != paused && "$state" != rollback_* ]]; then
+      if smoke "$org" "$domain" >/dev/null; then current+=("$org"); continue; fi
+      echo "FAILED: $org is on $image but unhealthy" >&2
+      failed="$org"; break
     fi
-    echo "::group::webui rollout (fast): $org → $image"
-    if fast_path "$org" "$image" "$domain"; then
-      echo "::endgroup::"; updated+=("$org"); continue
-    fi
-    echo "::endgroup::"; failed="$org"; break
+    rc=0; attempt fast "$org" "$image" "$domain" "${HL_ROLLOUT_LOCK_WAIT:-120}" || rc=$?
+    (( rc == 75 )) && { deferred+=("fast|$org|$image|$domain"); continue; }
+    (( rc == 0 )) && continue
+    break
   fi
 
   # No sidecar yet. A defaulted webui needs a core that serves the console's API; an org's own
@@ -129,30 +181,19 @@ for org in "${orgs[@]}"; do
                "https://${org}.${domain}/api/login-options" 2>/dev/null)" != "200" ]]; then
     skipped+=("$org(core-too-old)"); continue
   fi
-  echo "::group::webui rollout (enable): $org @ $core"
-  rc=0; full_path "$org" "$core" || rc=$?
-  echo "::endgroup::"
-  case "$rc" in
-    0)  if docker service inspect "${org}_webui" >/dev/null 2>&1; then enabled+=("$org")
-        else skipped+=("$org(core-too-old)"); fi ;;
-    75) deferred+=("$org:$core") ;;
-    *)  failed="$org"; break ;;
-  esac
+  rc=0; attempt full "$org" "$core" "$domain" "${HL_ROLLOUT_LOCK_WAIT:-120}" || rc=$?
+  (( rc == 75 )) && { deferred+=("full|$org|$core|$domain"); continue; }
+  (( rc == 0 )) && continue
+  break
 done
 
 # Orgs whose lock was busy: one more try each, with deploy.sh's full wait.
-still=()
 if [[ -z "$failed" ]]; then
   for entry in "${deferred[@]}"; do
-    org="${entry%%:*}" core="${entry#*:}"
-    echo "::group::webui rollout (enable, retry): $org @ $core"
-    rc=0; full_path "$org" "$core" "${HL_FLEET_LOCK_WAIT:-900}" || rc=$?
-    echo "::endgroup::"
-    case "$rc" in
-      0)  enabled+=("$org") ;;
-      75) still+=("$org") ;;
-      *)  failed="$org"; break ;;
-    esac
+    IFS='|' read -r kind org arg domain <<<"$entry"
+    rc=0; attempt "$kind" "$org" "$arg" "$domain" "${HL_FLEET_LOCK_WAIT:-900}" || rc=$?
+    (( rc == 75 )) && { still+=("$org"); continue; }
+    (( rc == 0 )) || break
   done
 fi
 

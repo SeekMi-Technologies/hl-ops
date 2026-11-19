@@ -68,6 +68,7 @@ case "$1 $2" in
     org="${svc%_webui}"
     if [[ " ${FAKE_ROLLBACK:-} " == *" $org "* ]]; then echo rollback_completed > "$f.status"
     else
+      [[ "$*" == *--force* ]] && echo forced >> "$CALLS"
       while (( $# )); do [[ "$1" == --image ]] && { echo "$2@sha256:abc" > "$f"; }; shift; done
       echo completed > "$f.status"
     fi ;;
@@ -183,10 +184,11 @@ def test_a_busy_lock_defers_the_org_instead_of_failing_the_release(rig):
         done, log = rig(FAKE_NEW_CORES="freya", HL_ROLLOUT_LOCK_WAIT=0, HL_FLEET_LOCK_WAIT=0)
     finally:
         holder.kill()
-    # zeta, after freya in the loop, still got its fast-path update.
-    assert "zeta_webui" in log and "service update" in log
-    assert "deploy.sh freya" not in log
-    assert "DEFERRED: freya" in done.stderr
+    # freya's busy lock did not stop the loop: zeta was reached too (and also deferred, since
+    # the fast path takes the same lock). Nothing was written while the lock was held.
+    assert "zeta_webui" in log
+    assert "service update" not in log and "deploy.sh freya" not in log
+    assert "DEFERRED: freya zeta" in done.stderr
     assert done.returncode == 1
 
 
@@ -197,3 +199,55 @@ def test_a_failed_full_deploy_stops_the_rollout(rig):
     assert done.returncode == 1
     assert "FAILED:   freya" in done.stderr
     assert "zeta_webui" not in log
+
+
+def test_a_rerun_does_not_wave_through_an_unhealthy_canary(rig):
+    """Codex/Devin on #192: spec already on the image is not proof it works."""
+    rig.org("sandbox", webui=f"{NEW}@sha256:abc")
+    rig.org("zeta", webui=OLD)
+    done, log = rig(FAKE_UNHEALTHY="sandbox", HL_WEBUI_SMOKE_TRIES=2)
+    assert done.returncode == 1
+    assert "FAILED:   sandbox" in done.stderr
+    assert "zeta_webui" not in log
+
+
+def test_a_paused_update_on_the_right_image_is_forced(rig):
+    rig.org("sandbox", webui=f"{NEW}@sha256:abc")
+    (rig.state / "sandbox_webui.status").write_text("paused", encoding="utf-8")
+    done, log = rig()
+    assert done.returncode == 0, done.stderr
+    assert "forced" in log
+    assert "updated:  sandbox" in done.stdout
+
+
+def test_the_fast_path_runs_under_the_fleet_lock(rig):
+    """A core deploy that rendered the old webui pin must not re-apply it over ours."""
+    rig.org("sandbox", webui=OLD)
+    rig.lock.touch()
+    holder = subprocess.Popen(["flock", str(rig.lock), "sleep", "30"])
+    try:
+        import time
+        time.sleep(0.3)
+        done, log = rig(HL_ROLLOUT_LOCK_WAIT=0, HL_FLEET_LOCK_WAIT=0)
+    finally:
+        holder.kill()
+    assert "service update" not in log
+    assert "DEFERRED: sandbox" in done.stderr
+    assert done.returncode == 1
+
+
+def test_a_deferred_enable_that_lost_its_gate_is_not_reported_enabled(rig):
+    """deploy.sh re-probes; if the core stopped qualifying it renders no sidecar."""
+    rig.org("freya")
+    rig.lock.touch()
+    holder = subprocess.Popen(["flock", str(rig.lock), "sleep", "1"])
+    try:
+        import time
+        time.sleep(0.3)
+        done, log = rig(FAKE_NEW_CORES="freya", HL_ROLLOUT_LOCK_WAIT=0, HL_FLEET_LOCK_WAIT=5)
+    finally:
+        holder.kill()
+    assert done.returncode == 0, done.stderr
+    assert "deploy.sh freya" in log
+    assert "freya(core-too-old)" in done.stdout
+    assert "enabled:  none" in done.stdout
