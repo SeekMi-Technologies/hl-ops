@@ -293,6 +293,34 @@ for attempt in $(seq 1 "$attempts"); do
   exit 1
 done
 
+# The webui gate above probes the core that was running BEFORE this roll. A brand-new org has
+# none, so its first deploy always rolled without the fleet webui and needed a second deploy.
+# Once this deploy's core is healthy, re-run the gate and attach the webui in the same deploy.
+# The re-roll leaves core untouched (same image, same spec); a webui that will not come up is
+# reported but does not fail a deploy whose core is healthy.
+attach_fleet_webui() {
+  (( WEBUI_CORE_OK == 0 )) || return 0
+  [[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
+        "https://${ORG}.${DOMAIN}/api/login-options" 2>/dev/null)" == "200" ]] || return 0
+  local spec rollback_env=()
+  (( downtime == 1 )) && rollback_env=(-e HL_DEPLOY_NO_ROLLBACK=1)
+  spec="$(docker run --rm -e HL_PRESENT_SECRETS="$PRESENT_SECRETS" \
+    ${rollback_env[@]+"${rollback_env[@]}"} -e HL_WEBUI_CORE_OK=1 \
+    -v "$HERE":/ops:ro -w /ops --entrypoint python3 "$IMAGE_TAG" \
+    bin/render.py "$ORG" "$IMAGE_TAG")"
+  printf '%s' "$spec" | grep -q '"webui": {' || return 0
+  echo "core now serves /api/login-options: attaching the fleet webui"
+  printf '%s' "$spec" \
+    | docker stack deploy --with-registry-auth --detach=false --prune -c - "$ORG"
+  for _ in $(seq 1 30); do
+    if curl -fsS --max-time 5 "https://${ORG}.${DOMAIN}/__webui/health" >/dev/null 2>&1; then
+      echo "webui attached"; return 0
+    fi
+    sleep 5
+  done
+  echo "WARNING: webui never answered /__webui/health; core is healthy, redeploy to retry" >&2
+}
+
 # Smoke: readiness must include the org's operational Postgres connection. /healthz is
 # dependency-free liveness and can stay green while every authenticated route is blocked.
 url="https://${ORG}.${DOMAIN}/readyz"
@@ -307,7 +335,9 @@ fi
 for i in $(seq 1 30); do
   if curl -fsS --max-time 5 "$url" >/dev/null 2>&1 \
       && { [[ -z "$webui_url" ]] || curl -fsS --max-time 5 "$webui_url" >/dev/null 2>&1; }; then
-    echo "healthy"; exit 0
+    echo "healthy"
+    attach_fleet_webui
+    exit 0
   fi
   sleep 5
 done
