@@ -82,11 +82,19 @@ case "$1 ${2:-}" in
   "secret inspect") [[ "${FAKE_BLOB_SECRET:-1}" == "1" ]] || exit 1 ;;
   "ps -q") echo "${FAKE_FLEETBOT:-}" ;;
   # Images earlier deploys left behind: one stale, this deploy's own, the pinned embedder.
+  # Plus a digest-pulled one (no tag, so `<none>`) that another org's core may be running.
   "image ls") printf '%s\n' "ghcr.io/x/hidden-layer:probe-stale aaa" \
-      "ghcr.io/x/hidden-layer:probe-new bbb" "ghcr.io/probe/hl:pinned ccc" ;;
+      "ghcr.io/x/hidden-layer:probe-new bbb" "ghcr.io/probe/hl:pinned ccc" \
+      "ghcr.io/x/hidden-layer:<none> ddd" ;;
+  "image inspect") [[ "$*" == *"@sha256:ddd"* ]] && echo ddd ;;
+  # Other services in the swarm (empty unless a test sets them).
+  "service ls") echo "${FAKE_SERVICE_IDS:-}" ;;
   "cp "*) exit "${FAKE_CP_RC:-0}" ;;
   "exec -e") exit "${FAKE_ENSURE_RC:-0}" ;;
   "service inspect")
+      # _disk.sh asking which images the swarm's services run (spec image, digest included).
+      if [[ -n "${FAKE_SERVICE_IDS:-}" && "$*" == *"ContainerSpec.Image}}" ]]; then
+        echo "${FAKE_SERVICE_IMAGE:-}"; exit 0; fi
       [[ "${FAKE_SERVICE_EXISTS:-1}" == "1" ]] || exit 1
       # deploy.sh asks this twice with different formats: once for the image, once for
       # the replica count it has to put back.
@@ -443,6 +451,22 @@ def test_stale_app_images_are_pruned_but_not_this_deploys_or_the_embedders(rig):
     assert "docker image rm ghcr.io/probe/hl:pinned" not in log
     prune, render = _order(log, "docker image rm", "bin/render.py")
     assert prune < render
+
+
+def test_an_image_another_orgs_service_runs_is_kept_even_without_a_tag(rig):
+    """Digest-pulled images list as `<none>`. Matching keeps by name used to delete them —
+    including the image the next org's deploy was about to run, so every org re-pulled."""
+    done, log = rig(FAKE_SERVICE_IDS="svc1",
+                    FAKE_SERVICE_IMAGE="ghcr.io/x/hidden-layer:other@sha256:ddd")
+    assert done.returncode == 0, done.stderr
+    assert "docker image rm ddd" not in log
+    assert "docker image rm ghcr.io/x/hidden-layer:probe-stale" in log
+
+
+def test_an_untagged_image_no_service_runs_is_still_pruned(rig):
+    done, log = rig()
+    assert done.returncode == 0, done.stderr
+    assert "docker image rm ddd" in log
 
 
 def test_a_near_full_disk_stops_the_deploy_before_it_pulls(rig):
