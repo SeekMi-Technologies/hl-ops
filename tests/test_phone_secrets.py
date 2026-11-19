@@ -74,7 +74,8 @@ def test_existing_orgs_are_not_touched_by_the_phone_secret():
 
 def test_new_org_keeps_phone_disabled_until_an_operator_adds_a_token():
     plaintext = orggen.SECRETS_TEMPLATE.format(
-        jwt_secret="jwt", pg_password="pg", admin_email="owner@example.com", admin_password="admin"
+        jwt_secret="jwt", resource_secret_key="key", pg_password="pg",
+        admin_email="owner@example.com", admin_password="admin",
     )
     assert "twilio_auth_token=\n" in plaintext
 
