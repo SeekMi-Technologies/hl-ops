@@ -182,6 +182,9 @@ def _secret_defs(
         defs[name] = {"external": True}
         mounts.append({"source": name, "target": target})
     google_smtp = all(_has(k) for k in GOOGLE_SMTP)
+    # The Slack client id and secret are one app's pair: an org that brings either keeps
+    # its own app, never half of the official one.
+    org_slack = any(m["target"].startswith("slack_client_") for m in mounts)
     for key, target in SHARED_SECRETS.items():
         if only_targets is not None and target not in only_targets:
             continue
@@ -191,10 +194,7 @@ def _secret_defs(
             continue
         if any(m["target"] == target for m in mounts):  # the org's own value wins
             continue
-        # The Slack client id and secret are one app's pair: an org that brings either keeps
-        # its own app, never half of the official one.
-        if target.startswith("slack_client_") and any(
-                m["target"].startswith("slack_client_") for m in mounts):
+        if org_slack and target.startswith("slack_client_"):
             continue
         defs[key] = {"external": True}
         mounts.append({"source": key, "target": target})
