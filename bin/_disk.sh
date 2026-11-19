@@ -15,22 +15,42 @@
 # to prune).
 HL_APP_IMAGE_REPO="${HL_APP_IMAGE_REPO:-ghcr.io/seekmi-technologies/hidden-layer}"
 
-# hl_prune_app_images <keep-ref>... — remove every app image except the ones named and
-# base.toml's pinned embedder image. Plain `docker image rm` (no -f): an image any
-# container uses, running or stopped, is refused by the daemon and simply stays.
+# hl_prune_app_images <keep-ref>... — remove every app image except the ones named,
+# base.toml's pinned embedder image, and every image a swarm service is currently set to run.
+# Kept by image ID, not by name: an image pulled by digest (`repo:tag@sha256:…`, which is how
+# deploy.sh and swarm reference them) lists as `repo:<none>`, so a name match never kept it —
+# every deploy deleted the very image it was about to run, and every org re-pulled ~1.3 GB
+# even when the previous org had just pulled the same one. Keeping what services use bounds
+# the set at one image per distinct core tag in the fleet (layers are shared).
+# Plain `docker image rm` (no -f): an image any container uses is refused and simply stays.
 hl_prune_app_images() {
-  local here keep ref id embedder
+  local here ref id embedder keep_ids="" k
   here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   embedder="$(sed -n 's/^[[:space:]]*embedder_image[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' \
     "$here/base.toml" 2>/dev/null | head -1)"
-  keep=" $* $embedder "
+  local -a keep=("$@" "$embedder")
+  # The SPEC image (`service ls` drops the digest, and a digest-pulled image has no tag).
+  local services
+  services="$(docker service ls -q 2>/dev/null || true)"
+  if [[ -n "$services" ]]; then
+    # shellcheck disable=SC2086 # service IDs, deliberately split
+    while read -r k; do [[ -n "$k" ]] && keep+=("$k"); done < <(docker service inspect $services \
+      --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' 2>/dev/null || true)
+  fi
+  for k in "${keep[@]}"; do
+    [[ -n "$k" ]] || continue
+    id="$(docker image inspect --format '{{.Id}}' "$k" 2>/dev/null || true)"
+    [[ -n "$id" ]] && keep_ids+=" $id"
+  done
+  keep_ids+=" "
+  local keep_refs=" ${keep[*]} "
   while read -r ref id; do
     [[ -n "$ref" ]] || continue
-    [[ "$keep" == *" $ref "* ]] && continue
+    [[ "$keep_refs" == *" $ref "* || "$keep_ids" == *" $id "* ]] && continue
     # An untagged layer set has no name to keep or remove by — use its id.
     [[ "$ref" == *":<none>" ]] && ref="$id"
     docker image rm "$ref" >/dev/null 2>&1 && echo "pruned $ref" || true
-  done < <(docker image ls --format '{{.Repository}}:{{.Tag}} {{.ID}}' "$HL_APP_IMAGE_REPO" 2>/dev/null)
+  done < <(docker image ls --no-trunc --format '{{.Repository}}:{{.Tag}} {{.ID}}' "$HL_APP_IMAGE_REPO" 2>/dev/null)
 }
 
 # hl_disk_preflight <keep-ref>... — prune, then exit 1 when / still has under

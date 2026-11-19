@@ -4,8 +4,11 @@ name: webui release
 # ghcr.io/seekmi-technologies/stevin-webui:main-<sha7> on every main push and dispatches
 # `webui-release` here with that tag. This workflow:
 #   1. pins it as base.toml [fleet].webui_image (one commit to main — the audit trail),
-#   2. redeploys the fleet on the manager with bin/webui-rollout.sh: every provisioned org at
-#      its CURRENT core image, sandbox → acme → the rest, stopping at the first unhealthy org.
+#   2. rolls the fleet on the manager with bin/webui-rollout.sh, sandbox → acme → the rest,
+#      stopping at the first unhealthy org. An org already on the sidecar only gets its webui
+#      service's image swapped (seconds; core untouched). An org without one is skipped unless
+#      its core now serves /api/login-options, which gets a full bin/deploy.sh at its CURRENT
+#      core image to turn the sidecar on.
 # Run it by hand (workflow_dispatch) to roll back: pass an older main-<sha7> tag.
 # Orgs opt out with [deploy].webui = false; orgs on a core older than main-a557b51 are skipped
 # by deploy.sh's /api/login-options gate until their core is upgraded.
@@ -35,8 +38,9 @@ jobs:
   release:
     runs-on: ubuntu-latest
     environment: production
-    # One org's deploy.sh can wait 900 s on the fleet flock plus a roll window; the fleet is ~16.
-    timeout-minutes: 240
+    # The fast path is ~1 min per org. A full deploy.sh (an org turning the sidecar on) can
+    # wait out the fleet flock plus core's roll window; those are rare and retried once.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:

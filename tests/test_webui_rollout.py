@@ -1,0 +1,253 @@
+"""bin/webui-rollout.sh: which orgs get the fast path, which get deploy.sh, which are left alone.
+
+A webui release used to run the full bin/deploy.sh for every org. That re-rendered core too,
+so every release restarted every core (shipping unrelated base.toml drift) and paid core's
+240 s monitor per org — ~85 min for the fleet. These tests pin the cheap behaviour: an org
+already on the sidecar only gets `docker service update --image` on its webui service.
+
+Fakes for docker/curl/deploy.sh on PATH; swarm state is one file per service.
+"""
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+NEW = "ghcr.io/x/webui:main-new"
+OLD = "ghcr.io/x/webui:main-old"
+
+
+def _exe(path: Path, body: str) -> None:
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+
+
+@pytest.fixture
+def rig(tmp_path):
+    repo = tmp_path / "hl-ops"
+    (repo / "bin").mkdir(parents=True)
+    shutil.copy(ROOT / "bin" / "webui-rollout.sh", repo / "bin" / "webui-rollout.sh")
+    (repo / "base.toml").write_text(
+        f'[fleet]\ndomain = "example.test"\nwebui = true\nwebui_image = "{NEW}"\n',
+        encoding="utf-8")
+    calls = tmp_path / "calls.log"
+    calls.write_text("", encoding="utf-8")
+    state = tmp_path / "swarm"
+    state.mkdir()
+
+    # deploy.sh stub: records the call and whether it ran under the rollout's lock.
+    _exe(repo / "bin" / "deploy.sh",
+         '#!/usr/bin/env bash\necho "deploy.sh $* held=${HL_FLEET_LOCK_HELD:-}" >> "$CALLS"\n'
+         'exit "${FAKE_DEPLOY_RC:-0}"\n')
+
+    bindir = tmp_path / "fakebin"
+    bindir.mkdir()
+    _exe(bindir / "sleep", "#!/usr/bin/env bash\nexit 0\n")
+    # login-options answers 200 only for orgs listed in FAKE_NEW_CORES.
+    _exe(bindir / "curl", '''#!/usr/bin/env bash
+echo "curl $*" >> "$CALLS"
+url="${@: -1}"; host="${url#https://}"; org="${host%%.*}"
+if [[ "$url" == */api/login-options ]]; then
+  [[ " ${FAKE_NEW_CORES:-} " == *" $org "* ]] && echo 200 || echo 404; exit 0
+fi
+[[ " ${FAKE_UNHEALTHY:-} " == *" $org "* ]] && exit 22
+exit 0
+''')
+    _exe(bindir / "docker", '''#!/usr/bin/env bash
+echo "docker $*" >> "$CALLS"
+svc=""; for a in "$@"; do [[ "$a" == *_core || "$a" == *_webui ]] && svc="$a"; done
+f="$SWARM/$svc"
+case "$1 $2" in
+  "service inspect")
+    [[ -f "$f" ]] || exit 1
+    if [[ "$*" == *UpdateStatus* ]]; then echo "$(cat "$f")|$(cat "$f.status" 2>/dev/null)"
+    else cat "$f"; fi ;;
+  "service update")
+    org="${svc%_webui}"
+    if [[ " ${FAKE_ROLLBACK:-} " == *" $org "* ]]; then echo rollback_completed > "$f.status"
+    else
+      [[ "$*" == *--force* ]] && echo forced >> "$CALLS"
+      while (( $# )); do [[ "$1" == --image ]] && { echo "$2@sha256:abc" > "$f"; }; shift; done
+      echo completed > "$f.status"
+    fi ;;
+  "service ps") ;;
+esac
+exit 0
+''')
+
+    def org(name, core="ghcr.io/x/hl:main-1", webui=None, config="[deploy]\n"):
+        d = repo / "orgs" / name
+        d.mkdir(parents=True)
+        (d / "config.toml").write_text(config, encoding="utf-8")
+        if core:
+            (state / f"{name}_core").write_text(core, encoding="utf-8")
+        if webui:
+            (state / f"{name}_webui").write_text(webui, encoding="utf-8")
+
+    def run(*args, **env):
+        done = subprocess.run(
+            ["bash", str(repo / "bin" / "webui-rollout.sh"), *args],
+            cwd=repo, capture_output=True, text=True,
+            env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}",
+                 "CALLS": str(calls), "SWARM": str(state),
+                 "HL_FLEET_LOCK_DIR": str(tmp_path),
+                 **{k: str(v) for k, v in env.items()}},
+        )
+        return done, calls.read_text(encoding="utf-8")
+
+    run.org = org
+    run.state = state
+    run.lock = tmp_path / ".fleet-op.lock"
+    return run
+
+
+def test_an_org_on_the_sidecar_only_gets_its_webui_image_swapped(rig):
+    rig.org("sandbox", webui=OLD)
+    done, log = rig()
+    assert done.returncode == 0, done.stderr
+    assert f"docker service update --with-registry-auth --detach=false --quiet --image {NEW} sandbox_webui" in log
+    assert "deploy.sh" not in log
+    assert "sandbox_core" not in log.replace("service inspect --format {{ (index .Spec.TaskTemplate.ContainerSpec.Image) }} sandbox_core", "")
+    assert "https://sandbox.example.test/__webui/health" in log
+    assert "updated:  sandbox" in done.stdout
+
+
+def test_an_org_already_on_the_image_is_not_touched(rig):
+    rig.org("sandbox", webui=f"{NEW}@sha256:abc")
+    done, log = rig()
+    assert done.returncode == 0, done.stderr
+    assert "service update" not in log
+    assert "current:  sandbox" in done.stdout
+
+
+def test_an_old_core_without_the_sidecar_is_skipped_without_a_deploy(rig):
+    rig.org("dkuios")
+    done, log = rig()
+    assert done.returncode == 0, done.stderr
+    assert "deploy.sh" not in log
+    assert "dkuios(core-too-old)" in done.stdout
+
+
+def test_a_newly_eligible_core_gets_the_full_deploy_under_the_lock(rig):
+    rig.org("freya", core="ghcr.io/x/hl:main-2@sha256:def")
+    done, log = rig(FAKE_NEW_CORES="freya")
+    assert done.returncode == 0, done.stderr
+    assert "deploy.sh freya ghcr.io/x/hl:main-2@sha256:def held=1" in log
+
+
+def test_an_explicit_webui_true_org_is_deployed_without_the_probe(rig):
+    rig.org("acme", config="[deploy]\nwebui = true\n")
+    done, log = rig()
+    assert done.returncode == 0, done.stderr
+    assert "api/login-options" not in log
+    assert "deploy.sh acme" in log
+
+
+def test_opted_out_and_unprovisioned_orgs_are_skipped(rig):
+    rig.org("amy", core=None)
+    rig.org("elise", config="[deploy]\nwebui = false\n")
+    done, log = rig()
+    assert done.returncode == 0, done.stderr
+    assert "amy(not-provisioned)" in done.stdout
+    assert "elise(opted-out)" in done.stdout
+    assert "service update" not in log and "deploy.sh" not in log
+
+
+def test_a_rolled_back_webui_stops_the_rollout(rig):
+    rig.org("sandbox", webui=OLD)
+    rig.org("zeta", webui=OLD)
+    done, log = rig(FAKE_ROLLBACK="sandbox")
+    assert done.returncode == 1
+    assert "FAILED:   sandbox" in done.stderr
+    assert "zeta_webui" not in log
+
+
+def test_an_unhealthy_webui_stops_the_rollout(rig):
+    rig.org("sandbox", webui=OLD)
+    rig.org("zeta", webui=OLD)
+    done, log = rig(FAKE_UNHEALTHY="sandbox", HL_WEBUI_SMOKE_TRIES=2)
+    assert done.returncode == 1
+    assert "zeta_webui" not in log
+
+
+def test_a_busy_lock_defers_the_org_instead_of_failing_the_release(rig):
+    """2026-11-19: one CD deploy held the lock 900 s and killed the whole release mid-fleet."""
+    rig.org("freya")
+    rig.org("zeta", webui=OLD)
+    rig.lock.touch()
+    holder = subprocess.Popen(["flock", str(rig.lock), "sleep", "30"])
+    try:
+        import time
+        time.sleep(0.3)
+        done, log = rig(FAKE_NEW_CORES="freya", HL_ROLLOUT_LOCK_WAIT=0, HL_FLEET_LOCK_WAIT=0)
+    finally:
+        holder.kill()
+    # freya's busy lock did not stop the loop: zeta was reached too (and also deferred, since
+    # the fast path takes the same lock). Nothing was written while the lock was held.
+    assert "zeta_webui" in log
+    assert "service update" not in log and "deploy.sh freya" not in log
+    assert "DEFERRED: freya zeta" in done.stderr
+    assert done.returncode == 1
+
+
+def test_a_failed_full_deploy_stops_the_rollout(rig):
+    rig.org("freya")
+    rig.org("zeta", webui=OLD)
+    done, log = rig(FAKE_NEW_CORES="freya", FAKE_DEPLOY_RC=1)
+    assert done.returncode == 1
+    assert "FAILED:   freya" in done.stderr
+    assert "zeta_webui" not in log
+
+
+def test_a_rerun_does_not_wave_through_an_unhealthy_canary(rig):
+    """Codex/Devin on #192: spec already on the image is not proof it works."""
+    rig.org("sandbox", webui=f"{NEW}@sha256:abc")
+    rig.org("zeta", webui=OLD)
+    done, log = rig(FAKE_UNHEALTHY="sandbox", HL_WEBUI_SMOKE_TRIES=2)
+    assert done.returncode == 1
+    assert "FAILED:   sandbox" in done.stderr
+    assert "zeta_webui" not in log
+
+
+def test_a_paused_update_on_the_right_image_is_forced(rig):
+    rig.org("sandbox", webui=f"{NEW}@sha256:abc")
+    (rig.state / "sandbox_webui.status").write_text("paused", encoding="utf-8")
+    done, log = rig()
+    assert done.returncode == 0, done.stderr
+    assert "forced" in log
+    assert "updated:  sandbox" in done.stdout
+
+
+def test_the_fast_path_runs_under_the_fleet_lock(rig):
+    """A core deploy that rendered the old webui pin must not re-apply it over ours."""
+    rig.org("sandbox", webui=OLD)
+    rig.lock.touch()
+    holder = subprocess.Popen(["flock", str(rig.lock), "sleep", "30"])
+    try:
+        import time
+        time.sleep(0.3)
+        done, log = rig(HL_ROLLOUT_LOCK_WAIT=0, HL_FLEET_LOCK_WAIT=0)
+    finally:
+        holder.kill()
+    assert "service update" not in log
+    assert "DEFERRED: sandbox" in done.stderr
+    assert done.returncode == 1
+
+
+def test_a_deferred_enable_that_lost_its_gate_is_not_reported_enabled(rig):
+    """deploy.sh re-probes; if the core stopped qualifying it renders no sidecar."""
+    rig.org("freya")
+    rig.lock.touch()
+    holder = subprocess.Popen(["flock", str(rig.lock), "sleep", "1"])
+    try:
+        import time
+        time.sleep(0.3)
+        done, log = rig(FAKE_NEW_CORES="freya", HL_ROLLOUT_LOCK_WAIT=0, HL_FLEET_LOCK_WAIT=5)
+    finally:
+        holder.kill()
+    assert done.returncode == 0, done.stderr
+    assert "deploy.sh freya" in log
+    assert "freya(core-too-old)" in done.stdout
+    assert "enabled:  none" in done.stdout

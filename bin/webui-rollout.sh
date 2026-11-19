@@ -3,21 +3,40 @@
 # .github/workflows/webui-release.yml, run on the swarm manager after that workflow has
 # committed the new tag.
 #
-# Each org is redeployed with bin/deploy.sh at its CURRENT running core image (digest kept,
-# exactly as deploy.yml's config-push path does), so core is untouched — swarm only rolls the
-# services whose spec changed, i.e. the webui sidecar — and what runs always equals what git
-# renders. deploy.sh also owns the core-version gate for the fleet-default webui and smoke-tests
-# /__webui/health, so a broken build fails here instead of quietly serving.
+# Three kinds of org, three costs:
+#
+#   1. Already runs the sidecar (${org}_webui exists) — the FAST PATH. Only the webui image
+#      changed, so only the webui service is updated: `docker service update --image`, swarm's
+#      30 s monitor, then /__webui/health. Core is not re-rendered and not restarted. This used
+#      to be a full bin/deploy.sh per org, which also re-rendered core — so every webui release
+#      quietly shipped whatever base.toml / hl-entry.sh drift had piled up since that org's last
+#      deploy, restarted every core, and paid core's 240 s monitor each time (~85 min a release).
+#      Fleet config reaches cores through deploy.yml / bin/deploy.sh, not through a webui release.
+#      An org whose spec already names the image is NOT taken on trust: a re-run after a failed
+#      canary would otherwise wave it through. Its update must have completed and its health
+#      must answer (else the rollout stops there); a paused/rolled-back update is forced again.
+#
+#   2. No sidecar yet and its core cannot serve one (defaulted webui, /api/login-options not 200)
+#      — skipped without touching anything. deploy.sh would render it without a webui anyway.
+#
+#   3. No sidecar yet but eligible (core answers 200, or the org sets [deploy].webui = true) —
+#      the FULL PATH: bin/deploy.sh at the org's CURRENT core image, because turning the sidecar
+#      on also moves the host's catch-all router off core.
+#
+# Both writing paths hold the fleet lock (bin/_flock.sh) for that one org: a core deploy that
+# rendered this org's stack before the new pin would otherwise re-apply the old webui image
+# right after we set the new one. The wait is short (HL_ROLLOUT_LOCK_WAIT); an org whose lock is
+# busy is deferred and retried once at the end with deploy.sh's normal wait, instead of one long
+# CD deploy failing the whole release.
 #
 # Canary order: sandbox, then acme, then everyone else alphabetically. The first failing org
 # stops the rollout (swarm's start-first rollback has already restored that org's sidecar);
 # orgs after it stay on the previous webui until the next release or a manual re-run.
 #
-# No fleet lock here on purpose: each deploy.sh takes it for its own org, so a long fan-out
-# never blocks a bot op or a core deploy for more than one org's roll.
-#
 #   webui-rollout.sh                 # every provisioned org
 #   webui-rollout.sh sandbox acme    # just these
+#
+# Tunables: HL_ROLLOUT_LOCK_WAIT (default 120 s), HL_WEBUI_SMOKE_TRIES (24, 5 s apart).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$HERE"
@@ -31,36 +50,163 @@ else
   for o in sandbox acme "${rest[@]}"; do [[ -d "orgs/$o" ]] && orgs+=("$o"); done
 fi
 
-updated=() skipped=() failed=""
+# First `key = "value"` in a toml file, by sed: the box's python predates tomllib.
+_toml_str() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$2" 2>/dev/null | head -1; }
+
+LOCK="${HL_FLEET_LOCK_DIR:-/opt/hl-fleet}/.fleet-op.lock"
+
+# locked <wait> <cmd>... — run cmd holding the fleet lock. 75 = lock busy, nothing ran.
+# Children see HL_FLEET_LOCK_HELD, so deploy.sh does not try to take it again.
+locked() {
+  local wait="$1" rc=0; shift
+  if ! ( : >>"$LOCK" ) 2>/dev/null; then
+    "$@" || rc=$?   # cannot open the lock: run unlocked, as _flock.sh does (and deploy.sh warns)
+    return $(( rc ? 1 : 0 ))
+  fi
+  exec 201>>"$LOCK"
+  if ! flock --wait "$wait" 201; then
+    exec 201>&-
+    echo "fleet lock busy for ${wait}s — deferring" >&2
+    return 75
+  fi
+  HL_FLEET_LOCK_HELD=1 "$@" || rc=$?
+  exec 201>&-
+  return $(( rc ? 1 : 0 ))
+}
+
+# webui_state <org> — "spec-image|update-state" of the org's webui service.
+webui_state() {
+  docker service inspect "${1}_webui" --format \
+    '{{.Spec.TaskTemplate.ContainerSpec.Image}}|{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}' \
+    2>/dev/null || true
+}
+
+on_image() { [[ "$1" == "$2" || "$1" == "$2@"* ]]; }
+
+smoke() {
+  local url="https://${1}.${2}/__webui/health" i
+  echo "smoke: $url"
+  for (( i = 0; i < ${HL_WEBUI_SMOKE_TRIES:-24}; i++ )); do
+    curl -fsS --max-time 5 "$url" >/dev/null 2>&1 && { echo "healthy"; return 0; }
+    sleep 5
+  done
+  echo "FAILED: $url never returned 200" >&2
+  return 1
+}
+
+# fast_path <org> <image> <domain> — make the webui service run <image>, healthy. Re-checks the
+# state under the lock: a concurrent op may have changed it since the loop looked.
+fast_path() {
+  local org="$1" image="$2" domain="$3" spec state force=()
+  IFS='|' read -r spec state < <(webui_state "$org") || true
+  if ! on_image "$spec" "$image" || [[ "$state" == paused || "$state" == rollback_* ]]; then
+    # Same image but a paused/rolled-back update: re-applying the spec is a no-op, so force.
+    on_image "$spec" "$image" && force=(--force)
+    docker service update --with-registry-auth --detach=false --quiet "${force[@]}" \
+      --image "$image" "${org}_webui" >/dev/null || true
+    IFS='|' read -r spec state < <(webui_state "$org") || true
+  fi
+  if ! on_image "$spec" "$image" || [[ "$state" == paused || "$state" == rollback_* ]]; then
+    echo "FAILED: ${org}_webui is on ${spec:-<none>} (update ${state:-unknown}), not $image" >&2
+    docker service ps "${org}_webui" --no-trunc --format '  {{.Image}} {{.CurrentState}} {{.Error}}' \
+      2>/dev/null | head -5 >&2 || true
+    return 1
+  fi
+  smoke "$org" "$domain"
+}
+
+fleet_image="$(_toml_str webui_image base.toml)"
+fleet_domain="$(_toml_str domain base.toml)"
+updated=() current=() enabled=() skipped=() deferred=() still=() failed=""
+
+# record <kind> <org> <rc> — file one attempt's outcome. 1 = stop the rollout.
+record() {
+  local kind="$1" org="$2" rc="$3"
+  case "$rc" in
+    0)  if [[ "$kind" == fast ]]; then updated+=("$org")
+        # deploy.sh renders without the sidecar if the core gate failed by the time it ran.
+        elif docker service inspect "${org}_webui" >/dev/null 2>&1; then enabled+=("$org")
+        else skipped+=("$org(core-too-old)"); fi ;;
+    75) return 75 ;;
+    *)  failed="$org"; return 1 ;;
+  esac
+}
+
+# attempt <kind> <org> <arg> <domain> <wait> — one locked try of the fast or full path.
+attempt() {
+  local kind="$1" org="$2" arg="$3" domain="$4" wait="$5" rc=0
+  echo "::group::webui rollout ($kind): $org → $arg"
+  if [[ "$kind" == fast ]]; then
+    locked "$wait" fast_path "$org" "$arg" "$domain" || rc=$?
+  else
+    locked "$wait" "$HERE/bin/deploy.sh" "$org" "$arg" || rc=$?
+  fi
+  echo "::endgroup::"
+  record "$kind" "$org" "$rc"
+}
+
 for org in "${orgs[@]}"; do
+  cfg="orgs/$org/config.toml"
   # An explicit opt-out never needs a webui roll.
-  if grep -qE '^[[:space:]]*webui[[:space:]]*=[[:space:]]*false' "orgs/$org/config.toml" 2>/dev/null; then
+  if grep -qE '^[[:space:]]*webui[[:space:]]*=[[:space:]]*false' "$cfg" 2>/dev/null; then
     skipped+=("$org(opted-out)"); continue
   fi
-  image="$(docker service inspect --format '{{ (index .Spec.TaskTemplate.ContainerSpec.Image) }}' \
-             "${org}_core" 2>/dev/null || true)"
-  if [[ -z "$image" ]]; then
+  core="$(docker service inspect --format '{{ (index .Spec.TaskTemplate.ContainerSpec.Image) }}' \
+            "${org}_core" 2>/dev/null || true)"
+  if [[ -z "$core" ]]; then
     skipped+=("$org(not-provisioned)"); continue
   fi
-  echo "::group::webui rollout: $org @ $image"
-  if "$HERE/bin/deploy.sh" "$org" "$image"; then
-    echo "::endgroup::"
-    if docker service inspect "${org}_webui" >/dev/null 2>&1; then
-      updated+=("$org")
-    else
-      skipped+=("$org(core-too-old)")
+  image="$(_toml_str webui_image "$cfg")"; image="${image:-$fleet_image}"
+  domain="$(_toml_str domain "$cfg")"; domain="${domain:-$fleet_domain}"
+
+  IFS='|' read -r have state < <(webui_state "$org") || true
+  if [[ -n "$have" ]]; then
+    # Already on the image with a finished update: no write, so no lock — but it must be healthy
+    # before the rollout moves past it (a failed canary must not pass on a re-run).
+    if on_image "$have" "$image" && [[ "$state" != paused && "$state" != rollback_* ]]; then
+      if smoke "$org" "$domain" >/dev/null; then current+=("$org"); continue; fi
+      echo "FAILED: $org is on $image but unhealthy" >&2
+      failed="$org"; break
     fi
-  else
-    echo "::endgroup::"
-    failed="$org"
+    rc=0; attempt fast "$org" "$image" "$domain" "${HL_ROLLOUT_LOCK_WAIT:-120}" || rc=$?
+    (( rc == 75 )) && { deferred+=("fast|$org|$image|$domain"); continue; }
+    (( rc == 0 )) && continue
     break
   fi
+
+  # No sidecar yet. A defaulted webui needs a core that serves the console's API; an org's own
+  # [deploy].webui = true is never gated (same rule as deploy.sh / render.py).
+  if ! grep -qE '^[[:space:]]*webui[[:space:]]*=[[:space:]]*true' "$cfg" 2>/dev/null \
+      && [[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
+               "https://${org}.${domain}/api/login-options" 2>/dev/null)" != "200" ]]; then
+    skipped+=("$org(core-too-old)"); continue
+  fi
+  rc=0; attempt full "$org" "$core" "$domain" "${HL_ROLLOUT_LOCK_WAIT:-120}" || rc=$?
+  (( rc == 75 )) && { deferred+=("full|$org|$core|$domain"); continue; }
+  (( rc == 0 )) && continue
+  break
 done
 
+# Orgs whose lock was busy: one more try each, with deploy.sh's full wait.
+if [[ -z "$failed" ]]; then
+  for entry in "${deferred[@]}"; do
+    IFS='|' read -r kind org arg domain <<<"$entry"
+    rc=0; attempt "$kind" "$org" "$arg" "$domain" "${HL_FLEET_LOCK_WAIT:-900}" || rc=$?
+    (( rc == 75 )) && { still+=("$org"); continue; }
+    (( rc == 0 )) || break
+  done
+fi
+
 echo "webui rollout summary"
-echo "  updated: ${updated[*]:-none}"
-echo "  skipped: ${skipped[*]:-none}"
+echo "  updated:  ${updated[*]:-none}"
+echo "  enabled:  ${enabled[*]:-none}"
+echo "  current:  ${current[*]:-none}"
+echo "  skipped:  ${skipped[*]:-none}"
+if (( ${#still[@]} )); then
+  echo "  DEFERRED: ${still[*]} — fleet lock stayed busy; re-run for these orgs" >&2
+fi
 if [[ -n "$failed" ]]; then
-  echo "  FAILED:  $failed — rollout stopped; later orgs were not touched" >&2
+  echo "  FAILED:   $failed — rollout stopped; later orgs were not touched" >&2
   exit 1
 fi
+(( ${#still[@]} == 0 ))
