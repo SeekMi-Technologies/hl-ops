@@ -22,7 +22,8 @@ services:
         for name in slack_signing_secret register_token route_master_key; do
           export "HLEDGE_$$(echo $$name | tr a-z A-Z)=$$(cat /run/secrets/hl-edge_$$name)"
         done
-        export HLEDGE_DATABASE_URL="postgresql://edge:$$(cat /run/secrets/hl-edge_route_db_password)@route-db:5432/edge"
+        pw=$$(python -c 'import sys, urllib.parse; print(urllib.parse.quote(open(sys.argv[1]).read().strip(), safe=""))' /run/secrets/hl-edge_route_db_password)
+        export HLEDGE_DATABASE_URL="postgresql://edge:$$pw@route-db:5432/edge"
         hl-edge db-init
         exec hl-edge serve
     secrets: [hl-edge_slack_signing_secret, hl-edge_register_token, hl-edge_route_master_key,
