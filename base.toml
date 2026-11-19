@@ -191,6 +191,14 @@ HL_SMTP_PORT = "465"
 # gets sso_unavailable for Google; Feishu / Lark keep their own per-org callback either way.
 HL_SSO_BROKER_URL = "https://connect.stevin.app"
 HL_SSO_BROKER_ORG_BASE_DOMAIN = "stevin.app"
+
+# --- Official Stevin Slack App, self-serve install (hl-edge PR #4, core #1093). ---
+# An Owner installs the app from Integrations; the callback goes through the broker above and
+# the org registers its workspace route on hl-edge with the fleet bearer
+# (shared secret slack_edge_register_token). Client credentials are the shared
+# stevin_slack_client_id / stevin_slack_client_secret (bin/render.py).
+HL_SLACK_MANAGED_INSTALL_ENABLED = "true"
+HL_SLACK_API_APP_ID = "A0CJJ5NE8NP"
 HL_LOG_LEVEL = "INFO"
 
 # --- CodeAct, fleet-wide (2026-09-14). Four switches, one decision. ---

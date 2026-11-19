@@ -110,6 +110,12 @@ SHARED_SECRETS = {
     # The Google Workspace sending account (yuandong@ + app password, From the noreply@ alias),
     # mounted onto the SAME files as the Zoho pair it replaces. New names because every running
     # core mounts smtp_username/password and swarm cannot change an in-use secret.
+    # The official Stevin Slack App: one client for every org (self-serve install, Slack
+    # SSO), and the bearer orgs present to hl-edge POST /routes/* (edge/stack.yml
+    # hl-edge_register_token holds the same value). An org's own slack_client_* wins.
+    "stevin_slack_client_id": "slack_client_id",
+    "stevin_slack_client_secret": "slack_client_secret",
+    "slack_edge_register_token": "slack_edge_register_token",
     "smtp_google_username": "smtp_username",
     "smtp_google_password": "smtp_password",
 }
@@ -182,6 +188,8 @@ def _secret_defs(
         if not _has(key):  # shared secrets keep their bare name
             continue
         if (key in GOOGLE_SMTP) != google_smtp and target.startswith("smtp_"):
+            continue
+        if any(m["target"] == target for m in mounts):  # the org's own value wins
             continue
         defs[key] = {"external": True}
         mounts.append({"source": key, "target": target})
