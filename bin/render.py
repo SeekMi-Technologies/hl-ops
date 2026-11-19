@@ -191,6 +191,11 @@ def _secret_defs(
             continue
         if any(m["target"] == target for m in mounts):  # the org's own value wins
             continue
+        # The Slack client id and secret are one app's pair: an org that brings either keeps
+        # its own app, never half of the official one.
+        if target.startswith("slack_client_") and any(
+                m["target"].startswith("slack_client_") for m in mounts):
+            continue
         defs[key] = {"external": True}
         mounts.append({"source": key, "target": target})
     return defs, mounts
