@@ -7,6 +7,7 @@ only exported to provision.sh, which decrypts).
 """
 from __future__ import annotations
 
+import base64
 import asyncio
 import os
 import re
@@ -62,6 +63,8 @@ image_channel = "main"
 
 SECRETS_TEMPLATE = """\
 jwt_secret={jwt_secret}
+# Encrypts the managed Slack bot token at rest; its presence turns managed Slack on.
+resource_secret_key={resource_secret_key}
 pg_password={pg_password}
 admin_email={admin_email}
 admin_password={admin_password}
@@ -147,6 +150,7 @@ def generate(
     plaintext = SECRETS_TEMPLATE.format(
         jwt_secret=pysecrets.token_hex(32),   # ≥32 bytes — HL_AUTH fail-closed floor
         pg_password=pysecrets.token_hex(24),
+        resource_secret_key=base64.urlsafe_b64encode(pysecrets.token_bytes(32)).decode(),
         admin_email=admin_email,
         admin_password=admin_password,
     )
