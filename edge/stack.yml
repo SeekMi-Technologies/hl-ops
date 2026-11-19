@@ -13,8 +13,8 @@ version: "3.8"
 services:
   edge:
     # Built by hl-edge CI on push to main. Pinned so a redeploy never picks up a new build.
-    # Must include hl-edge PR #4 (self-serve install, /routes/register).
-    image: ghcr.io/seekmi-technologies/hl-edge:a9382d3
+    # Must include hl-edge PR #5 (pooled route-db connection probe/keepalive).
+    image: ghcr.io/seekmi-technologies/hl-edge:91a62a1
     entrypoint: ["sh", "-c"]
     command:
       - |
