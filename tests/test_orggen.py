@@ -8,12 +8,14 @@ from bot import orggen
 def test_new_org_never_copies_the_shared_voice_value_into_org_secrets():
     plaintext = orggen.SECRETS_TEMPLATE.format(
         jwt_secret="jwt",
+        resource_secret_key="key",
         pg_password="pg",
         admin_email="owner@example.com",
         admin_password="admin",
     )
 
     assert "realtime_api_key=\n" in plaintext
+    assert "resource_secret_key=key\n" in plaintext
     assert "sk-" not in plaintext
 
 
