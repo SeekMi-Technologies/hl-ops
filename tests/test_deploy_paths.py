@@ -117,6 +117,7 @@ case "$1 ${2:-}" in
         rollback) echo "ghcr.io/x/hidden-layer:probe-old@sha256:def|rollback_completed" > "$ROLL_STATE" ;;
         paused) echo "ghcr.io/x/hidden-layer:probe-new@sha256:abc|paused" > "$ROLL_STATE" ;;
       esac
+      [[ "$*" == *"--detach=true"* ]] && exit "${FAKE_WEBUI_ROLL_RC:-0}"
       exit "${FAKE_STACK_RC:-0}" ;;
   "run --rm")
       if [[ "$*" == *"bin/render.py"* && "$*" == *"HL_WEBUI_CORE_OK=1"* && "${FAKE_FLEET_WEBUI:-0}" == "1" ]]; then
@@ -485,3 +486,10 @@ def test_a_core_without_the_console_route_stays_without_the_webui(rig):
     assert done.returncode == 0, done.stderr
     assert log.count("stack deploy") == 1
     assert "webui attached" not in done.stdout
+
+
+def test_a_failed_webui_attach_does_not_fail_a_healthy_deploy(rig):
+    done, log = rig(FAKE_WEBUI_EXISTS=0, FAKE_FLEET_WEBUI=1, FAKE_LOGIN_CODES="404,200",
+                    FAKE_SMOKE_RC=0, FAKE_ROLLS="ok,ok", FAKE_WEBUI_ROLL_RC=1)
+    assert done.returncode == 0, done.stderr
+    assert "webui roll failed" in done.stderr

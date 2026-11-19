@@ -297,7 +297,8 @@ done
 # none, so its first deploy always rolled without the fleet webui and needed a second deploy.
 # Once this deploy's core is healthy, re-run the gate and attach the webui in the same deploy.
 # The re-roll leaves core untouched (same image, same spec); a webui that will not come up is
-# reported but does not fail a deploy whose core is healthy.
+# reported but never fails (or blocks) a deploy whose core is healthy: provision.sh still has to
+# bootstrap the first admin after this, and a stuck roll would hold the fleet mutex.
 attach_fleet_webui() {
   (( WEBUI_CORE_OK == 0 )) || return 0
   [[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
@@ -307,11 +308,14 @@ attach_fleet_webui() {
   spec="$(docker run --rm -e HL_PRESENT_SECRETS="$PRESENT_SECRETS" \
     ${rollback_env[@]+"${rollback_env[@]}"} -e HL_WEBUI_CORE_OK=1 \
     -v "$HERE":/ops:ro -w /ops --entrypoint python3 "$IMAGE_TAG" \
-    bin/render.py "$ORG" "$IMAGE_TAG")"
+    bin/render.py "$ORG" "$IMAGE_TAG")" \
+    || { echo "WARNING: webui render failed; core is healthy, redeploy to retry" >&2; return 0; }
   printf '%s' "$spec" | grep -q '"webui": {' || return 0
   echo "core now serves /api/login-options: attaching the fleet webui"
+  # --detach=true: an unschedulable webui must not hang here; the health loop below is the bound.
   printf '%s' "$spec" \
-    | docker stack deploy --with-registry-auth --detach=false --prune -c - "$ORG"
+    | docker stack deploy --with-registry-auth --detach=true --prune -c - "$ORG" \
+    || { echo "WARNING: webui roll failed; core is healthy, redeploy to retry" >&2; return 0; }
   for _ in $(seq 1 30); do
     if curl -fsS --max-time 5 "https://${ORG}.${DOMAIN}/__webui/health" >/dev/null 2>&1; then
       echo "webui attached"; return 0
