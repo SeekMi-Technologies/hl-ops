@@ -1,158 +1,55 @@
-# hl-ops deploy pipeline. Fires on:
-#   - repository_dispatch (type: deploy-org) from the CODE repo after it builds an image, OR
-#   - a push touching orgs/<org>/** or base.toml (a config/secret edit).
-# Deploys over SSH to the swarm manager (Tailscale IP). Secrets live in the `production`
-# GitHub Environment: SSH_HOST, SSH_USER, SSH_KEY, SOPS_AGE_KEY, GHCR_USER, GHCR_TOKEN.
 name: deploy
+run-name: "Sandbox voice Core ${{ inputs.sandbox_voice_mode }}"
 
 on:
-  repository_dispatch:
-    types: [deploy-org]
-  push:
-    branches: ["main"]
-    paths: ["orgs/**", "base.toml", "bin/**"]
   workflow_dispatch:
     inputs:
-      org: { description: "org slug", required: true }
-      image_tag: { description: "full image ref", required: true }
-      public_phone_mode:
-        description: "Scoped public demo operation (none leaves the existing workflow unchanged)"
+      sandbox_voice_mode:
         type: choice
-        options: [none, preflight, prepare, provision, router, verify]
-        default: none
-      expected_build_sha:
-        description: "Required full candidate code SHA"
+        options: [preflight, apply]
+        default: preflight
+      expected_image:
+        description: Immutable current image from the Sandbox preflight
+        type: string
         default: ""
 
-# Two deploys against one org must not overlap: each now runs `hl db-upgrade` against that
-# org's database before rolling the service. The baseline takes a transaction-scoped advisory
-# lock so a race is safe rather than corrupting, but a blocked migration also blocks a deploy,
-# and serializing here keeps that from ever being the failure an operator has to diagnose.
-#
-# The org is only known inside the job for a config push (it is diffed out of the commit), and
-# workflow-level concurrency cannot read step outputs. So dispatch and manual runs get a
-# per-org group, and config pushes share one — which serializes them fleet-wide. That is
-# stricter than needed and correct; config pushes are rare.
 concurrency:
-  group: deploy-${{ github.event.client_payload.org || inputs.org || 'config-push' }}
+  group: deploy-sandbox
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
-  deploy:
-    if: ${{ !inputs.public_phone_mode || inputs.public_phone_mode == 'none' }}
-    runs-on: ubuntu-latest
-    # The fleet flock waits up to 900 s (bin/_flock.sh), then a roll + readyz window. Without
-    # a bound, a dead ssh hangs the job for GitHub's 6 h default.
-    timeout-minutes: 45
-    environment: production
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          # The push path diffs github.event.before..sha to deduce the changed org; the
-          # default depth-1 checkout can't resolve `before`, so that diff came back empty
-          # and every config push silently skipped its deploy (found 2026-07-15).
-          fetch-depth: 0
-
-      # Resolve (org, image_tag) from whichever trigger fired.
-      - id: target
-        run: |
-          if [ "${{ github.event_name }}" = "repository_dispatch" ]; then
-            org="${{ github.event.client_payload.org }}"
-            image_tag="${{ github.event.client_payload.image_tag }}"
-          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            org="${{ inputs.org }}"
-            image_tag="${{ inputs.image_tag }}"
-          else
-            # A config/secret push: deduce which org dir changed, redeploy at its CURRENT image.
-            org="$(git diff --name-only ${{ github.event.before }} ${{ github.sha }} \
-                    | sed -n 's#^orgs/\([^/]*\)/.*#\1#p' | sort -u)"
-            if [ "$(printf '%s\n' "$org" | wc -l)" -gt 1 ]; then
-              echo "Multiple orgs changed; dispatch each explicitly after reviewed preflight."
-              exit 0
-            fi
-            [ -n "$org" ] || { echo "no org dir changed; nothing to deploy"; exit 0; }
-            image_tag="CURRENT"   # deploy.sh resolves running image
-          fi
-          # Never deploy an org we don't actually have config for (e.g. a stray "main" from a
-          # manual code-repo run). Blank org -> the Deploy step below is skipped, run stays green.
-          if [ -n "$org" ] && [ ! -d "orgs/$org" ]; then
-            echo "unknown org '$org' (no orgs/$org dir); nothing to deploy"
-            org=""
-          fi
-          echo "org=$org" >> "$GITHUB_OUTPUT"
-          echo "image_tag=$image_tag" >> "$GITHUB_OUTPUT"
-
-      - name: Deploy over SSH
-        if: ${{ steps.target.outputs.org != '' }}
-        env:
-          ORG: ${{ steps.target.outputs.org }}
-          IMAGE_TAG: ${{ steps.target.outputs.image_tag }}
-          SSH_KEY: ${{ secrets.SSH_KEY }}
-          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
-        run: |
-          install -m600 /dev/stdin key <<< "$SSH_KEY"
-          # Ship the repo to the manager and run deploy.sh there (docker + sops + swarm live there).
-          # ServerAlive*: deploy.sh can sit silent for minutes (waiting on the fleet flock behind
-          # another deploy). The runner's NAT drops idle TCP after ~4 min and sshd sends no
-          # keepalives, so the session died on the manager while this step hung (2026-11-03).
-          rsync -az -e "ssh -i key -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=accept-new" \
-            --exclude .git ./ "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:~/hl-ops/"
-          # A config edit must preserve every org's exact running image, including digest.
-          ssh -i key -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=accept-new \
-            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
-            "export SOPS_AGE_KEY='$SOPS_AGE_KEY'; cd ~/hl-ops && \
-             if [ '$IMAGE_TAG' = 'CURRENT' ]; then \
-               IMAGE_TAG=\$(docker service inspect --format '{{ (index .Spec.TaskTemplate.ContainerSpec.Image) }}' ${ORG}_core 2>/dev/null); \
-               if [ -z \"\$IMAGE_TAG\" ]; then \
-                 echo \"org $ORG not provisioned yet (no ${ORG}_core service); skipping — onboard via the fleet bot or bin/provision.sh\"; \
-                 exit 0; \
-               fi; \
-             else IMAGE_TAG='$IMAGE_TAG'; fi; \
-             docker login ghcr.io -u '${{ secrets.GHCR_USER }}' -p '${{ secrets.GHCR_TOKEN }}'; \
-             bin/deploy.sh '$ORG' \"\$IMAGE_TAG\""
-
-  public-phone:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.public_phone_mode != 'none' && inputs.public_phone_mode != '' }}
+  sandbox-voice-core:
+    if: github.ref == 'refs/heads/ops/sandbox-voice-core-20261119'
     runs-on: ubuntu-latest
     environment: production
-    timeout-minutes: 45
-    permissions:
-      contents: write
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref_name }}
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install test dependencies
-        run: pip install -r bot/requirements.txt pytest pyyaml fastapi==0.139.0 httpx==0.28.1 openai==2.54.0
-      - name: Operations regression tests
-        run: python -m pytest -q tests/test_public_sip_router.py tests/test_public_phone_operator.py tests/test_phone_secrets.py tests/test_secret_scripts.py tests/test_shared_live_secret.py tests/test_orggen.py tests/test_render.py::test_every_live_org_renders_codeact_on_or_its_declared_opt_out
-      - name: Scoped public-phone operation
+      - name: Check or deploy only Sandbox Core
         env:
-          MODE: ${{ inputs.public_phone_mode }}
-          ORG: ${{ inputs.org }}
-          IMAGE_TAG: ${{ inputs.image_tag }}
-          BUILD_SHA: ${{ inputs.expected_build_sha }}
+          MODE: ${{ inputs.sandbox_voice_mode }}
+          EXPECTED_IMAGE: ${{ inputs.expected_image }}
           SSH_KEY: ${{ secrets.SSH_KEY }}
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_HOST: ${{ secrets.SSH_HOST }}
-          GHCR_USER: ${{ secrets.GHCR_USER }}
-          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
-        run: bash .github/scripts/run-public-phone.sh
-      - name: Persist only prepared ciphertext on this feature branch
-        if: ${{ inputs.public_phone_mode == 'prepare' }}
-        env:
-          ORG: ${{ inputs.org }}
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
         run: |
-          set -euo pipefail
-          [[ "$GITHUB_REF_NAME" == ops/public-phone-demo ]]
-          [[ "$ORG" == stevinhk || "$ORG" == stevinus ]]
-          git config user.name 'Public phone deployment'
-          git config user.email 'fleetbot@olatech.ai'
-          git add -- "orgs/$ORG/secrets.enc"
-          if ! git diff --cached --quiet; then
-            git commit -m "ops(phone): prepare $ORG encrypted SIP credentials"
-            git push origin "HEAD:$GITHUB_REF_NAME"
-          fi
+          case "$MODE" in
+            preflight) [[ -z "$EXPECTED_IMAGE" ]] ;;
+            apply) [[ "$EXPECTED_IMAGE" =~ ^ghcr\.io/seekmi-technologies/hidden-layer(:[a-zA-Z0-9_.-]+)?@sha256:[a-f0-9]{64}$ ]] ;;
+            *) exit 2 ;;
+          esac
+          key="$(mktemp)"
+          trap 'rm -f "$key"' EXIT
+          chmod 600 "$key"
+          printf '%s\n' "$SSH_KEY" > "$key"
+          {
+            printf '%s\n' "$SOPS_AGE_KEY"
+            cat .github/scripts/deploy-sandbox-voice-core.sh
+          } | timeout 1950 ssh -i "$key" -o StrictHostKeyChecking=accept-new \
+              -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 \
+              -o ServerAliveCountMax=5 "$SSH_USER@$SSH_HOST" \
+              "IFS= read -r SOPS_AGE_KEY && export SOPS_AGE_KEY && bash -s -- '$MODE' '$EXPECTED_IMAGE'"
