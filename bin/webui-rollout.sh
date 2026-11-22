@@ -196,12 +196,18 @@ batch() {
   local dir next=0 active=0 i org image domain rc
   local -a pids=()
   dir="$(mktemp -d)"
+  trap 'rm -rf "$dir"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'rm -rf "$dir"; trap - EXIT RETURN HUP INT TERM' RETURN
   while (( next < ${#batch_orgs[@]} || active )); do
     for i in "${!pids[@]}"; do
-      [[ -f "$dir/$i.rc" ]] || continue
+      kill -0 "${pids[$i]}" 2>/dev/null && continue
       wait "${pids[$i]}" || true
       cat "$dir/$i.log"
-      rc="$(<"$dir/$i.rc")"
+      rc=1
+      [[ ! -s "$dir/$i.rc" ]] || rc="$(<"$dir/$i.rc")"
       record fast "${batch_orgs[$i]}" "$rc" || true
       unset 'pids[i]'
       active=$((active - 1))
@@ -209,9 +215,10 @@ batch() {
     while [[ -z "$failed" ]] && (( active < parallel && next < ${#batch_orgs[@]} )); do
       i=$next org="${batch_orgs[$next]}" image="${batch_images[$next]}" domain="${batch_domains[$next]}"
       (
+        trap - EXIT RETURN HUP INT TERM
         exec 201>&-
         rc=0
-        echo "::group::$org (fast)"
+        echo "::group::webui rollout (fast): $org → $image"
         HL_FLEET_LOCK_HELD=1 fast_path "$org" "$image" "$domain" || rc=$?
         echo "::endgroup::"
         echo "$rc" > "$dir/$i.rc"
@@ -222,7 +229,6 @@ batch() {
     (( active )) || break
     wait -n || true
   done
-  rm -rf "$dir"
   [[ -z "$failed" ]]
 }
 

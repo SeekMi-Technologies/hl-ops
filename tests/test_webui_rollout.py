@@ -67,6 +67,10 @@ case "$1 $2" in
   "service update")
     org="${svc%_webui}"
     echo "start $org held=${HL_FLEET_LOCK_HELD:-}" >> "$CALLS"
+    if [[ " ${FAKE_KILL_WORKER:-} " == *" $org "* ]]; then
+      kill -KILL "$PPID"
+      exit 1
+    fi
     /bin/sleep "${FAKE_UPDATE_SLEEP:-0}"
     if [[ " ${FAKE_ROLLBACK:-} " == *" $org "* ]]; then echo rollback_completed > "$f.status"
     else
@@ -92,7 +96,7 @@ exit 0
     def run(*args, **env):
         done = subprocess.run(
             ["bash", str(repo / "bin" / "webui-rollout.sh"), *args],
-            cwd=repo, capture_output=True, text=True,
+            cwd=repo, capture_output=True, text=True, timeout=120,
             env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}",
                  "CALLS": str(calls), "SWARM": str(state),
                  "HL_FLEET_LOCK_DIR": str(tmp_path),
@@ -294,6 +298,8 @@ def test_bounded_parallel_updates_follow_canaries(rig, parallel):
         elif line == "::endgroup::":
             depth -= 1
     assert depth == 0
+    for org in finished:
+        assert f"::group::webui rollout (fast): {org} → {NEW}" in done.stdout
 
 
 def test_batch_failure_drains_workers_without_starting_more(rig):
@@ -334,3 +340,19 @@ def test_invalid_parallel_limit_is_rejected(rig, value):
     assert done.returncode == 1
     assert "must be a positive integer" in done.stderr
     assert not log
+
+
+@pytest.mark.parametrize("kill_worker", [False, True])
+def test_batch_cleans_up_and_handles_a_worker_without_status(rig, tmp_path, kill_worker):
+    scratch = tmp_path / "batch-temp"
+    scratch.mkdir()
+    for org in ["alpha", "beta", "gamma"]:
+        rig.org(org, webui=OLD)
+    done, log = rig(HL_ROLLOUT_PARALLEL=2, FAKE_UPDATE_SLEEP=0.1,
+                    FAKE_KILL_WORKER="alpha" if kill_worker else "", TMPDIR=scratch)
+    assert done.returncode == (1 if kill_worker else 0), done.stderr
+    assert not list(scratch.iterdir())
+    if kill_worker:
+        assert "FAILED:   alpha" in done.stderr
+        assert "start gamma" not in log
+        assert "finish beta" in log
