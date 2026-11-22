@@ -426,3 +426,22 @@ def test_unknown_selected_org_is_skipped_without_blocking_valid_org(rig, paralle
     assert "retired-org(not-provisioned)" in done.stdout
     assert "updated:  zeta" in done.stdout
     assert "start zeta" in log
+
+
+def test_worker_inherits_cancellation_between_launch_check_and_fork(tmp_path):
+    script = (ROOT / "bin/webui-rollout.sh").read_text()
+    batch = script.split("batch() {", 1)[1].split("\nif (( parallel == 1 ));", 1)[0]
+    batch = batch.replace("      (\n", "      interrupted=143\n      (\n", 1)
+    harness = '''set -euo pipefail
+batch_orgs=(alpha) batch_images=(image) batch_domains=(example.test)
+parallel=4 failed=""
+fast_path() { echo "UNEXPECTED UPDATE"; }
+record() { echo "UNEXPECTED RECORD"; }
+batch() {''' + batch + "\nbatch || exit $?\n"
+    done = subprocess.run(["bash", "-c", harness], capture_output=True, text=True,
+                          timeout=5, env={**os.environ, "TMPDIR": str(tmp_path)})
+    assert done.returncode == 143, (done.stdout, done.stderr)
+    assert "CANCELLED: alpha" in done.stdout
+    assert "UNEXPECTED" not in done.stdout
+    assert "FAILED" not in done.stdout + done.stderr
+    assert not list(tmp_path.iterdir())

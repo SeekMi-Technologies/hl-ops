@@ -196,11 +196,11 @@ batch() {
   local dir next=0 active=0 interrupted=0 i org image domain rc
   local -a pids=()
   dir="$(mktemp -d)"
-  trap 'rm -rf "$dir"' EXIT
+  trap "rm -rf $(printf '%q' "$dir")" EXIT
   trap 'interrupted=129' HUP
   trap 'interrupted=130' INT
   trap 'interrupted=143' TERM
-  trap 'rm -rf "$dir"; trap - EXIT RETURN HUP INT TERM' RETURN
+  trap "rm -rf $(printf '%q' "$dir"); trap - EXIT RETURN HUP INT TERM" RETURN
   while (( next < ${#batch_orgs[@]} || active )); do
     for i in "${!pids[@]}"; do
       kill -0 "${pids[$i]}" 2>/dev/null && continue
@@ -208,7 +208,11 @@ batch() {
       cat "$dir/$i.log"
       rc=1
       [[ ! -s "$dir/$i.rc" ]] || rc="$(<"$dir/$i.rc")"
-      record fast "${batch_orgs[$i]}" "$rc" || true
+      if [[ "$rc" == cancelled ]]; then
+        echo "CANCELLED: ${batch_orgs[$i]} — rollout interrupted"
+      else
+        record fast "${batch_orgs[$i]}" "$rc" || true
+      fi
       unset 'pids[i]'
       active=$((active - 1))
     done
@@ -219,7 +223,11 @@ batch() {
         exec 201>&-
         rc=0
         echo "::group::webui rollout (fast): $org → $image"
-        HL_FLEET_LOCK_HELD=1 fast_path "$org" "$image" "$domain" || rc=$?
+        if (( interrupted )); then
+          rc=cancelled
+        else
+          HL_FLEET_LOCK_HELD=1 fast_path "$org" "$image" "$domain" || rc=$?
+        fi
         echo "::endgroup::"
         echo "$rc" > "$dir/$i.rc"
       ) > "$dir/$i.log" 2>&1 &
