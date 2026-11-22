@@ -193,7 +193,8 @@ tag to `base.toml [fleet].webui_image`, then runs `bin/webui-rollout.sh` on the 
 provisioned org is redeployed at its **current** core image (only the sidecar changes), sandbox →
 acme → the rest, stopping at the first org whose `/__webui/health` smoke fails. Orgs with
 `webui = false` are skipped; orgs whose core does not yet serve `/api/login-options` stay on
-Jinja pages until their core is upgraded (deploy.sh's gate). **Rollback:** run the `webui release`
+Jinja pages until their core is upgraded (deploy.sh's gate). A dispatch superseded by a later
+one (a burst, or a re-run of an old release) exits without pinning or rolling. **Rollback:** run the `webui release`
 workflow by hand with an older `main-<sha7>`; the `orgs` input limits it to some orgs.
 
 ### When the release changes the schema

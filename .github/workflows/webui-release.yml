@@ -9,6 +9,9 @@ name: webui release
 #      service's image swapped (seconds; core untouched). An org without one is skipped unless
 #      its core now serves /api/login-options, which gets a full bin/deploy.sh at its CURRENT
 #      core image to turn the sidecar on.
+# A dispatch that a later dispatch has superseded does neither: it exits green without pinning or
+# rolling (.github/scripts/webui-release-superseded.sh), so re-running an old release cannot put
+# the fleet back on its image.
 # Run it by hand (workflow_dispatch) to roll back: pass an older main-<sha7> tag.
 # Orgs opt out with [deploy].webui = false; orgs on a core older than main-a557b51 are skipped
 # by deploy.sh's /api/login-options gate until their core is upgraded.
@@ -27,6 +30,7 @@ on:
 
 permissions:
   contents: write
+  actions: read  # the superseded check lists this workflow's runs
 
 # Releases queue, never cancel: a half-rolled fleet is finished by the next run anyway, but
 # cancelling mid-deploy.sh would leave one org mid-roll.
@@ -63,7 +67,16 @@ jobs:
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "orgs=$orgs" >> "$GITHUB_OUTPUT"
 
+      - id: fresh
+        name: Skip a release that a later dispatch has superseded
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: .github/scripts/webui-release-superseded.sh >> "$GITHUB_OUTPUT"
+
       - name: Pin the image in base.toml
+        if: steps.fresh.outputs.superseded != 'true'
         env:
           IMAGE: ${{ steps.target.outputs.image }}
         run: |
@@ -87,6 +100,7 @@ jobs:
           fi
 
       - name: Roll the fleet on the manager
+        if: steps.fresh.outputs.superseded != 'true'
         env:
           SSH_KEY: ${{ secrets.SSH_KEY }}
           SSH_USER: ${{ secrets.SSH_USER }}
