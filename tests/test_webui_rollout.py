@@ -66,12 +66,15 @@ case "$1 $2" in
     else cat "$f"; fi ;;
   "service update")
     org="${svc%_webui}"
+    echo "start $org held=${HL_FLEET_LOCK_HELD:-}" >> "$CALLS"
+    /bin/sleep "${FAKE_UPDATE_SLEEP:-0}"
     if [[ " ${FAKE_ROLLBACK:-} " == *" $org "* ]]; then echo rollback_completed > "$f.status"
     else
       [[ "$*" == *--force* ]] && echo forced >> "$CALLS"
       while (( $# )); do [[ "$1" == --image ]] && { echo "$2@sha256:abc" > "$f"; }; shift; done
       echo completed > "$f.status"
-    fi ;;
+    fi
+    echo "finish $org" >> "$CALLS" ;;
   "service ps") ;;
 esac
 exit 0
@@ -188,17 +191,22 @@ def test_a_busy_lock_defers_the_org_instead_of_failing_the_release(rig):
     # the fast path takes the same lock). Nothing was written while the lock was held.
     assert "zeta_webui" in log
     assert "service update" not in log and "deploy.sh freya" not in log
-    assert "DEFERRED: freya zeta" in done.stderr
+    assert "DEFERRED: zeta freya" in done.stderr
     assert done.returncode == 1
 
 
-def test_a_failed_full_deploy_stops_the_rollout(rig):
+@pytest.mark.parametrize("parallel", [1, 4])
+def test_a_failed_full_deploy_stops_the_rollout(rig, parallel):
     rig.org("freya")
     rig.org("zeta", webui=OLD)
-    done, log = rig(FAKE_NEW_CORES="freya", FAKE_DEPLOY_RC=1)
+    done, log = rig(FAKE_NEW_CORES="freya", FAKE_DEPLOY_RC=1,
+                    HL_ROLLOUT_PARALLEL=parallel)
     assert done.returncode == 1
     assert "FAILED:   freya" in done.stderr
-    assert "zeta_webui" not in log
+    if parallel == 1:
+        assert "zeta_webui" not in log
+    else:
+        assert "updated:  zeta" in done.stdout
 
 
 def test_a_rerun_does_not_wave_through_an_unhealthy_canary(rig):
@@ -251,3 +259,78 @@ def test_a_deferred_enable_that_lost_its_gate_is_not_reported_enabled(rig):
     assert "deploy.sh freya" in log
     assert "freya(core-too-old)" in done.stdout
     assert "enabled:  none" in done.stdout
+
+
+@pytest.mark.parametrize("parallel", [1, 2, 4])
+def test_bounded_parallel_updates_follow_canaries(rig, parallel):
+    for org in ["sandbox", "acme", "alpha", "beta", "gamma", "omega", "zeta"]:
+        rig.org(org, webui=OLD)
+    done, log = rig(HL_ROLLOUT_PARALLEL=parallel, FAKE_UPDATE_SLEEP=0.15)
+    assert done.returncode == 0, done.stderr
+    active = set()
+    peak = 0
+    finished = set()
+    for line in log.splitlines():
+        if line.startswith("start "):
+            _, org, held = line.split()
+            assert held == "held=1"
+            if org not in {"sandbox", "acme"}:
+                assert {"sandbox", "acme"} <= finished
+            if org == "acme":
+                assert "sandbox" in finished
+            active.add(org)
+            peak = max(peak, len(active))
+        elif line.startswith("finish "):
+            org = line.split()[1]
+            active.remove(org)
+            finished.add(org)
+    assert peak == parallel
+    assert not active
+    depth = 0
+    for line in done.stdout.splitlines():
+        if line.startswith("::group::"):
+            assert depth == 0
+            depth += 1
+        elif line == "::endgroup::":
+            depth -= 1
+    assert depth == 0
+
+
+def test_batch_failure_drains_workers_without_starting_more(rig):
+    for org in ["alpha", "beta", "gamma", "omega"]:
+        rig.org(org, webui=OLD)
+    rig.org("full", config="[deploy]\nwebui = true\n")
+    done, log = rig(HL_ROLLOUT_PARALLEL=2, FAKE_UPDATE_SLEEP=0.2,
+                    FAKE_ROLLBACK="alpha beta")
+    assert done.returncode == 1
+    assert "start alpha" in log and "start beta" in log
+    assert "finish alpha" in log and "finish beta" in log
+    assert "start gamma" not in log and "start omega" not in log
+    assert "deploy.sh" not in log
+    failed = next(line for line in done.stderr.splitlines() if "FAILED:   " in line)
+    assert "alpha" in failed and "beta" in failed
+
+
+def test_busy_lock_defers_entire_batch_and_is_released(rig):
+    for org in ["alpha", "beta", "gamma"]:
+        rig.org(org, webui=OLD)
+    rig.lock.touch()
+    with rig.lock.open() as lock:
+        import fcntl
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        done, log = rig(HL_ROLLOUT_LOCK_WAIT=0, HL_FLEET_LOCK_WAIT=0)
+    assert done.returncode == 1
+    assert "start " not in log
+    assert "DEFERRED: alpha beta gamma" in done.stderr
+    done, log = rig(FAKE_UPDATE_SLEEP=0.05)
+    assert done.returncode == 0, done.stderr
+    with rig.lock.open() as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "abc"])
+def test_invalid_parallel_limit_is_rejected(rig, value):
+    done, log = rig(HL_ROLLOUT_PARALLEL=value)
+    assert done.returncode == 1
+    assert "must be a positive integer" in done.stderr
+    assert not log
