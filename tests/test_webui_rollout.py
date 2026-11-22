@@ -8,8 +8,11 @@ already on the sidecar only gets `docker service update --image` on its webui se
 Fakes for docker/curl/deploy.sh on PATH; swarm state is one file per service.
 """
 import os
+import fcntl
+import signal
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -93,20 +96,26 @@ exit 0
         if webui:
             (state / f"{name}_webui").write_text(webui, encoding="utf-8")
 
-    def run(*args, **env):
-        done = subprocess.run(
+    def start(*args, **env):
+        return subprocess.Popen(
             ["bash", str(repo / "bin" / "webui-rollout.sh"), *args],
-            cwd=repo, capture_output=True, text=True, timeout=120,
+            cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}",
                  "CALLS": str(calls), "SWARM": str(state),
                  "HL_FLEET_LOCK_DIR": str(tmp_path),
                  **{k: str(v) for k, v in env.items()}},
         )
+    def run(*args, **env):
+        process = start(*args, **env)
+        stdout, stderr = process.communicate(timeout=120)
+        done = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
         return done, calls.read_text(encoding="utf-8")
 
     run.org = org
     run.state = state
     run.lock = tmp_path / ".fleet-op.lock"
+    run.start = start
+    run.calls = calls
     return run
 
 
@@ -356,3 +365,64 @@ def test_batch_cleans_up_and_handles_a_worker_without_status(rig, tmp_path, kill
         assert "FAILED:   alpha" in done.stderr
         assert "start gamma" not in log
         assert "finish beta" in log
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
+def test_interrupted_batch_drains_workers_before_releasing_lock(rig, tmp_path, sig):
+    for org in ["alpha", "beta", "gamma"]:
+        rig.org(org, webui=OLD)
+    scratch = tmp_path / "batch-temp"
+    scratch.mkdir()
+    process = rig.start(HL_ROLLOUT_PARALLEL=2, FAKE_UPDATE_SLEEP=0.8, TMPDIR=scratch)
+    try:
+        deadline = time.monotonic() + 5
+        while rig.calls.read_text().count("start ") < 2:
+            assert process.poll() is None
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        process.send_signal(sig)
+        time.sleep(0.1)
+        assert "finish " not in rig.calls.read_text()
+        assert process.poll() is None
+        with rig.lock.open() as lock:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        stdout, stderr = process.communicate(timeout=5)
+        assert process.returncode == 128 + sig, (stdout, stderr)
+        log = rig.calls.read_text()
+        assert "finish alpha" in log and "finish beta" in log
+        assert "start gamma" not in log
+        assert not list(scratch.iterdir())
+        with rig.lock.open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.communicate(timeout=5)
+
+
+@pytest.mark.parametrize("unhealthy", [False, True])
+def test_current_noncanary_health_gates_batch_on_retry(rig, unhealthy):
+    rig.org("alpha", webui=OLD)
+    rig.org("zeta", webui=OLD)
+    done, _ = rig(FAKE_UNHEALTHY="alpha", HL_WEBUI_SMOKE_TRIES=1,
+                  HL_ROLLOUT_PARALLEL=1)
+    assert done.returncode == 1
+    done, log = rig(FAKE_UNHEALTHY="alpha" if unhealthy else "", HL_WEBUI_SMOKE_TRIES=1)
+    assert done.returncode == (1 if unhealthy else 0), done.stderr
+    if unhealthy:
+        assert "FAILED:   alpha" in done.stderr
+        assert "start zeta" not in log
+    else:
+        assert "current:  alpha" in done.stdout
+        assert "start zeta" in log
+
+
+@pytest.mark.parametrize("parallel", [1, 4])
+def test_unknown_selected_org_is_skipped_without_blocking_valid_org(rig, parallel):
+    rig.org("zeta", webui=OLD)
+    done, log = rig("retired-org", "zeta", HL_ROLLOUT_PARALLEL=parallel)
+    assert done.returncode == 0, done.stderr
+    assert "retired-org(not-provisioned)" in done.stdout
+    assert "updated:  zeta" in done.stdout
+    assert "start zeta" in log

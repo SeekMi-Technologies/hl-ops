@@ -193,13 +193,13 @@ roll_org() {
 
 # Parent owns fd 201 throughout; workers close their copy before invoking any children.
 batch() {
-  local dir next=0 active=0 i org image domain rc
+  local dir next=0 active=0 interrupted=0 i org image domain rc
   local -a pids=()
   dir="$(mktemp -d)"
   trap 'rm -rf "$dir"' EXIT
-  trap 'exit 129' HUP
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
+  trap 'interrupted=129' HUP
+  trap 'interrupted=130' INT
+  trap 'interrupted=143' TERM
   trap 'rm -rf "$dir"; trap - EXIT RETURN HUP INT TERM' RETURN
   while (( next < ${#batch_orgs[@]} || active )); do
     for i in "${!pids[@]}"; do
@@ -212,7 +212,7 @@ batch() {
       unset 'pids[i]'
       active=$((active - 1))
     done
-    while [[ -z "$failed" ]] && (( active < parallel && next < ${#batch_orgs[@]} )); do
+    while [[ -z "$failed" ]] && (( !interrupted && active < parallel && next < ${#batch_orgs[@]} )); do
       i=$next org="${batch_orgs[$next]}" image="${batch_images[$next]}" domain="${batch_domains[$next]}"
       (
         trap - EXIT RETURN HUP INT TERM
@@ -229,6 +229,7 @@ batch() {
     (( active )) || break
     wait -n || true
   done
+  (( interrupted == 0 )) || exit "$interrupted"
   [[ -z "$failed" ]]
 }
 
@@ -246,18 +247,24 @@ else
     for org in "${orgs[@]}"; do
       [[ "$org" != sandbox && "$org" != acme ]] || continue
       cfg="orgs/$org/config.toml"
+      if [[ ! -f "$cfg" ]] || grep -qE '^[[:space:]]*webui[[:space:]]*=[[:space:]]*false' "$cfg" \
+          || ! docker service inspect "${org}_core" >/dev/null 2>&1; then
+        serial+=("$org")
+        continue
+      fi
       IFS='|' read -r have state < <(webui_state "$org") || true
       image="$(_toml_str webui_image "$cfg")"; image="${image:-$fleet_image}"
-      if [[ -n "$have" ]] && ! grep -qE '^[[:space:]]*webui[[:space:]]*=[[:space:]]*false' "$cfg" \
-          && docker service inspect "${org}_core" >/dev/null 2>&1 \
-          && { ! on_image "$have" "$image" || [[ "$state" == paused || "$state" == rollback_* ]]; }; then
+      if [[ -n "$have" ]] && on_image "$have" "$image" \
+          && [[ "$state" != paused && "$state" != rollback_* ]]; then
+        roll_org "$org" || break
+      elif [[ -n "$have" ]]; then
         domain="$(_toml_str domain "$cfg")"; domain="${domain:-$fleet_domain}"
         batch_orgs+=("$org") batch_images+=("$image") batch_domains+=("$domain")
       else
         serial+=("$org")
       fi
     done
-    if (( ${#batch_orgs[@]} )); then
+    if [[ -z "$failed" ]] && (( ${#batch_orgs[@]} )); then
       rc=0; locked "${HL_ROLLOUT_LOCK_WAIT:-120}" batch || rc=$?
       if (( rc == 75 )); then
         for i in "${!batch_orgs[@]}"; do
