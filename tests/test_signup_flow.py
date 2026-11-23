@@ -4,6 +4,7 @@ FakeApi mirrors the landing store's compare-and-swap rules (stevin-landing
 functions/_lib/signup.ts), so these tests exercise the same races the real one refuses.
 """
 import asyncio
+import re
 import shutil
 import smtplib
 from datetime import datetime, timedelta, timezone
@@ -13,12 +14,13 @@ from types import SimpleNamespace
 import pytest
 
 from bot import cards, deploy_flow as deploy_mod, fleet_status, gitops, images, mailer, orggen
-from bot import pgquery, signup_flow as flow_mod
+from bot import pgquery, signup_flow as flow_mod, slack_render
 from bot.signup_api import ApiResult, SignupApi
 from bot.state import RunState
 
 ROOT = Path(__file__).resolve().parent.parent
-OPS = "oc_ops"
+OPS = "C0OPS"
+TEAM = "T0TEAM"
 NOW = datetime(2026, 11, 2, 12, 0, tzinfo=timezone.utc)
 
 
@@ -99,8 +101,14 @@ class FakeApi:
 
 class FakeChannel:
     def __init__(self):
-        self.sent, self.cards, self.updates = [], [], []
+        self.sent, self.cards, self.updates, self.private = [], [], [], []
         self._n = 0
+        self.dm_ok = True
+
+    async def send_private(self, user_id, text):
+        if self.dm_ok:
+            self.private.append((user_id, text))
+        return self.dm_ok
 
     async def send(self, chat_id, text):
         self.sent.append((chat_id, text))
@@ -109,7 +117,7 @@ class FakeChannel:
     async def send_card(self, chat_id, card):
         self._n += 1
         self.cards.append((chat_id, card))
-        return f"om_{self._n}"
+        return slack_render.encode_ref(TEAM, chat_id, f"170000000{self._n}.000100")
 
     async def update_card(self, message_id, card):
         self.updates.append((message_id, card))
@@ -171,7 +179,7 @@ def env(repo, monkeypatch):
     monkeypatch.setattr(fleet_status, "readyz_ok", readyz)
     monkeypatch.setattr(pgquery, "owner_exists", owner_exists)
 
-    cfg = SimpleNamespace(repo_dir=repo, ops_chat_id=OPS, dry_run=False,
+    cfg = SimpleNamespace(repo_dir=repo, ops_chat_id=OPS, slack_team_id=TEAM, dry_run=False,
                           signup_api_url="https://stevinhq.com")
     api, channel, deploy, mail = FakeApi(), FakeChannel(), FakeDeploy(), FakeMailer()
     flow = flow_mod.SignupFlow(cfg, channel, RunState(), deploy, api, mail, clock=lambda: 10**9)
@@ -221,12 +229,14 @@ def test_review_card_posts_once_and_records_itself(env):
     run(env.flow.tick())
     run(env.flow.tick())
     assert len(env.channel.cards) == 1
-    assert env.api.rows["a1b2c3d4-0000"]["card_message_id"] == "om_1"
+    recorded = env.api.rows["a1b2c3d4-0000"]["card_message_id"]
+    assert re.fullmatch(r"[A-Za-z0-9_-]{1,100}", recorded), "what the landing store accepts"
+    assert slack_render.decode_ref(recorded) == (TEAM, OPS, "1700000001.000100")
     card = env.channel.cards[0][1]
-    body = card["body"]["elements"][0]["content"]
+    body = card["elements"][0]["text"]
     assert "acmerobotics" in body and "https://acmerobotics.stevin.app" in body
     assert "Acme \\*Robotics\\*" in body, "markdown body: customer text is escaped"
-    assert card["header"]["title"]["content"] == "New signup: Acme *Robotics*", "plain title: as typed"
+    assert card["title"] == "New signup: Acme *Robotics*", "plain title: as typed"
 
 
 def test_losing_the_card_race_retires_our_card(env):
@@ -242,6 +252,35 @@ def test_losing_the_card_race_retires_our_card(env):
     run(env.flow.refresh())
     run(env.flow.post_new_cards())
     assert env.channel.updates and "Duplicate" in str(env.channel.updates[0][1])
+
+
+def test_a_review_posted_before_the_move_is_listed_once_and_never_reposted(env):
+    """A request whose card went to the previous chat keeps its place in the store: it
+    is named in the ops channel for a typed decision, not given a second card, a fresh
+    timestamp or a second chance at provisioning."""
+    posted = iso(NOW - timedelta(hours=3))
+    env.api.add(card_posted_at=posted, card_message_id="om_x100b4f0c1")
+    env.api.add(sid="ffff0000-1111", company="Newco", slug_requested="newco")
+    run(env.flow.tick())
+    run(env.flow.tick())
+    listed = [t for t in texts(env) if "no card in this channel" in t]
+    assert len(listed) == 1 and "`a1b2c3d4`" in listed[0] and "ffff0000" not in listed[0]
+    assert len(env.channel.cards) == 1, "only the new request gets a card"
+    legacy = env.api.rows["a1b2c3d4-0000"]
+    assert (legacy["card_posted_at"], legacy["card_message_id"]) == (posted, "om_x100b4f0c1")
+    assert "decide by id" in env.flow.summary()
+    run(env.flow.approve("a1b2c3d4-0000", "U0ALICE"))
+    run(env.flow.approve("a1b2c3d4-0000", "U0BOB"))
+    assert len(env.deploy.executed) == 1, "decided once, provisioned once"
+
+
+def test_an_expired_review_from_before_the_move_is_not_sent_to_slack(env):
+    run(env.flow.close_expired([{"id": "old", "card_message_id": "om_x100b4f0c1"},
+                                {"id": "gone", "card_message_id": None}]))
+    assert env.channel.updates == []
+    ours = slack_render.encode_ref(TEAM, OPS, "1700000001.000100")
+    run(env.flow.close_expired([{"id": "new", "card_message_id": ours}]))
+    assert [m for m, _ in env.channel.updates] == [ours]
 
 
 def test_card_warns_when_the_subdomain_is_already_an_org(env):
@@ -261,7 +300,7 @@ def test_approve_claims_then_deploys_with_the_customer_as_admin(env):
     assert action.params == {"org": "acmerobotics", "admin_email": "lin@acme.example",
                              "github_repo": "", "image": "ghcr.io/x/hl:main-abc",
                              "chat_id": OPS, "signup_id": "a1b2c3d4-0000"}
-    assert action.requester_open_id == "ou_op"
+    assert action.requester_id == "ou_op"
     first, last = str(env.channel.updates[0][1]), str(env.channel.updates[-1][1])
     assert "Checking" in first, "the tap is answered before the slow checks"
     assert "Approved" in last
@@ -465,7 +504,7 @@ def _deploy_flow(repo, monkeypatch, channel):
 
 def _action(**params):
     from bot.state import PendingAction
-    return PendingAction(kind="deploy", requester_open_id="ou_op", holds_busy=True, params={
+    return PendingAction(kind="deploy", requester_id="ou_op", holds_busy=True, params={
         "org": "acmerobotics", "admin_email": "lin@acme.example", "github_repo": "",
         "image": "img", "chat_id": OPS, **params})
 
@@ -485,7 +524,21 @@ def test_operator_deploy_still_dms_the_password(repo, monkeypatch):
     flow, _ = _deploy_flow(repo, monkeypatch, channel)
     run(flow.execute(_action()))
     assert flow.signup_hooks.finished == []
-    assert any("SECRETpw123" in t for _, t in channel.sent)
+    assert [u for u, t in channel.private if "SECRETpw123" in t] == ["ou_op"]
+    assert "SECRETpw123" not in str(channel.sent) + str(channel.cards), "DM only"
+
+
+def test_an_undelivered_password_is_reported_not_claimed(repo, monkeypatch):
+    """A DM that fails must not read as success, and the password must not fall back
+    to the channel: ops is told it was not delivered and how to recover."""
+    channel = FakeChannel()
+    channel.dm_ok = False
+    flow, _ = _deploy_flow(repo, monkeypatch, channel)
+    run(flow.execute(_action()))
+    everything = str(channel.sent) + str(channel.cards) + str(channel.updates)
+    assert "SECRETpw123" not in everything
+    assert "NOT delivered" in str(channel.cards[-1][1])
+    assert any("NOT delivered" in t and "retry acmerobotics" in t for _, t in channel.sent)
 
 
 def test_crash_mid_deploy_reports_failure_for_a_signup(repo, monkeypatch):

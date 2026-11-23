@@ -46,7 +46,7 @@ bin/db-survey.sh        the same for the whole fleet, as a table
 bin/db-backup.sh        pg_dump one org (deploy.sh runs it before any migration)
 bin/db-restore.sh       reload one org from a dump — destructive, operator-only
 bin/db-rehearse.sh      migrate a COPY and diff it against a clean database
-bot/                    fleet-admin Feishu bot: one-click onboarding + upgrades (see §G)
+bot/                    fleet-admin Slack bot: one-click onboarding + upgrades (see §G)
 .github/workflows/      hl-ops deploy pipeline (repository_dispatch / config-push)
 ```
 
@@ -127,7 +127,7 @@ push, then `repository_dispatch` → this repo).
 
 ## B. Onboard a new org (~10 min of human input)
 
-> **Preferred path:** `deploy <org> <admin_email>` in the fleet-bot ops chat does all of
+> **Preferred path:** `deploy <org> <admin_email>` in the fleet-bot ops channel does all of
 > the below in one confirmed click — see §G. The manual steps remain the reference (and
 > the fallback if the bot is down).
 
@@ -325,16 +325,19 @@ Rotating `jwt_secret` invalidates live sessions (expected).
 
 ## G. Fleet bot (one-click onboarding + upgrades)
 
-An always-on Feishu bot (`bot/`, one small Swarm service on the manager) that fronts the
-scripts above for the internal ops team. Mutating commands (ops group chat only, operator
-allowlist, every action behind a confirm card):
+An always-on Slack bot (`bot/`, one small Swarm service on the manager) that fronts the
+scripts above for the internal ops team. It is its own single-workspace Slack app on
+Socket Mode — one outbound WebSocket, no inbound port — and has nothing to do with the
+tenant bots or an org's own chat connection. Mutating commands (ops channel only,
+operator allowlist, every action behind a confirm card):
 
 - `deploy <org> <admin_email> [repo] [image]` — full §B onboarding: generates
   `orgs/<org>/` (fresh sops-encrypted secrets), commits + pushes it (`[skip ci]`, the
   commit names the requester — that push IS the audit trail), runs `bin/provision.sh`
-  with a live progress card, then posts the console URL and DMs the admin password to
-  the requester exactly once. The org connects its own Feishu app afterwards from the
-  console ("Connect Feishu") — the bot never touches org Feishu creds.
+  with a live progress card, then DMs the admin password to the requester exactly once
+  (their 1:1 DM with the bot, never the channel) and posts the console URL. The org
+  connects its own Feishu app afterwards from the console ("Connect Feishu") — the bot
+  never touches org Feishu creds.
 - `retry <org>` — re-run provisioning after a failure (provision.sh is idempotent).
 - `redeploy <org>` — rolling redeploy at the org's current image (config pickup).
 - `upgrade <org>|all` — roll org(s) onto the newest shared `main-<sha>` image (built by
@@ -380,30 +383,71 @@ audit — the bot log still records who ran what):
 - `logs <org> [lines]` — tail the org core's logs (≤200 lines, truncated to card
   size). Note logs can contain org data; treat DMs accordingly.
 
-**Slash panel:** at boot the bot reconciles the app's native `/` picker
-(`bot/slash.py` → `app_slash_commands` API) with the command registry — picking a
-command fills `/name` into the composer, args still typed. Needs the
-`application:app_slash_command:read` + `:write` scopes on the app and a republished
-version (Feishu ≥7.70); without them the sync logs a warning and typed commands
-are unaffected — `/name` and `name` both work either way. In group chats a command
-still has to @ the bot, same as any message.
-
 **Fleet image policy:** all orgs run the same `main-<sha>` image. A per-org `org/<org>`
 code branch (and its `<org>-<sha>` image) is the escape hatch only; mark such orgs
 `image_channel = "org"` in their config.toml.
 
-**Setup (one-time):** create the internal fleet-admin Feishu app (bot capability,
-`im:message` send/receive, `application:app_slash_command:read`/`:write` for the `/`
-picker, long-connection events); create an hl-ops write deploy key;
-fill `bot/secrets.example.env` → `bot/secrets.enc` (sops); on the manager:
-`bin/secrets.sh bot`, build `bot/Dockerfile`, edit the `EDIT` fields in `bot/stack.yml`,
-`docker stack deploy -c bot/stack.yml fleetbot`. Set `FLEETBOT_DRY_RUN=1` for a full
-no-mutation rehearsal first.
+**Talking to it:** in the ops channel, mention it first (`@fleetbot upgrade acme`) —
+it ignores channel chatter and edits. `/fleet <command> [args]` is the same registry
+behind one slash command, there for discovery; because nobody else sees a slash command
+being typed, the bot first posts who ran what (arguments that are not a slug, email,
+image or number are shown as `[hidden]`) and a mutation that cannot be announced does
+not run. In the bot's own DM (App Home → Messages) the mention is not needed.
+
+**Setup (one-time):**
+1. Create the Slack app from `bot/slack-manifest.yml` in the ops workspace (Socket
+   Mode, so no request URL and no inbound port). Scopes are `app_mentions:read`,
+   `im:history`, `chat:write`, `im:write`, `commands` — no channel history, no admin
+   scopes, no user token.
+2. Generate an app-level token with `connections:write` (`xapp-…`), install the app
+   and copy the bot token (`xoxb-…`). Put both in `bot/secrets.enc`
+   (`bot/secrets.example.env` → sops) as `fleetbot_slack_app_token` /
+   `fleetbot_slack_bot_token`.
+3. Invite the bot to the one **private, non-shared** ops channel.
+4. Fill the `EDIT` fields in `bot/stack.yml` with **ids, not names**:
+   `FLEETBOT_SLACK_TEAM_ID` (T…), `FLEETBOT_OPS_CHANNEL_ID` (C…, from the channel's
+   "About" panel) and `FLEETBOT_ALLOWED_USER_IDS` (each operator's member id, U…, from
+   their profile → "Copy member ID"). Verify each operator in person; a display name
+   is not an identity.
+5. Create an hl-ops write deploy key; on the manager: `bin/secrets.sh bot`, build
+   `bot/Dockerfile`, `docker stack deploy -c bot/stack.yml fleetbot`. Set
+   `FLEETBOT_DRY_RUN=1` for a no-mutation rehearsal first — but never with
+   `FLEETBOT_SIGNUP_API` pointed at production: the signup loop still records card
+   postings and acknowledges outgoing mail in dry-run.
+
+The bot refuses to start if any id is missing or misshapen, if a token is of the wrong
+kind, or if the bot token belongs to a different workspace than `FLEETBOT_SLACK_TEAM_ID`.
 
 **Trust model:** the bot container concentrates fleet powers (docker socket, age key,
-PG admin URL) — the direct-exec design decision. The two authz gates (ops chat AND
-allowlist) are therefore load-bearing; keep the operator list short and the image patched.
-The only relaxation is read-only commands in DMs — still allowlist-gated, never mutating.
+PG admin URL) — the direct-exec design decision. The gates (this workspace AND the ops
+channel AND the operator allowlist) are therefore load-bearing and are checked on every
+mention, DM, slash command and button tap, before a confirm is consumed; keep the
+operator list short and the image patched. The only relaxation is read-only commands in
+an operator's 1:1 DM with the bot — still allowlist-gated, never mutating. Group DMs,
+other channels, externally shared channels, other bots and edited messages are refused.
+Bootstrap admin credentials go only to the requesting operator's 1:1 DM, opened by the
+bot; if that DM cannot be delivered the ops channel is told so (without the secret) and
+`retry <org>` re-sends them.
+
+**Moving from Feishu (cutover, once):** the Feishu and Slack bots must never run at the
+same time — two signup pollers would race.
+1. *Pilot* with a test Slack app against fixtures or a disposable fleet: dummy secrets,
+   separate storage, a fake signup API and mailbox. Check `help`/`ls`, a DM read, a
+   denied DM mutation, a confirm, a typed `delete`, and a credentials DM.
+2. *Switch:* freeze new mutations, let running jobs finish, note pending confirms and
+   open signup ids. Stop the Feishu bot **before** deploying this one. Confirm cards
+   from before the restart are dead and must be re-requested; signup requests are not —
+   the store keeps them. Reviews whose card was posted to Feishu are listed once in the
+   ops channel by id (`signup approve <id>` / `signup reject <id>`); nothing is
+   reposted, re-timed or re-mailed. Smoke-test `help`/`status`, DM isolation and signup
+   visibility, then run one approved canary operation before reopening fleet-wide writes.
+3. *Roll back* on unexpected authorization, duplicate execution, a missed signup or
+   mail, misdelivered credentials or sustained transport failure: stop the Slack bot
+   first, reconcile git/Swarm state and signup/outbox records, then restore the pinned
+   Feishu image and config (the last Feishu commit is the parent of this change) with a
+   single poller. Decide Slack-era open reviews by id; do not replay operations. Keep
+   `fleetbot_feishu_app_secret` in `bot/secrets.enc` until the observation window ends
+   and operators sign off, then revoke the Feishu app's credentials.
 
 **Per-worker stats (opt-in, multi-node only):** live cpu/mem on worker nodes needs the bot
 to reach each worker's docker over SSH. Create a **dedicated** key (not the git deploy
@@ -420,7 +464,7 @@ manager-local — capacity + task placement for every node still show without it
 stevinhq.com/get-started (stevin-landing `functions/api`). The landing page stores requests
 in Cloudflare D1; the bot polls it **outbound** every 15s (`bot/signup_flow.py`), so the
 manager still takes no inbound traffic.
-- **Review:** each email-verified request becomes an Approve/Reject card in the ops chat.
+- **Review:** each email-verified request becomes an Approve/Reject card in the ops channel.
   The card shows the requested subdomain, its URL, the chat platform and Postgres capacity.
   It expires after 48h unreviewed; `signup reopen <id>` brings it back.
 - **Approve:** pre-checks slug, Postgres budget, busy and image, then claims the request

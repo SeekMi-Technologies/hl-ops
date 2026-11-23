@@ -1,4 +1,4 @@
-"""Self-serve registration: landing-page signup → Feishu approval → deploy → email (#160).
+"""Self-serve registration: landing-page signup → ops-channel approval → deploy → email (#160).
 
 The landing page (stevin-landing functions/api) stores requests and renders customer
 email. This loop polls it outbound every POLL_S and:
@@ -26,7 +26,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from . import cards, fleet_status, gitops, images, orggen, pgquery
+from . import cards, fleet_status, gitops, images, orggen, pgquery, slack_render
 from .config import Config
 from .mailer import MailError, Mailer
 from .signup_api import SignupApi, SignupApiError
@@ -64,6 +64,7 @@ class SignupFlow:
         self.running: set[str] = set()          # signup ids this process is deploying
         self._card_ids: dict[str, str] = {}     # posted but not yet recorded (retry the record)
         self._mail_alerted: set[str] = set()
+        self._legacy_listed = False             # the one-time inventory after the move
         self._poll_failures = 0
         now = clock()
         self._last = {"slugs": 0.0, "reconcile": 0.0,
@@ -99,6 +100,7 @@ class SignupFlow:
         self.rows = {row["id"]: row for row in work.get("signups", [])}
         await self.send_mail(work.get("outbox", []))
         await self.close_expired(work.get("expired_cards", []))
+        await self.list_legacy_cards()
         await self.post_new_cards()
         if now - self._last["reconcile"] >= RECONCILE_S:
             await self.reconcile()
@@ -179,9 +181,37 @@ class SignupFlow:
                 await self.channel.update_card(message_id, cards.signup_closed(
                     sid=sid, title="Duplicate card", status="Handled on another card."))
 
+    def legacy_cards(self) -> list[dict[str, Any]]:
+        """Requests still awaiting review whose card is not in this workspace — posted
+        to the previous chat before the move to Slack."""
+        return [row for row in self.rows.values()
+                if row["status"] == "verified" and row.get("card_posted_at")
+                and not self._our_card(row.get("card_message_id"))]
+
+    def _our_card(self, message_id: str | None) -> bool:
+        ref = slack_render.decode_ref(message_id)
+        return ref is not None and ref[0] == getattr(self.cfg, "slack_team_id", ref[0])
+
+    async def list_legacy_cards(self) -> None:
+        """Once per process: name the reviews that have no card here, so an operator
+        can decide them by id. Nothing is reposted or reset — the request keeps its
+        timestamps and its 48h expiry, and is decided exactly once by the store."""
+        if self._legacy_listed:
+            return
+        legacy = self.legacy_cards()
+        if legacy:
+            lines = [f"📋 **{len(legacy)} signup review(s) have no card in this channel** "
+                     "(posted before the move to Slack). Decide each by id — "
+                     "`signup approve <id>` or `signup reject <id>`:"]
+            lines += [f"`{r['id'][:8]}` · `{r['slug_requested']}` · "
+                      f"{cards.md_escape(r['company'], 60)}" for r in legacy]
+            if await self.channel.send(self.cfg.ops_chat_id, "\n".join(lines)) is None:
+                return  # not delivered; the next tick tries again
+        self._legacy_listed = True
+
     async def close_expired(self, expired: list[dict[str, Any]]) -> None:
         for item in expired:
-            if item.get("card_message_id"):
+            if self._our_card(item.get("card_message_id")):
                 await self.channel.update_card(item["card_message_id"], cards.signup_closed(
                     sid=item["id"], title="⌛ Signup expired",
                     status=f"Not reviewed within 48h. To review it again: "
@@ -212,7 +242,7 @@ class SignupFlow:
             # tens of seconds; a card that sits unchanged that long reads as broken.
             await self.channel.update_card(message_id, cards.signup_closed(
                 sid=sid, title="⏳ Checking before onboarding…",
-                status=f"<at id={operator}></at> approved. Checking the subdomain, Postgres "
+                status=f"{cards.mention(operator)} approved. Checking the subdomain, Postgres "
                        f"capacity and the image — this card updates when that is done."))
         row = await self._fresh_row(sid)
         if row is None or row["status"] != "verified":
@@ -261,14 +291,14 @@ class SignupFlow:
         if message_id:
             await self.channel.update_card(message_id, cards.signup_decided(
                 company=company, approved=True,
-                status=f"Approved by <at id={operator}></at> → `{slug}` · onboarding below. "
+                status=f"Approved by {cards.mention(operator)} → `{slug}` · onboarding below. "
                        f"The customer is emailed when it is live."))
         try:
             await self.deploy_flow.execute(PendingAction(
                 kind="deploy",
                 params={"org": slug, "admin_email": row["email"], "github_repo": "",
                         "image": image, "chat_id": self.cfg.ops_chat_id, "signup_id": sid},
-                requester_open_id=operator,
+                requester_id=operator,
                 holds_busy=True,
             ))
         finally:
@@ -277,7 +307,7 @@ class SignupFlow:
     async def reject(self, sid: str, operator: str, *, message_id: str | None = None) -> None:
         if message_id:  # answer the tap at once, as approve does
             await self.channel.update_card(message_id, cards.signup_closed(
-                sid=sid, title="⏳ Rejecting…", status=f"<at id={operator}></at> rejected."))
+                sid=sid, title="⏳ Rejecting…", status=f"{cards.mention(operator)} rejected."))
         row = await self._fresh_row(sid)
         result = await self.api.transition(sid, "reject", operator=operator)
         company = cards.md_escape(row["company"]) if row else sid[:8]
@@ -292,7 +322,7 @@ class SignupFlow:
         if message_id:
             await self.channel.update_card(message_id, cards.signup_decided(
                 company=row["company"] if row else sid[:8], approved=False,
-                status=f"Rejected by <at id={operator}></at>. A polite decline email is queued."))
+                status=f"Rejected by {cards.mention(operator)}. A polite decline email is queued."))
         else:
             await self._ops(f"Rejected {company}; decline email queued.")
 
@@ -417,6 +447,8 @@ class SignupFlow:
         for r in open_rows:
             slug = r.get("slug_final") or r["slug_requested"]
             extra = f" — {cards.md_escape(r['last_error'], 120)}" if r.get("last_error") else ""
+            if r in self.legacy_cards():
+                extra += " — no card in this channel, decide by id"
             lines.append(f"`{r['id'][:8]}` {r['status']} · `{slug}` · "
                          f"{cards.md_escape(r['company'], 60)}{extra}")
         return "\n".join(lines)

@@ -26,7 +26,7 @@ log = logging.getLogger("fleetbot.status")
 ORG_SERVICES = ("core",)
 
 LOGS_MAX_LINES = 200
-LOGS_MAX_CHARS = 3500  # Feishu card body headroom
+LOGS_MAX_CHARS = 3500  # keeps a log card to a couple of message sections
 
 
 class FleetStatusError(Exception):

@@ -56,7 +56,7 @@ class DeleteFlow:
 
         self.state.arm_delete(org, PendingAction(
             kind="delete", params={"org": org, "chat_id": chat_id},
-            requester_open_id=requester,
+            requester_id=requester,
         ))
         footprint = [
             f"- swarm stack `{org}` (service `{org}_core`)"
@@ -80,7 +80,8 @@ class DeleteFlow:
         if self.state.is_busy(org):
             await self.channel.send(chat_id, f"❌ a flow for `{org}` is already in flight")
             return
-        action.requester_open_id = requester  # whoever confirms owns the audit trail
+        action.confirmed_by = requester  # the audit trail names both operators
+        action.requester_id = action.requester_id or requester
         action.params["chat_id"] = chat_id
         await self.execute(action)
 
@@ -103,7 +104,7 @@ class DeleteFlow:
             stages=cards.DELETE_STAGES))
 
         record = await self._run(progress_id, title, org, chat_id,
-                                 requester=action.requester_open_id)
+                                 requester=action.requester_id)
         if record is None:
             return
 
@@ -125,7 +126,7 @@ class DeleteFlow:
                 sha = await gitops.commit_and_push(
                     self.cfg, paths=[f"orgs/{org}"],
                     message=f"[skip ci] offboard {org} via fleet bot "
-                            f"(requested by {action.requester_open_id})")
+                            f"(requested by {action.audit})")
 
         if progress_id:
             await self.channel.update_card(progress_id, cards.progress(
@@ -163,7 +164,7 @@ class DeleteFlow:
             self.metrics.record(timer.done(ok=False, error=f"failed at {exc.stage}"))
             retry_token = self.state.add_pending(PendingAction(
                 kind="delete", params={"org": org, "chat_id": chat_id},
-                requester_open_id="",  # whoever taps Retry is re-authorized at tap time
+                requester_id="",  # whoever taps Retry is re-authorized at tap time
             ))
             failure_card = cards.failure(title=title, stage=exc.stage,
                                          log_tail=exc.log_tail, token=retry_token)

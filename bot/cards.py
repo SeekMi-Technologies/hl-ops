@@ -1,17 +1,76 @@
 """Card builders — every interactive surface the bot shows, in one place.
 
-Mirrors the app repo's confirm-card pattern (Hidden_Layer_Internal encoder/channels/
-feishu.py): buttons carry a small dict that round-trips through the cardAction event;
-ours are namespaced `{"fb": ...}` so the two bots' cards can never confuse each other.
-A decided card is always REPLACED (buttons removed) before the slow work runs, so a
-second tap is impossible.
+A card is a chat-platform-neutral dict: a title, a tone (blue/green/orange/red/grey) and
+a list of elements (markdown, code, table, note, buttons). Flows ask for a confirm, a
+progress update, a report, a warning or an outcome here; bot/slack_render.py is the only
+place that knows Block Kit. Text is written in one small dialect — `**bold**`,
+`` `code` ``, fenced blocks, backslash escapes, `mention()` — which the renderer
+translates and escapes.
+
+Buttons carry a small dict that round-trips through the tap event, namespaced
+`{"fb": ...}`. A decided card is always REPLACED (buttons removed) before the slow work
+runs, so a second tap is impossible.
 """
 from __future__ import annotations
 
 import time
 from typing import Any
 
-from lark_channel import new_card
+# Wraps a user id in a mention. A control character no customer text survives with
+# (md_escape/plain drop them), so only the bot can author a mention.
+MENTION_MARK = "\x1f"
+_FENCE = "`" * 3
+
+
+class _Card:
+    def __init__(self) -> None:
+        self._data: dict[str, Any] = {"title": "", "tone": "blue", "elements": []}
+
+    def _add(self, **element: Any) -> "_Card":
+        self._data["elements"].append(element)
+        return self
+
+    def header(self, *, title: str, template: str = "blue") -> "_Card":
+        self._data.update(title=title, tone=template)
+        return self
+
+    def markdown(self, text: str) -> "_Card":
+        return self._add(type="markdown", text=text)
+
+    def code_block(self, text: str) -> "_Card":
+        return self._add(type="code", text=text)
+
+    def table(self, headers: list[str], rows: list[list[str]], **_: Any) -> "_Card":
+        return self._add(type="table", headers=headers, rows=rows)
+
+    def divider(self) -> "_Card":
+        return self._add(type="divider")
+
+    def note(self, items: list[str]) -> "_Card":
+        return self._add(type="note", items=list(items))
+
+    def footer(self, text: str) -> "_Card":
+        return self._add(type="note", items=[text])
+
+    def buttons(self, buttons: list[dict[str, Any]]) -> "_Card":
+        return self._add(type="buttons", buttons=buttons)
+
+    def build(self) -> dict[str, Any]:
+        return self._data
+
+
+def new_card() -> _Card:
+    return _Card()
+
+
+def mention(user_id: str) -> str:
+    """An operator mention inside card or message text."""
+    return f"{MENTION_MARK}@{user_id}{MENTION_MARK}" if user_id else "someone"
+
+
+def fence(text: str, limit: int = 1500) -> str:
+    """The tail of a log as a fenced block the log itself cannot close early."""
+    return f"{_FENCE}\n{str(text)[-limit:].replace(_FENCE, '---')}\n{_FENCE}"
 
 
 def _ago(ts: float) -> str:
@@ -81,7 +140,6 @@ def confirm_action(*, title: str, body_md: str, token: str) -> dict[str, Any]:
              "action": {"fb": "confirm", "decision": "reject", "token": token}},
         ])
         .build()
-        .data
     )
 
 
@@ -116,7 +174,6 @@ def progress(*, title: str, done: list[str], current: str | None, note: str = ""
         .header(title=title[:120], template=template)
         .markdown(body)
         .build()
-        .data
     )
 
 
@@ -143,13 +200,13 @@ def upgrade_progress(*, image: str, states: list[tuple[str, ...]], note: str = "
     card = new_card().header(title=f"Upgrade → {tag}"[:120], template=template).markdown(body)
     if note:
         card = card.footer(note)
-    return card.build().data
+    return card.build()
 
 
 def success(*, org: str, console: str, admin_email: str, image: str,
             duration_s: float | None = None, readyz_ok: bool | None = None,
             admin_note: str | None = None) -> dict[str, Any]:
-    admin_note = admin_note or "password DM'd to the requester — rotate after first login"
+    admin_note = admin_note or "password sent to the requester by DM — rotate after first login"
     took = f" · ⏱ {duration_s:g}s" if duration_s is not None else ""
     card = (
         new_card()
@@ -165,9 +222,8 @@ def success(*, org: str, console: str, admin_email: str, image: str,
     )
     # Fold the /readyz warning into this card instead of a separate chat message.
     if readyz_ok is False:
-        card = card.note([{"tag": "plain_text", "content":
-                           f"⚠️ /readyz not answering yet — check Postgres and docker service ps {org}_core"}])
-    return card.build().data
+        card = card.note([f"⚠️ /readyz not answering yet — check Postgres and docker service ps {org}_core"])
+    return card.build()
 
 
 def failure(*, title: str, stage: str, log_tail: str, token: str | None,
@@ -177,13 +233,13 @@ def failure(*, title: str, stage: str, log_tail: str, token: str | None,
     # thing to show is where the pre-migration dump is — at the moment it is needed,
     # rather than making someone go looking for the path under a failed deploy.
     body = (
-        f"Failed at **{stage}**.\n\n```\n{log_tail[-1500:]}\n```\n"
+        f"Failed at **{stage}**.\n\n{fence(log_tail)}\n"
         "provision/deploy are idempotent — the swarm keeps the old task on a failed "
         "rolling update; nothing to roll back."
     )
     if restore_hint:
         body = (
-            f"Failed at **{stage}**.\n\n```\n{log_tail[-1500:]}\n```\n"
+            f"Failed at **{stage}**.\n\n{fence(log_tail)}\n"
             f"⚠️ **The migration already committed.** Auto-rollback is off for this "
             f"release — the previous image cannot read the new schema. Roll forward, or "
             f"restore the pre-migration dump:\n`{restore_hint}`"
@@ -198,7 +254,7 @@ def failure(*, title: str, stage: str, log_tail: str, token: str | None,
             {"label": "Retry", "style": "primary",
              "action": {"fb": "confirm", "decision": "approve", "token": token}},
         ])
-    return card.build().data
+    return card.build()
 
 
 def delete_warning(*, org: str, footprint_md: str) -> dict[str, Any]:
@@ -213,7 +269,6 @@ def delete_warning(*, org: str, footprint_md: str) -> dict[str, Any]:
             "Anything else (or silence) cancels."
         )
         .build()
-        .data
     )
 
 
@@ -237,7 +292,6 @@ def restore_warning(*, org: str, dump: str, taken_at: str, size: str) -> dict[st
             "Anything else (or silence) cancels."
         )
         .build()
-        .data
     )
 
 
@@ -248,9 +302,8 @@ def db_survey(*, target: str, table: str) -> dict[str, Any]:
         new_card()
         .header(title=f"Schema — {target}"[:120],
                 template="orange" if flagged else "blue")
-        .markdown(f"```\n{table[-2500:]}\n```")
+        .markdown(fence(table, 2500))
         .build()
-        .data
     )
 
 
@@ -277,9 +330,8 @@ def rehearsal(*, org: str, image: str, verdict: str, body: str) -> dict[str, Any
     return (
         new_card()
         .header(title=header[:120], template=template)
-        .markdown(f"**Image:** `{image.split(':')[-1]}`\n\n```\n{body[-2200:]}\n```" + tail)
+        .markdown(f"**Image:** `{image.split(':')[-1]}`\n\n{fence(body, 2200)}" + tail)
         .build()
-        .data
     )
 
 
@@ -294,7 +346,6 @@ def backups(*, org: str, rows: list[tuple[str, str, str]]) -> dict[str, Any]:
         .header(title=f"Backups — {org}"[:120], template="blue")
         .markdown(body)
         .build()
-        .data
     )
 
 
@@ -313,7 +364,6 @@ def offboarded(*, org: str, removed: list[str], sha: str,
             f"Removal commit `{sha}` — `orgs/{org}` stays recoverable from git history."
         )
         .build()
-        .data
     )
 
 
@@ -332,8 +382,7 @@ def _degraded(replicas: str) -> bool:
 
 def fleet_ls(*, rows: list[Any], shared: list[Any], latest_tag: str | None,
              warnings: list[str]) -> dict[str, Any]:
-    """`ls` — fleet overview as a native Card 2.0 table (compact + reliable, unlike the
-    old wall of middot lines / GFM pipe-tables)."""
+    """`ls` — fleet overview as one compact table."""
     unhealthy = any(r.healthy is False for r in rows)
     attention = warnings or any(r.update_available or r.tag is None for r in rows)
     template = "red" if unhealthy else ("orange" if attention else "green")
@@ -362,8 +411,8 @@ def fleet_ls(*, rows: list[Any], shared: list[Any], latest_tag: str | None,
     if footer:
         card = card.footer(" · ".join(footer))
     for w in warnings:
-        card = card.note([{"tag": "plain_text", "content": f"⚠️ {w}"}])
-    return card.build().data
+        card = card.note([f"⚠️ {w}"])
+    return card.build()
 
 
 def org_status(*, status: Any, console: str) -> dict[str, Any]:
@@ -378,9 +427,9 @@ def org_status(*, status: Any, console: str) -> dict[str, Any]:
         .header(title=f"{status.org} — status"[:120], template=template)
         .markdown(f"**Console** {console}")
         .note([
-            {"tag": "plain_text", "content": f"channel {status.channel}"},
-            {"tag": "plain_text", "content": f"image {status.tag or 'not provisioned'}"},
-            {"tag": "plain_text", "content": f"readyz {_health_mark(status.healthy)}"},
+            f"channel {status.channel}",
+            f"image {status.tag or 'not provisioned'}",
+            f"readyz {_health_mark(status.healthy)}",
         ])
     )
     if running:
@@ -391,12 +440,12 @@ def org_status(*, status: Any, console: str) -> dict[str, Any]:
         card = (card.divider().markdown("**Recent failures**")
                 .code_block("\n".join(f"{t.name}: {t.error[:200]}" for t in failed)))
     for w in status.warnings:
-        card = card.note([{"tag": "plain_text", "content": f"⚠️ {w}"}])
-    return card.build().data
+        card = card.note([f"⚠️ {w}"])
+    return card.build()
 
 
 def fleet_stats(*, report: Any) -> dict[str, Any]:
-    """`stats` — per-node/host/per-stack resources as native tables + grey notes."""
+    """`stats` — per-node/host/per-stack resources as tables + grey notes."""
     card = new_card().header(
         title="Fleet stats", template="orange" if report.warnings else "green")
     if report.per_node:
@@ -413,15 +462,15 @@ def fleet_stats(*, report: Any) -> dict[str, Any]:
             ["stack", "cpu · mem"],
             [[f"`{stack}`", usage] for stack, usage in report.per_stack], page_size=10)
     card = card.divider().markdown("**Host (manager)**").note([
-        {"tag": "plain_text", "content": report.load},
-        {"tag": "plain_text", "content": report.memory},
-        {"tag": "plain_text", "content": report.disk},
+        report.load,
+        report.memory,
+        report.disk,
     ])
     if report.docker_df:
         card = card.footer(report.docker_df)
     for w in report.warnings:
-        card = card.note([{"tag": "plain_text", "content": f"⚠️ {w}"}])
-    return card.build().data
+        card = card.note([f"⚠️ {w}"])
+    return card.build()
 
 
 def org_logs(*, org: str, service: str, lines: int, report: Any) -> dict[str, Any]:
@@ -432,8 +481,8 @@ def org_logs(*, org: str, service: str, lines: int, report: Any) -> dict[str, An
         card = card.markdown("**Recent task events**\n" + "\n".join(report.events)).divider()
     card = card.code_block(report.tail)
     for w in report.warnings:
-        card = card.note([{"tag": "plain_text", "content": f"⚠️ {w}"}])
-    return card.build().data
+        card = card.note([f"⚠️ {w}"])
+    return card.build()
 
 
 def op_history(*, records: list[Any], org: str | None = None) -> dict[str, Any]:
@@ -441,7 +490,7 @@ def op_history(*, records: list[Any], org: str | None = None) -> dict[str, Any]:
     scope = f" — `{org}`" if org else ""
     card = new_card().header(title=f"Op history{scope}"[:120], template="blue")
     if not records:
-        return card.markdown(f"No recorded operations yet{scope}.").build().data
+        return card.markdown(f"No recorded operations yet{scope}.").build()
     rows = [[("✅" if r.ok else "❌"), f"`{r.kind}`", f"`{r.org}`",
              f"{r.duration_s:g}s", _ago(r.ts_epoch)] for r in records]
     card = card.table(["", "op", "org", "dur", "when"], rows, page_size=10)
@@ -449,7 +498,7 @@ def op_history(*, records: list[Any], org: str | None = None) -> dict[str, Any]:
     if top.stages:
         card = card.footer(f"latest ({top.kind} {top.org}): "
                            + " · ".join(f"{s} {d:g}s" for s, d in top.stages))
-    return card.build().data
+    return card.build()
 
 
 def decided(*, title: str, approved: bool, status: str) -> dict[str, Any]:
@@ -461,7 +510,6 @@ def decided(*, title: str, approved: bool, status: str) -> dict[str, Any]:
                 template="green" if approved else "red")
         .markdown(status)
         .build()
-        .data
     )
 
 
@@ -470,14 +518,19 @@ def decided(*, title: str, approved: bool, status: str) -> dict[str, Any]:
 _MD_SPECIAL = "\\`*_~[]()#>|!"
 
 
+def _one_line(value: str, limit: int) -> str:
+    text = "".join(c for c in str(value) if c >= " " or c in "\t\n\r")
+    return " ".join(text.split())[:limit]
+
+
 def plain(value: str, limit: int = 80) -> str:
-    """Customer text in a plain_text field (card titles): one line, no escaping needed."""
-    return " ".join(str(value).split())[:limit]
+    """Customer text in a plain-text field (card titles): one line, no escaping needed."""
+    return _one_line(value, limit)
 
 
 def md_escape(value: str, limit: int = 300) -> str:
-    """Customer-typed text inside a card: no markdown, no <at>/<font> tags, one line."""
-    text = " ".join(str(value).split())[:limit]
+    """Customer-typed text inside a card: no markdown, no mentions or links, one line."""
+    text = _one_line(value, limit)
     text = text.replace("<", "‹").replace(">", "›")
     return "".join(f"\\{c}" if c in _MD_SPECIAL else c for c in text)
 
@@ -514,11 +567,10 @@ def signup_review(*, row: dict[str, Any], console: str, capacity: str,
             {"label": "Reject", "style": "danger",
              "action": {"fb": "signup", "decision": "reject", "id": sid}},
         ])
-        .note([{"tag": "plain_text", "content":
-                f"id {sid} · expires 48h after posting · other subdomain: "
-                f"signup approve {sid[:8]} <slug>"}])
+        .note([f"id {sid} · expires 48h after posting · other subdomain: "
+               f"signup approve {sid[:8]} <slug>"])
     )
-    return card.build().data
+    return card.build()
 
 
 def signup_decided(*, company: str, approved: bool, status: str) -> dict[str, Any]:
@@ -529,7 +581,6 @@ def signup_decided(*, company: str, approved: bool, status: str) -> dict[str, An
                 template="green" if approved else "red")
         .markdown(status)
         .build()
-        .data
     )
 
 
@@ -539,7 +590,6 @@ def signup_closed(*, sid: str, title: str, status: str) -> dict[str, Any]:
         new_card()
         .header(title=title[:120], template="grey")
         .markdown(status)
-        .note([{"tag": "plain_text", "content": f"id {sid}"}])
+        .note([f"id {sid}"])
         .build()
-        .data
     )

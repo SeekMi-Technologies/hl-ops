@@ -206,7 +206,7 @@ class SchemaFlow:
         self.state.arm("restore", org, PendingAction(
             kind="restore",
             params={"org": org, "dump": str(match), "chat_id": chat_id},
-            requester_open_id=requester,
+            requester_id=requester,
         ))
         await self.channel.send_card(chat_id, cards.restore_warning(
             org=org, dump=str(match),
@@ -214,7 +214,8 @@ class SchemaFlow:
             size=_human_size(stat.st_size),
         ))
 
-    async def confirm_restore(self, *, chat_id: str, org: str, dump_id: str) -> None:
+    async def confirm_restore(self, *, chat_id: str, org: str, dump_id: str,
+                              requester: str = "") -> None:
         action = self.state.take_armed("restore", org)
         if action is None:
             await self.channel.send(
@@ -229,8 +230,10 @@ class SchemaFlow:
 
         org = action.params["org"]
         dump = action.params["dump"]
+        action.confirmed_by = requester
+        log.info("restore %s from %s: requested by %s", org, Path(dump).name, action.audit)
         self.state.busy_orgs.add(org)
-        timer = OpTimer(kind="restore", org=org, requester=action.requester_open_id)
+        timer = OpTimer(kind="restore", org=org, requester=action.requester_id)
         stages: list[str] = []
         progress_id = await self.channel.send_card(chat_id, cards.progress(
             title=f"Restoring {org}", done=[], current="quiesce",

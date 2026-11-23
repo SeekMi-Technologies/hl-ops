@@ -7,6 +7,7 @@ a missing required value aborts boot with a message naming exactly what to set.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -41,14 +42,14 @@ def _dotenv(text: str) -> dict[str, str]:
 
 @dataclass(frozen=True)
 class Config:
-    # --- Feishu identity (the bot's OWN internal app, pre-created in the SeekMi tenant) ---
-    feishu_app_id: str
-    feishu_app_secret: str
-    feishu_domain: str  # "feishu" | "lark"
+    # --- Slack identity (the bot's OWN single-workspace app, Socket Mode) ---
+    slack_bot_token: str   # xoxb-… — posts, updates, opens operator DMs
+    slack_app_token: str   # xapp-… with connections:write — the outbound socket
+    slack_team_id: str     # the one workspace the bot serves (T…); checked on every event
 
-    # --- authz: BOTH gates must pass (deny-by-default) ---
-    ops_chat_id: str                 # the one group chat the bot acts in (oc_*)
-    allowed_open_ids: frozenset[str]  # operators allowed to command + confirm
+    # --- authz: ALL gates must pass (deny-by-default) ---
+    ops_chat_id: str                  # the one private ops channel the bot acts in (C…)
+    allowed_user_ids: frozenset[str]  # operators allowed to command + confirm (U…)
 
     # --- fleet powers (used by provision/upgrade subprocesses) ---
     pg_admin_url: str
@@ -105,6 +106,40 @@ class Config:
         return owner, package
 
 
+_TEAM_RE = re.compile(r"T[A-Z0-9]{2,}")
+_CHANNEL_RE = re.compile(r"[CG][A-Z0-9]{2,}")
+_USER_RE = re.compile(r"[UW][A-Z0-9]{2,}")
+
+
+def _slack_ids() -> tuple[str, str, frozenset[str]]:
+    """Workspace, ops channel and operators — stable Slack ids, never display names.
+    Fail-closed: anything missing or not shaped like the id it claims to be aborts boot."""
+    team = os.environ.get("FLEETBOT_SLACK_TEAM_ID", "").strip()
+    channel = os.environ.get("FLEETBOT_OPS_CHANNEL_ID", "").strip()
+    users = frozenset(filter(None, (
+        s.strip() for s in os.environ.get("FLEETBOT_ALLOWED_USER_IDS", "").split(","))))
+    if not team or not channel or not users:
+        raise SystemExit(
+            "fleet bot: FLEETBOT_SLACK_TEAM_ID, FLEETBOT_OPS_CHANNEL_ID and "
+            "FLEETBOT_ALLOWED_USER_IDS are required "
+            "(deny-by-default authz — an unconfigured bot must not act)"
+        )
+    bad = ([f"FLEETBOT_SLACK_TEAM_ID={team}"] if not _TEAM_RE.fullmatch(team) else []) \
+        + ([f"FLEETBOT_OPS_CHANNEL_ID={channel}"] if not _CHANNEL_RE.fullmatch(channel) else []) \
+        + [f"FLEETBOT_ALLOWED_USER_IDS entry {u}" for u in sorted(users)
+           if not _USER_RE.fullmatch(u)]
+    if bad:
+        raise SystemExit("fleet bot: not a Slack id: " + "; ".join(bad))
+    return team, channel, users
+
+
+def _slack_token(name: str, prefix: str) -> str:
+    token = _secret(name)
+    if not token.startswith(prefix):
+        raise SystemExit(f"fleet bot: secret {name} is not a {prefix}… token")
+    return token
+
+
 def load() -> Config:
     # Must be a host-bind path identical inside/outside the container (stack.yml) —
     # deploy.sh bind-mounts it into `docker run`, which the HOST daemon resolves.
@@ -112,23 +147,13 @@ def load() -> Config:
     registry = os.environ.get(
         "FLEETBOT_REGISTRY", "ghcr.io/seekmi-technologies/hidden-layer"
     )
-    allowed = frozenset(
-        filter(None, (s.strip() for s in
-                      os.environ.get("FLEETBOT_ALLOWED_OPEN_IDS", "").split(",")))
-    )
-    ops_chat_id = os.environ.get("FLEETBOT_OPS_CHAT_ID", "")
-    if not ops_chat_id or not allowed:
-        raise SystemExit(
-            "fleet bot: FLEETBOT_OPS_CHAT_ID and FLEETBOT_ALLOWED_OPEN_IDS are required "
-            "(deny-by-default authz — an unconfigured bot must not act)"
-        )
+    team_id, ops_chat_id, allowed = _slack_ids()
     return Config(
-        feishu_app_id=os.environ.get("FLEETBOT_FEISHU_APP_ID", "")
-        or _secret("fleetbot_feishu_app_id"),
-        feishu_app_secret=_secret("fleetbot_feishu_app_secret"),
-        feishu_domain=os.environ.get("FLEETBOT_FEISHU_DOMAIN", "feishu"),
+        slack_bot_token=_slack_token("fleetbot_slack_bot_token", "xoxb-"),
+        slack_app_token=_slack_token("fleetbot_slack_app_token", "xapp-"),
+        slack_team_id=team_id,
         ops_chat_id=ops_chat_id,
-        allowed_open_ids=allowed,
+        allowed_user_ids=allowed,
         pg_admin_url=_secret("fleetbot_pg_admin_url"),
         pg_host=os.environ.get("FLEETBOT_PG_HOST", "")
         or _secret("fleetbot_pg_host", required=False)

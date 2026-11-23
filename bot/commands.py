@@ -1,15 +1,15 @@
 """Command registry — text parsing and card-action routing.
 
-Adding a command = one entry in COMMANDS (parser + handler + panel spec), the same
+Adding a command = one entry in COMMANDS (parser + handler), the same
 registry-not-branches shape as the app repo's PROVIDERS.
 
 Read-only commands (dm_ok=True) also work in a DM from an allowlisted operator —
 peer-visible audit matters for fleet mutations, not for reads. Mutations stay
-ops-chat-only.
+ops-channel-only.
 
-`panel` describes the command to Feishu's native "/" picker (bot.slash registers
-it on the app at boot). Typed commands work with or without the leading slash —
-the panel fills "/deploy" while hand-typed input is usually just "deploy".
+The same text reaches dispatch three ways: `@fleetbot deploy …` in the ops channel,
+`deploy …` in the operator's DM with the bot, and `/fleet deploy …` (the one slash
+command in bot/slack-manifest.yml, there for discovery).
 """
 from __future__ import annotations
 
@@ -49,11 +49,12 @@ HELP = """\
 `signup approve <id> [slug]` / `signup reject <id>` / `signup reopen <id>` — act on one
 `help` — this message
 
-Tip: type `/` in the chat box to pick commands from the panel (Feishu ≥7.70) —
-`/deploy …` works exactly like `deploy …`.
+In the ops channel, mention me first (`@fleetbot ls`) or use `/fleet ls`; a `/fleet`
+command is announced in the channel with your name, since nobody else sees you type it.
 
 Read-only commands (`ls`, `status`, `stats`, `logs`, `history`, `schema`, `backups`,
-`help`) also work in a DM.
+`signups`, `help`) also work in our DM. Everything that changes the fleet, and every
+button, is ops-channel only.
 
 Before a release that changes the schema: `schema all` → fix anything flagged → then
 `rehearse <org>` and `upgrade <org>` one org at a time. `upgrade all` refuses on its own
@@ -65,19 +66,11 @@ from their console ("Connect Feishu"). Docs: hl-ops README §B/§G.
 
 
 @dataclass(frozen=True)
-class PanelSpec:
-    desc: str            # one-liner the "/" picker shows, usage tail included
-    icon: str            # Feishu app_slash_commands icon_key
-    desc_zh: str = ""    # zh_cn i18n; empty falls back to desc
-
-
-@dataclass(frozen=True)
 class Command:
     name: str
     handler: Callable[["FleetBot", str, str, list[str]], Awaitable[None]]
     usage: str
-    dm_ok: bool = False  # read-only commands allowed outside the ops chat
-    panel: PanelSpec | None = None  # None = typed-only, hidden from the "/" picker
+    dm_ok: bool = False  # read-only commands allowed outside the ops channel
 
 
 async def _help(bot: "FleetBot", chat_id: str, _sender: str, _args: list[str]) -> None:
@@ -157,7 +150,7 @@ async def _restore(bot: "FleetBot", chat_id: str, sender: str, args: list[str]) 
         return
     if len(args) == 3 and args[2].lower() == "confirm":
         await bot.schema_flow.confirm_restore(chat_id=chat_id, org=args[0],
-                                              dump_id=args[1])
+                                              dump_id=args[1], requester=sender)
         return
     await bot.send(chat_id, "usage: `restore <org> <dump>` — then "
                             "`restore <org> <dump> confirm` within 5 min "
@@ -290,80 +283,54 @@ async def _signup(bot: "FleetBot", chat_id: str, sender: str, args: list[str]) -
 
 
 COMMANDS: dict[str, Command] = {
-    "help": Command("help", _help, "help", dm_ok=True,
-                    panel=PanelSpec("show all commands and usage",
-                                    "explanation-ai_outlined",
-                                    "查看全部命令与用法")),
-    "deploy": Command("deploy", _deploy, "deploy <org> <admin_email> [repo] [image]",
-                      panel=PanelSpec("onboard a new org — <org> <admin_email>",
-                                      "add-ai_outlined",
-                                      "部署新组织 <org> <admin_email>")),
-    "retry": Command("retry", _retry, "retry <org>",
-                     panel=PanelSpec("re-run failed onboarding — <org>",
-                                     "ai-edit-continue_outlined",
-                                     "重试失败的部署 <org>")),
-    "redeploy": Command("redeploy", _redeploy, "redeploy <org>",
-                        panel=PanelSpec("rolling redeploy, config pickup — <org>",
-                                        "ai-functions_outlined",
-                                        "滚动重部署 <org>")),
-    "upgrade": Command("upgrade", _upgrade, "upgrade <org>|all",
-                       panel=PanelSpec("roll onto the newest main image — <org>|all",
-                                       "update-ai_outlined",
-                                       "升级到最新镜像 <org>|all")),
-    "delete": Command("delete", _delete, "delete <org>  (then: delete <org> confirm)",
-                      panel=PanelSpec("offboard an org, destructive — <org>",
-                                      "ai-block_outlined",
-                                      "下线组织(危险) <org>")),
-    "rehearse": Command("rehearse", _rehearse, "rehearse <org> [image]",
-                        panel=PanelSpec("migrate a copy & diff it — <org> [image]",
-                                        "labs_outlined",
-                                        "演练迁移 <org> [image]")),
-    "backup": Command("backup", _backup, "backup <org>",
-                      panel=PanelSpec("dump the org's database now — <org>",
-                                      "database_outlined",
-                                      "立即备份数据库 <org>")),
+    "help": Command("help", _help, "help", dm_ok=True),
+    "deploy": Command("deploy", _deploy, "deploy <org> <admin_email> [repo] [image]"),
+    "retry": Command("retry", _retry, "retry <org>"),
+    "redeploy": Command("redeploy", _redeploy, "redeploy <org>"),
+    "upgrade": Command("upgrade", _upgrade, "upgrade <org>|all"),
+    "delete": Command("delete", _delete, "delete <org>  (then: delete <org> confirm)"),
+    "rehearse": Command("rehearse", _rehearse, "rehearse <org> [image]"),
+    "backup": Command("backup", _backup, "backup <org>"),
     "restore": Command("restore", _restore,
-                       "restore <org> <dump>  (then: restore <org> <dump> confirm)",
-                       panel=PanelSpec("reload from a dump, destructive — <org> <dump>",
-                                       "folder_outlined",
-                                       "从备份恢复(危险) <org> <dump>")),
-    "schema": Command("schema", _schema, "schema [org|all]", dm_ok=True,
-                      panel=PanelSpec("migration survey — [org|all]",
-                                      "dynamic-layout_outlined",
-                                      "查看迁移计划 [org|all]")),
-    "backups": Command("backups", _backups, "backups <org>", dm_ok=True,
-                       panel=PanelSpec("the dumps on disk, newest first — <org>",
-                                       "file-link-sheet_outlined",
-                                       "列出备份 <org>")),
-    "ls": Command("ls", _ls, "ls — fleet overview", dm_ok=True,
-                  panel=PanelSpec("fleet overview: orgs, versions, health",
-                                  "home_outlined",
-                                  "机队总览")),
-    "status": Command("status", _status, "status <org>", dm_ok=True,
-                      panel=PanelSpec("one org in detail — <org>",
-                                      "diagnosis-ai_outlined",
-                                      "单组织详情 <org>")),
-    "stats": Command("stats", _stats, "stats — node/host resources", dm_ok=True,
-                     panel=PanelSpec("node + host resource usage",
-                                     "computer_outlined",
-                                     "节点资源用量")),
-    "logs": Command("logs", _logs, "logs <org> [lines]", dm_ok=True,
-                    panel=PanelSpec("tail the org core's logs — <org> [lines]",
-                                    "codeblock_outlined",
-                                    "查看日志 <org> [行数]")),
-    "history": Command("history", _history, "history [org] [n]", dm_ok=True,
-                       panel=PanelSpec("recent fleet operations — [org] [n]",
-                                       "calendar-line_outlined",
-                                       "最近操作记录 [org] [n]")),
+                       "restore <org> <dump>  (then: restore <org> <dump> confirm)"),
+    "schema": Command("schema", _schema, "schema [org|all]", dm_ok=True),
+    "backups": Command("backups", _backups, "backups <org>", dm_ok=True),
+    "ls": Command("ls", _ls, "ls — fleet overview", dm_ok=True),
+    "status": Command("status", _status, "status <org>", dm_ok=True),
+    "stats": Command("stats", _stats, "stats — node/host resources", dm_ok=True),
+    "logs": Command("logs", _logs, "logs <org> [lines]", dm_ok=True),
+    "history": Command("history", _history, "history [org] [n]", dm_ok=True),
 }
 COMMANDS["signups"] = Command(
-    "signups", _signups, "signups", dm_ok=True,
-    panel=PanelSpec("open self-serve signup requests", "file-link-sheet_outlined", "待审核的自助开通申请"))
+    "signups", _signups, "signups", dm_ok=True)
 COMMANDS["signup"] = Command(
-    "signup", _signup, "signup approve <id> [slug] | reject <id> | reopen <id>",
-    panel=PanelSpec("act on a signup — approve|reject|reopen <id>", "ai-edit-continue_outlined",
-                    "处理开通申请 approve|reject|reopen <id>"))
-COMMANDS["list"] = COMMANDS["ls"]  # alias — typed only, not on the "/" panel
+    "signup", _signup, "signup approve <id> [slug] | reject <id> | reopen <id>")
+COMMANDS["list"] = COMMANDS["ls"]  # alias
+
+
+def lookup(text: str) -> Command | None:
+    """The command a line of text names, if any (a leading slash is optional)."""
+    parts = text.strip().split()
+    return COMMANDS.get(parts[0].lower().removeprefix("/")) if parts else None
+
+
+# What a command argument may look like and still be repeated to the channel: a slug,
+# an email, an image or repo reference, a dump name, a count. Anything else is shown
+# as a placeholder — a pasted token or stray sentence must not be broadcast.
+_SAFE_ARG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,63}")
+_MAX_AUDIT_ARGS = 6
+
+
+def audit_text(text: str) -> str:
+    """A command line as it may be shown to the ops channel."""
+    parts = text.strip().split()
+    command = lookup(text)
+    if command is None:
+        return ""
+    args = [a if _SAFE_ARG_RE.fullmatch(a) else "[hidden]" for a in parts[1:]]
+    if len(args) > _MAX_AUDIT_ARGS:
+        args = args[:_MAX_AUDIT_ARGS] + ["…"]
+    return " ".join([parts[0].lower().removeprefix("/"), *args])
 
 
 async def dispatch(bot: "FleetBot", *, chat_id: str, sender: str, text: str,
@@ -371,15 +338,16 @@ async def dispatch(bot: "FleetBot", *, chat_id: str, sender: str, text: str,
     parts = text.strip().split()
     if not parts:
         return
-    command = COMMANDS.get(parts[0].lower().removeprefix("/"))
+    command = lookup(text)
     if command is None:
         await bot.send(chat_id, f"unknown command `{parts[0]}` — try `help`")
         return
     if not in_ops_chat and not command.dm_ok:
-        log.warning("denied: mutation %s outside ops chat (sender=%s)", command.name, sender)
+        log.warning("denied: mutation %s outside ops channel (sender=%s)",
+                    command.name, sender)
         await bot.send(chat_id, f"🚫 `{command.name}` is a fleet mutation — "
-                                "run it in the ops chat so it stays peer-visible.")
+                                "run it in the ops channel so it stays peer-visible.")
         return
-    log.info("command %s from %s%s: %r", command.name, sender,
-             "" if in_ops_chat else " (DM)", text[:120])
+    log.info("command %s from %s%s: %s", command.name, sender,
+             "" if in_ops_chat else " (DM)", audit_text(text))
     await command.handler(bot, chat_id, sender, parts[1:])
