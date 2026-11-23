@@ -130,15 +130,16 @@ HL_DEEPSEEK_MODEL = "deepseek/deepseek-v4-flash"
 # reviewable: the model drives every commander turn in every org, background tasks included,
 # and `upgrade all` moves them all at once.
 #
-# The `-vision-` name is also the image feature's entire on switch: the app prepares Feishu
-# images only when "vision" appears in this value, so a name without it turns image download
-# and upload off wholesale. It prices identically to deepseek-v4-flash (image tokens bill as
-# input tokens), so carrying it on text-only turns costs nothing.
+# `deepseek-flash` is the canonical V4.1 Flash card — natively multimodal, so images keep
+# working. Whether a card can see is a catalog field now (image_transport), not a name
+# substring; the retired `deepseek-v4-flash*` ids stay in the app's catalog as rollback
+# cards while the provider still routes them, all billed at the Flash rate.
 #
-# ROLLBACK — per org, no image rebuild: set HL_RESPONSES_MODEL = "deepseek-v4-flash" in
-# orgs/<org>/config.toml, commit, push; CD re-renders and redeploys. Fleet-wide: change the
-# line below. NOT `docker service update --env-add` on the manager — the manager resets to
-# origin, so the next bin/deploy.sh wipes it.
+# ROLLBACK — per org, no image rebuild: set HL_RESPONSES_MODEL = "deepseek-v4-flash-vision-exp"
+# (vision kept) or "deepseek-v4-flash" (text-only) in orgs/<org>/config.toml, commit, push;
+# CD re-renders and redeploys. Fleet-wide: change the line below. NOT
+# `docker service update --env-add` on the manager — the manager resets to origin, so the
+# next bin/deploy.sh wipes it.
 #
 # BEFORE CHANGING THIS VALUE: Langfuse needs a model definition for the new name AND its
 # `:peak` twin (the app suffixes time-of-day-priced DeepSeek models; see billing/pricing.py
@@ -147,7 +148,7 @@ HL_DEEPSEEK_MODEL = "deepseek/deepseek-v4-flash"
 #
 # The base URL is pinned for a second reason: the app derives the Files API host from it by
 # stripping an API-version segment, so image uploads follow whatever is set here.
-HL_RESPONSES_MODEL = "deepseek-v4-flash-vision-exp"
+HL_RESPONSES_MODEL = "deepseek-flash"
 HL_RESPONSES_BASE_URL = "https://api.deepseek.com"
 HL_COMPOSIO_GITHUB_VERSION = "20260501_01"
 HL_EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
