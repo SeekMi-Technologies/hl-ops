@@ -14,9 +14,9 @@ services:
     environment:
       # Slack ids, not names (README §G "Setup"). All three are required and the bot
       # refuses to start while any is empty or the bot token is for another workspace.
-      FLEETBOT_SLACK_TEAM_ID: "T0CEVA9UKS4"# T… of the one workspace the bot serves         (EDIT)
-      FLEETBOT_OPS_CHANNEL_ID: "C0CDZ0CSBRU"# C… of the private, non-shared fleet ops channel (EDIT)
-      FLEETBOT_ALLOWED_USER_IDS: "U0CGWDCDUJU,U0CEWAJL32S,U0CDVNA2GLV,U0CFEKE3K3R,U0CDVL4SRKP"# comma-separated operator member ids (U…)        (EDIT)
+      FLEETBOT_SLACK_TEAM_ID: "T0CEVA9UKS4"   # T… of the one workspace the bot serves         (EDIT)
+      FLEETBOT_OPS_CHANNEL_ID: "C0CDZ0CSBRU"   # C… of the private, non-shared fleet ops channel (EDIT)
+      FLEETBOT_ALLOWED_USER_IDS: "U0CGWDCDUJU,U0CEWAJL32S,U0CDVNA2GLV,U0CFEKE3K3R,U0CDVL4SRKP"   # comma-separated operator member ids (U…)        (EDIT)
       # MUST be a host-bind at the SAME path inside and out (see volumes): deploy.sh
       # does `docker run -v "$HERE":/ops` against the HOST daemon, so the repo path the
       # bot passes must exist on the host too. A named volume would break that.
