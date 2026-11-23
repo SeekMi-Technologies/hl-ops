@@ -23,7 +23,7 @@ BOT="$(docker ps -q -f "label=com.docker.swarm.service.name=${HL_FLEETBOT_SERVIC
 # it THIS checkout's scripts. docker cp writes into the bind mount regardless of the
 # host files' ownership. The bot's next gitops.refresh resets the checkout, so this
 # patch is temporary.
-for f in bin/blobstore.py bin/deprovision.sh bin/_flock.sh bin/_reserved.sh; do
+for f in bin/blobstore.py bin/deprovision.sh bin/slack-release.sh bin/_flock.sh bin/_reserved.sh; do
   docker cp "$HERE/$f" "$BOT:/opt/hl-fleet/hl-ops/$f"
 done
 

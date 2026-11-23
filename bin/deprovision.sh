@@ -8,6 +8,7 @@
 # configs), all <org>_* docker secrets, orphaned <org>_hl_entry_* configs, and the
 # hl_<org> database + <org> role on the shared PG, and the org's artifact blob store
 # (Contabo user hl-<org> + bucket hl-<org>; needs CONTABO_* — see bin/blobstore.py).
+# Releases its Slack workspace first (bin/slack-release.sh: app uninstall + hl-edge route).
 # Does NOT touch: git (the bot commits the orgs/<org> removal), wildcard DNS/cert,
 # traefik, embedder, shared secrets, hl-data/traefik-public networks.
 #
@@ -28,6 +29,10 @@ source "$HERE/bin/_reserved.sh"
 hl_refuse_reserved "$ORG"
 : "${PG_ADMIN_URL:?set PG_ADMIN_URL to the shared-PG superuser URL}"
 DB="hl_${ORG}"
+
+# 0. Slack, while the core can still uninstall its own app: once the stack is gone only the
+#    route-db fallback can release the workspace for another org.
+bash "$HERE/bin/slack-release.sh" "$ORG"
 
 # 1. Stack teardown. `docker stack rm` is async — swarm refuses to remove a secret that
 #    is still mounted, so wait until the stack's services AND containers are gone.
