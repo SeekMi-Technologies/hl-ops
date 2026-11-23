@@ -159,13 +159,13 @@ def test_legacy_org_voice_provider_secret_is_not_selected(monkeypatch):
 
 
 def test_every_org_inherits_the_fleet_responses_pin():
-    """The main-loop model is a FLEET decision, so no org may drift off it silently. It is
-    also the image feature's whole on switch ("vision" in the name), which is why the
-    assertion is on the substring and not on an exact id: the pin can move to a newer
-    vision model without touching this test, but an org that quietly loses vision fails it."""
+    """The main-loop model is a FLEET decision, so no org may drift off it silently. The
+    pin must name a card that can see — vision is a catalog field now (image_transport),
+    not a name substring — so the assertion is the exact id, and an org that overrides
+    it away from the multimodal card fails."""
     for org in sorted(p.name for p in (ROOT / "orgs").iterdir() if p.is_dir()):
         env = render._merge_env(org, "example.com")
-        assert "vision" in env["HL_RESPONSES_MODEL"], org
+        assert env["HL_RESPONSES_MODEL"] == "deepseek-flash", org
         assert env["HL_RESPONSES_BASE_URL"] == "https://api.deepseek.com", org
 
 
@@ -186,7 +186,7 @@ def test_an_org_can_roll_the_model_back_without_a_rebuild(monkeypatch):
     assert render._merge_env("iris", "example.com")["HL_RESPONSES_MODEL"] == (
         "deepseek-v4-flash")
     # ...and its neighbour is untouched by that org's choice.
-    assert "vision" in render._merge_env("acme", "example.com")["HL_RESPONSES_MODEL"]
+    assert render._merge_env("acme", "example.com")["HL_RESPONSES_MODEL"] == "deepseek-flash"
 def test_a_capability_label_narrows_placement_without_naming_a_box():
     """The long-run shape for "this org needs a node that can do X". A hostname pin makes
     the same sentence about a BOX, and quietly becomes wrong the day that box is replaced."""

@@ -310,8 +310,9 @@ Rotating `jwt_secret` invalidates live sessions (expected).
 - **Logs:** `docker service logs -f <org>_core`.
 - **"The bot ignores images":** first check the Feishu app has the message-resource-download
   scope (§B step 4) — without it the download fails and the image silently stays a text
-  handle. Then check `HL_RESPONSES_MODEL` still contains `vision`: that name is the whole on
-  switch, so an org-level rollback in `orgs/<org>/config.toml` turns images off with it
+  handle. Then check `HL_RESPONSES_MODEL` still resolves to a vision-capable card
+  (`deepseek-flash`, or the `-vision-` rollback id): an org-level rollback to the
+  text-only `deepseek-v4-flash` in `orgs/<org>/config.toml` turns images off with it
   (`base.toml` explains the pin).
 - **Memory history maintenance:** run the `memory-scope` Actions workflow. `audit` reports
   content-free `__org__` and rolling-summary review queues; `dry-run` reports USER-scope
