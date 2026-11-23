@@ -494,6 +494,8 @@ def test_private_delivery_reaches_only_an_operators_own_dm(tmp_path):
     channel, web, _ = _channel(tmp_path)
     assert run(channel.send_private(OP, "password: `s3cret`")) is True
     assert [p["channel"] for p in web.posts()] == [DM[OP]]
+    assert "s3cret" not in web.posts()[0]["text"], "notification previews carry no secret"
+    assert "s3cret" in str(web.posts()[0]["blocks"])
     assert run(channel.send_private(STRANGER, "password: `s3cret`")) is False
     DM[OP2], keep = "G0GROUPDM", DM[OP2]
     try:

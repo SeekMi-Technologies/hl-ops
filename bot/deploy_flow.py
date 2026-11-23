@@ -30,7 +30,8 @@ class Channel:
     async def send(self, chat_id: str, text: str) -> str | None: ...
     async def send_card(self, chat_id: str, card: dict) -> str | None: ...
     async def update_card(self, message_id: str, card: dict) -> None: ...
-    async def send_private(self, user_id: str, text: str) -> bool: ...
+    async def send_private(self, user_id: str, text: str,
+                           preview: str = ...) -> bool: ...
 
 
 class DeployFlow:
@@ -286,6 +287,7 @@ class DeployFlow:
             f"({cards.link(gitops.org_url(self.cfg.repo_dir, org))}):\n"
             f"email: `{email}`\npassword: `{password}`\n\n"
             f"Rotate it after first login (Account page).",
+            preview=f"One-time admin credentials for {org} — open Slack to view",
         )
 
     async def _credentials_undelivered(self, chat_id: str, user_id: str, org: str) -> None:

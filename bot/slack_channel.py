@@ -171,17 +171,21 @@ class SlackChannel:
         self._dm_channels[user_id] = channel_id
         return channel_id
 
-    async def send_private(self, user_id: str, text: str) -> bool:
+    async def send_private(self, user_id: str, text: str,
+                           preview: str = "Private message from the fleet bot") -> bool:
         """Deliver `text` to one allowlisted operator's 1:1 DM and nowhere else.
         Returns False when it was not delivered; the text is never logged and never
-        falls back to a channel."""
+        falls back to a channel. The message's `text` fallback — what push
+        notifications, lock screens and notification emails show — is `preview`, never
+        `text`, so a secret stays inside the Slack client."""
         if user_id not in self.cfg.allowed_user_ids:
             log.error("refusing a private delivery to non-operator %s", user_id)
             return False
         channel_id = await self.dm_channel(user_id)
         if channel_id is None:
             return False
-        return await self.send(channel_id, text) is not None
+        blocks, _ = slack_render.render_text(text)
+        return await self._post(channel_id, blocks, preview) is not None
 
     async def respond(self, response_url: str, text: str) -> None:
         if not response_url:

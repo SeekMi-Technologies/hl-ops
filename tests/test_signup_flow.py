@@ -105,7 +105,7 @@ class FakeChannel:
         self._n = 0
         self.dm_ok = True
 
-    async def send_private(self, user_id, text):
+    async def send_private(self, user_id, text, preview=""):
         if self.dm_ok:
             self.private.append((user_id, text))
         return self.dm_ok
