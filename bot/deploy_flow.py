@@ -2,9 +2,13 @@
 
 deploy <org>:  validate → confirm card → generate org files → commit+push (audit trail,
                BEFORE provisioning) → provision.sh with live progress card → verify
-               /readyz → success card + one-time password DM to the requester.
+               /readyz → one-time password DM to the requester + success card.
 retry <org>:   org dir exists but the org isn't healthy → re-run provision.sh (idempotent)
                → on success, re-DM the admin creds (the failed deploy never sent them).
+
+Bootstrap credentials leave the bot one way only: Channel.send_private, a 1:1 DM to an
+allowlisted operator. Never the ops channel, a thread, a log line or a slash response —
+and if the DM cannot be delivered the ops channel is told so, with how to recover.
 redeploy <org>: healthy org, rolling redeploy at its CURRENT image (config pickup).
 """
 from __future__ import annotations
@@ -26,6 +30,8 @@ class Channel:
     async def send(self, chat_id: str, text: str) -> str | None: ...
     async def send_card(self, chat_id: str, card: dict) -> str | None: ...
     async def update_card(self, message_id: str, card: dict) -> None: ...
+    async def send_private(self, user_id: str, text: str,
+                           preview: str = ...) -> bool: ...
 
 
 class DeployFlow:
@@ -66,13 +72,13 @@ class DeployFlow:
             kind="deploy",
             params={"org": org, "admin_email": admin_email,
                     "github_repo": github_repo, "image": resolved, "chat_id": chat_id},
-            requester_open_id=requester,
+            requester_id=requester,
             holds_busy=True,
         ))
         await self.channel.send_card(chat_id, cards.confirm_action(
             title=f"Onboard new org: {org}",
             body_md=(
-                f"**Org:** `{org}` → {gitops.org_url(self.cfg.repo_dir, org)}\n"
+                f"**Org:** `{org}` → {cards.link(gitops.org_url(self.cfg.repo_dir, org))}\n"
                 f"**Admin:** {admin_email}\n"
                 f"**Target repo:** {github_repo}\n"
                 f"**Image:** `{resolved}`\n\n"
@@ -95,7 +101,7 @@ class DeployFlow:
         token = self.state.add_pending(PendingAction(
             kind="retry",
             params={"org": org, "image": image, "chat_id": chat_id},
-            requester_open_id=requester,
+            requester_id=requester,
             holds_busy=True,
         ))
         await self.channel.send_card(chat_id, cards.confirm_action(
@@ -121,7 +127,7 @@ class DeployFlow:
         token = self.state.add_pending(PendingAction(
             kind="redeploy",
             params={"org": org, "image": image, "chat_id": chat_id},
-            requester_open_id=requester,
+            requester_id=requester,
             holds_busy=True,
         ))
         await self.channel.send_card(chat_id, cards.confirm_action(
@@ -180,7 +186,7 @@ class DeployFlow:
             via = f"signup {signup_id}, approved by" if signup_id else "requested by"
             sha = await gitops.commit_and_push(self.cfg, paths=[f"orgs/{org}"],
                 message=f"[skip ci] onboard {org} via fleet bot "
-                        f"({via} {action.requester_open_id})")
+                        f"({via} {action.audit})")
 
         progress_id = await self.channel.send_card(chat_id, cards.progress(
             title=f"Onboarding {org}", done=["queued"], current="db",
@@ -191,7 +197,7 @@ class DeployFlow:
         record = await self._run(progress_id, f"Onboarding {org}",
                                  provisioner.provision, org, image, chat_id,
                                  kind="deploy", retry_kind="retry",
-                                 requester=action.requester_open_id)
+                                 requester=action.requester_id)
         if record is None:
             if hooks:
                 await hooks.deploy_finished(signup_id, org, False,
@@ -202,23 +208,28 @@ class DeployFlow:
         #    success card as a ⚠️ note rather than a separate chat message.
         console = gitops.org_url(self.cfg.repo_dir, org)
         ready = self.cfg.dry_run or await fleet_status.readyz_ok(console)
+        if hooks:
+            admin_note = ("customer owner — signs in by emailed code or Google; welcome "
+                          "email follows once the owner account is confirmed")
+        else:
+            # 5. The password reaches chat exactly once per run: a DM to the requester.
+            #    Sent before the success card so the card never claims a delivery that
+            #    did not happen.
+            delivered = await self._dm_credentials(
+                action.requester_id, org,
+                generated.admin_email, generated.admin_password)
+            admin_note = None if delivered else "⚠️ password NOT delivered — see below"
         await self.channel.send_card(chat_id, cards.success(
             org=org, console=console,
             admin_email=generated.admin_email, image=image,
-            duration_s=record.duration_s, readyz_ok=ready,
-            admin_note=("customer owner — signs in by emailed code or Google; welcome "
-                        "email follows once the owner account is confirmed")
-            if hooks else None,
+            duration_s=record.duration_s, readyz_ok=ready, admin_note=admin_note,
         ))
         if hooks:
             # 5'. Self-serve: no password anywhere. The hook confirms /readyz + the owner
             #     row, then marks the request ready, which queues the welcome email.
             await hooks.deploy_finished(signup_id, org, True)
-            return
-        # 5. The password reaches chat exactly once per run: a DM to the requester.
-        await self._dm_credentials(
-            action.requester_open_id, org,
-            generated.admin_email, generated.admin_password)
+        elif not delivered:
+            await self._credentials_undelivered(chat_id, action.requester_id, org)
 
     async def _execute_existing(self, action: PendingAction) -> None:
         p = action.params
@@ -233,11 +244,12 @@ class DeployFlow:
         ))
         record = await self._run(progress_id, title, script, org, image, chat_id,
                                  kind=action.kind, retry_kind=action.kind,
-                                 requester=action.requester_open_id)
+                                 requester=action.requester_id)
         if record is not None:
             await self.channel.send(
                 chat_id, f"✅ `{org}` {action.kind} done in {record.duration_s:g}s — "
-                         f"{gitops.org_url(self.cfg.repo_dir, org)}/readyz is ready")
+                         f"{cards.link(gitops.org_url(self.cfg.repo_dir, org) + '/readyz')} "
+                         f"is ready")
             if action.kind == "retry":
                 if self.signup_hooks and self.signup_hooks.is_signup_org(org):
                     # A self-serve org: finish the request (welcome email), never DM
@@ -262,18 +274,31 @@ class DeployFlow:
                 chat_id, f"⚠️ couldn't read `{org}` admin credentials from secrets.enc — "
                          f"if the onboarding DM never arrived, recover them manually")
             return
-        if creds and action.requester_open_id:
-            await self._dm_credentials(action.requester_open_id, org, *creds)
+        if creds and action.requester_id:
+            if not await self._dm_credentials(action.requester_id, org, *creds):
+                await self._credentials_undelivered(chat_id, action.requester_id, org)
 
-    async def _dm_credentials(self, open_id: str, org: str,
-                              email: str, password: str) -> None:
-        await self.channel.send(
-            open_id,
+    async def _dm_credentials(self, user_id: str, org: str,
+                              email: str, password: str) -> bool:
+        """True when the DM reached the operator's 1:1 DM with the bot."""
+        return await self.channel.send_private(
+            user_id,
             f"One-time admin credentials for **{org}** "
-            f"({gitops.org_url(self.cfg.repo_dir, org)}):\n"
+            f"({cards.link(gitops.org_url(self.cfg.repo_dir, org))}):\n"
             f"email: `{email}`\npassword: `{password}`\n\n"
             f"Rotate it after first login (Account page).",
+            preview=f"One-time admin credentials for {org} — open Slack to view",
         )
+
+    async def _credentials_undelivered(self, chat_id: str, user_id: str, org: str) -> None:
+        """Say so where the team can see it — and nothing secret with it."""
+        await self.channel.send(
+            chat_id,
+            f"⚠️ `{org}` is up, but its admin credentials were NOT delivered: I could not "
+            f"DM {cards.mention(user_id)}. Nothing secret was posted here. Open the bot's "
+            f"Messages tab (App Home) once, then `retry {org}` re-sends them to whoever "
+            f"confirms it — or read them from `orgs/{org}/secrets.enc` with the fleet "
+            f"age key.")
 
     async def _run(self, progress_id: str | None, title: str, script, org: str,
                    image: str, chat_id: str, *, kind: str, retry_kind: str,
@@ -302,7 +327,7 @@ class DeployFlow:
             self.metrics.record(timer.done(ok=False, error=f"failed at {exc.stage}"))
             retry_token = self.state.add_pending(PendingAction(
                 kind=retry_kind, params={"org": org, "image": image, "chat_id": chat_id},
-                requester_open_id="",  # whoever taps Retry is re-authorized at tap time
+                requester_id="",  # whoever taps Retry is re-authorized at tap time
             ))
             failure_card = cards.failure(title=title, stage=exc.stage,
                                          log_tail=exc.log_tail, token=retry_token)

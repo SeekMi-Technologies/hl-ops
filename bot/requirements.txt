@@ -1,6 +1,7 @@
-# Pinned to the same versions the app repo's constraints.txt locks, so the bot's card/
-# event behavior matches the channel code it mirrors.
-lark-channel-sdk==1.1.0
+# Slack Web API + Socket Mode (the bot's one outbound WebSocket). aiohttp is the
+# transport slack_sdk's async clients use.
+slack_sdk==3.46.0
+aiohttp==3.13.5
 # bin/blobstore.py (run by provision/deprovision inside this image): S3 calls against
 # Contabo Object Storage for the per-org artifact bucket.
 boto3==1.43.108

@@ -13,7 +13,7 @@ from bot.state import PendingAction, RunState
 
 
 def _expired(holds_busy: bool = True, **params) -> PendingAction:
-    a = PendingAction(kind="upgrade", params=params, requester_open_id="ou_x",
+    a = PendingAction(kind="upgrade", params=params, requester_id="ou_x",
                       holds_busy=holds_busy)
     a.created -= state_mod.PENDING_TTL_S + 1
     return a
@@ -38,7 +38,7 @@ def test_is_busy_true_while_card_is_live():
     st = RunState()
     st.busy_orgs.add("acme")
     st.add_pending(PendingAction(kind="upgrade", params={"org": "acme"},
-                                 requester_open_id="ou_x", holds_busy=True))
+                                 requester_id="ou_x", holds_busy=True))
     assert st.is_busy("acme")
 
 
@@ -61,10 +61,10 @@ def test_expired_retry_card_never_frees_a_live_flow():
 def test_cancel_releases_only_what_the_card_claimed():
     st = RunState()
     st.busy_orgs.add("acme")
-    retry = PendingAction(kind="retry", params={"org": "acme"}, requester_open_id="")
+    retry = PendingAction(kind="retry", params={"org": "acme"}, requester_id="")
     st.release(retry)
     assert "acme" in st.busy_orgs
     owned = PendingAction(kind="redeploy", params={"org": "acme"},
-                          requester_open_id="ou_x", holds_busy=True)
+                          requester_id="ou_x", holds_busy=True)
     st.release(owned)
     assert "acme" not in st.busy_orgs

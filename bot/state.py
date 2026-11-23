@@ -23,12 +23,22 @@ DELETE_ARM_TTL_S = 5 * 60
 class PendingAction:
     kind: str                 # "deploy" | "retry" | "redeploy" | "upgrade" | "delete"
     params: dict[str, Any]
-    requester_open_id: str
+    requester_id: str
     created: float = field(default_factory=time.monotonic)
     # True only when the flow put the card's orgs into busy_orgs before posting it. A
     # failure-path Retry card never claimed anything, so its expiry must free nothing —
     # otherwise it could unlock an org another flow is executing on right now.
     holds_busy: bool = False
+    # The operator whose tap or typed confirm released the action — kept beside the
+    # requester so the audit trail names both when they differ.
+    confirmed_by: str = ""
+
+    @property
+    def audit(self) -> str:
+        """Who to name in a commit message or log line for this action."""
+        if self.confirmed_by and self.confirmed_by != self.requester_id:
+            return f"{self.requester_id or 'unknown'}, confirmed by {self.confirmed_by}"
+        return self.requester_id
 
     @property
     def expired(self) -> bool:

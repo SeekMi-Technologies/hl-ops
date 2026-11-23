@@ -2,8 +2,8 @@
 #   bin/secrets.sh bot                       # materialize fleetbot_* docker secrets first
 #   docker stack deploy -c bot/stack.yml fleetbot
 #
-# No Traefik label / published port: Feishu events arrive over the bot's OUTBOUND WS
-# long-connection. The docker socket mount + the fleetbot_* secrets are the fleet powers
+# No Traefik label / published port: Slack events, slash commands and button taps
+# arrive over the bot's OUTBOUND Socket Mode WebSocket. The docker socket mount + the fleetbot_* secrets are the fleet powers
 # the direct-exec design puts in this one container — keep this stack manager-pinned and
 # this image patched.
 version: "3.8"
@@ -12,9 +12,11 @@ services:
   bot:
     image: hl-fleet-bot:local
     environment:
-      FLEETBOT_FEISHU_APP_ID: "cli_aac1e794687b9cb1"        # cli_* of the internal fleet-admin app  (EDIT)
-      FLEETBOT_OPS_CHAT_ID: "oc_c4936e45b8a64e6f5410641b72beaf15"          # oc_* of the fleet ops group chat      (EDIT)
-      FLEETBOT_ALLOWED_OPEN_IDS: "ou_9cd1c54efdfb42d3fce35de890620627,ou_896e5e9250b50419279cd8da052e297d,ou_1b62aa0784f95c24527bcf86311a7877,ou_6ecc1cc1946802f5a645b1a258bc5f8b,ou_c265408e0b808d31692ecacbbc40b213,ou_e0001999014a29fc4caaacc8b64fcb2c,ou_94751480f64e93d8308a58c370e48f0a,ou_a1f487aa51b17e143e79f1e14cf075ca"     # comma-separated operator open_ids     (EDIT)
+      # Slack ids, not names (README §G "Setup"). All three are required and the bot
+      # refuses to start while any is empty or the bot token is for another workspace.
+      FLEETBOT_SLACK_TEAM_ID: "T0CEVA9UKS4"   # T… of the one workspace the bot serves         (EDIT)
+      FLEETBOT_OPS_CHANNEL_ID: "C0CDZ0CSBRU"   # C… of the private, non-shared fleet ops channel (EDIT)
+      FLEETBOT_ALLOWED_USER_IDS: "U0CGWDCDUJU,U0CEWAJL32S,U0CDVNA2GLV,U0CFEKE3K3R,U0CDVL4SRKP"   # comma-separated operator member ids (U…)        (EDIT)
       # MUST be a host-bind at the SAME path inside and out (see volumes): deploy.sh
       # does `docker run -v "$HERE":/ops` against the HOST daemon, so the repo path the
       # bot passes must exist on the host too. A named volume would break that.
@@ -31,7 +33,8 @@ services:
       # key above); no new mail secret.
       FLEETBOT_SIGNUP_API: "https://stevinhq.com"
     secrets:
-      - fleetbot_feishu_app_secret
+      - fleetbot_slack_bot_token
+      - fleetbot_slack_app_token
       # ssh refuses a world-readable private key; docker defaults secrets to 0444
       - source: fleetbot_git_ssh_key
         mode: 0o400
@@ -71,7 +74,8 @@ networks:
     external: true
 
 secrets:
-  fleetbot_feishu_app_secret: { external: true }
+  fleetbot_slack_bot_token: { external: true }   # xoxb-… (bot/slack-manifest.yml scopes)
+  fleetbot_slack_app_token: { external: true }   # xapp-… with connections:write
   fleetbot_git_ssh_key: { external: true }
   fleetbot_age_key: { external: true }
   fleetbot_pg_admin_url: { external: true }

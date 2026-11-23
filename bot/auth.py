@@ -1,14 +1,17 @@
 """Deny-by-default authz for the fleet bot.
 
-The operator allowlist (FLEETBOT_ALLOWED_OPEN_IDS) is required for EVERYTHING.
-The chat gate depends on what is being asked:
+Every entry point — a mention, a DM, a `/fleet` slash command, a button tap — passes
+the same gates before anything is dispatched:
 
-  - fleet mutations (and every card tap) must happen in THE ops group chat
-    (FLEETBOT_OPS_CHAT_ID) so they stay peer-visible and audited;
-  - read-only commands (Command.dm_ok) are also allowed in a DM — reads need no
-    peer audit, and the bot log still records who ran what. Per-command
-    enforcement lives in commands.dispatch; here we only admit ops-chat + DM
-    and reject every other group chat outright.
+  - the workspace must be THE workspace (FLEETBOT_SLACK_TEAM_ID);
+  - the user must be on the operator allowlist (FLEETBOT_ALLOWED_USER_IDS), by stable
+    Slack user id, never by display name;
+  - fleet mutations (and every card tap) must happen in THE ops channel
+    (FLEETBOT_OPS_CHANNEL_ID) so they stay peer-visible and audited;
+  - read-only commands (Command.dm_ok) are also allowed in the operator's 1:1 DM with
+    the bot — reads need no peer audit, and the bot log still records who ran what.
+    Per-command enforcement lives in commands.dispatch; here we only admit the ops
+    channel + that DM and reject every other channel and group DM outright.
 
 Every denial is logged with who/where — silence is how a probing attempt hides.
 """
@@ -21,31 +24,42 @@ from .config import Config
 log = logging.getLogger("fleetbot.auth")
 
 
-def check(cfg: Config, *, chat_id: str, open_id: str) -> str | None:
-    """Full two-gate check (ops chat AND allowlist) — used for card taps, which
-    only exist for mutations. None = allowed; a string = denial reason."""
-    if chat_id != cfg.ops_chat_id:
-        log.warning("denied: wrong chat (chat_id=%s open_id=%s)", chat_id, open_id)
-        return "I only take commands in the fleet ops chat."
-    return _check_operator(cfg, chat_id=chat_id, open_id=open_id)
-
-
-def check_message(cfg: Config, *, chat_id: str, chat_type: str,
-                  open_id: str) -> str | None:
-    """Message gate: allowlist always; chat must be the ops chat or a DM (the
-    per-command dm_ok split happens in dispatch). None = allowed."""
-    denial = _check_operator(cfg, chat_id=chat_id, open_id=open_id)
+def check(cfg: Config, *, team_id: str, channel_id: str, user_id: str) -> str | None:
+    """Full check (workspace AND ops channel AND allowlist) — used for card taps,
+    which only exist for mutations. None = allowed; a string = denial reason."""
+    denial = check_operator(cfg, team_id=team_id, channel_id=channel_id, user_id=user_id)
     if denial:
         return denial
-    if chat_id == cfg.ops_chat_id or chat_type != "group":
+    if channel_id != cfg.ops_chat_id:
+        log.warning("denied: wrong channel (channel=%s user=%s)", channel_id, user_id)
+        return "I only take commands in the fleet ops channel."
+    return None
+
+
+def check_message(cfg: Config, *, team_id: str, channel_id: str, is_dm: bool,
+                  user_id: str) -> str | None:
+    """Message gate: workspace and allowlist always; the channel must be the ops
+    channel or the operator's 1:1 DM with the bot (the per-command dm_ok split happens
+    in dispatch). None = allowed."""
+    denial = check_operator(cfg, team_id=team_id, channel_id=channel_id, user_id=user_id)
+    if denial:
+        return denial
+    if channel_id == cfg.ops_chat_id or is_dm:
         return None
-    log.warning("denied: wrong chat (chat_id=%s open_id=%s)", chat_id, open_id)
-    return "I only take commands in the fleet ops chat (or a DM for read-only commands)."
+    log.warning("denied: wrong channel (channel=%s user=%s)", channel_id, user_id)
+    return ("I only take commands in the fleet ops channel "
+            "(or our DM for read-only commands).")
 
 
-def _check_operator(cfg: Config, *, chat_id: str, open_id: str) -> str | None:
-    if open_id not in cfg.allowed_open_ids:
-        log.warning("denied: open_id not allowlisted (chat_id=%s open_id=%s)",
-                    chat_id, open_id)
+def check_operator(cfg: Config, *, team_id: str, channel_id: str,
+                   user_id: str) -> str | None:
+    """Workspace and allowlist only — the part every entry point shares."""
+    if not team_id or team_id != cfg.slack_team_id:
+        log.warning("denied: wrong workspace (team=%s channel=%s user=%s)",
+                    team_id, channel_id, user_id)
+        return "This bot only serves its own workspace."
+    if not user_id or user_id not in cfg.allowed_user_ids:
+        log.warning("denied: user not allowlisted (channel=%s user=%s)",
+                    channel_id, user_id)
         return "You are not on the fleet operator allowlist."
     return None

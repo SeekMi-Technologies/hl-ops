@@ -175,7 +175,7 @@ class UpgradeFlow:
         token = self.state.add_pending(PendingAction(
             kind="upgrade",
             params={"orgs": plan, "image": image, "chat_id": chat_id, "org": ",".join(plan)},
-            requester_open_id=requester,
+            requester_id=requester,
             holds_busy=True,
         ))
         if downtime_orgs:
@@ -218,7 +218,7 @@ class UpgradeFlow:
                 states[org] = "⏳"
                 await self._update(progress_id, snapshot(note=f"rolling {org} ({i}/{n})"))
                 timer = OpTimer(kind="upgrade", org=org, image=image,
-                                requester=action.requester_open_id)
+                                requester=action.requester_id)
 
                 # Both loop variables bound as defaults: the closure only outlives one
                 # iteration by accident of scope, and an accident is not a thing to rely
@@ -243,7 +243,7 @@ class UpgradeFlow:
                     retry_token = self.state.add_pending(PendingAction(
                         kind="redeploy",
                         params={"org": org, "image": image, "chat_id": chat_id},
-                        requester_open_id="",
+                        requester_id="",
                     ))
                     # The failure card stays a separate message — it carries the Retry
                     # button and the log tail, and is the one thing worth pinging on.
