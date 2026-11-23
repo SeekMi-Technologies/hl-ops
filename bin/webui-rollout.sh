@@ -23,23 +23,28 @@
 #      the FULL PATH: bin/deploy.sh at the org's CURRENT core image, because turning the sidecar
 #      on also moves the host's catch-all router off core.
 #
-# Both writing paths hold the fleet lock (bin/_flock.sh) for that one org: a core deploy that
+# Both writing paths hold the fleet lock (bin/_flock.sh): a core deploy that
 # rendered this org's stack before the new pin would otherwise re-apply the old webui image
 # right after we set the new one. The wait is short (HL_ROLLOUT_LOCK_WAIT); an org whose lock is
 # busy is deferred and retried once at the end with deploy.sh's normal wait, instead of one long
 # CD deploy failing the whole release.
 #
-# Canary order: sandbox, then acme, then everyone else alphabetically. The first failing org
-# stops the rollout (swarm's start-first rollback has already restored that org's sidecar);
-# orgs after it stay on the previous webui until the next release or a manual re-run.
+# Canary order: sandbox, then acme, serially; remaining fast writes share one locked batch,
+# then full paths/skips run serially. On failure, drain in-flight work without starting more.
 #
 #   webui-rollout.sh                 # every provisioned org
 #   webui-rollout.sh sandbox acme    # just these
 #
-# Tunables: HL_ROLLOUT_LOCK_WAIT (default 120 s), HL_WEBUI_SMOKE_TRIES (24, 5 s apart).
+# Tunables: HL_ROLLOUT_PARALLEL (4; 1 keeps serial order), HL_ROLLOUT_LOCK_WAIT (120 s),
+# HL_FLEET_LOCK_WAIT (900 s retry), HL_WEBUI_SMOKE_TRIES (24, 5 s apart).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$HERE"
+parallel="${HL_ROLLOUT_PARALLEL:-4}"
+if [[ ! "$parallel" =~ ^[1-9][0-9]*$ ]]; then
+  echo "HL_ROLLOUT_PARALLEL must be a positive integer" >&2
+  exit 1
+fi
 
 if (( $# )); then
   orgs=("$@")
@@ -128,7 +133,7 @@ record() {
         elif docker service inspect "${org}_webui" >/dev/null 2>&1; then enabled+=("$org")
         else skipped+=("$org(core-too-old)"); fi ;;
     75) return 75 ;;
-    *)  failed="$org"; return 1 ;;
+    *)  failed="${failed:+$failed }$org"; return 1 ;;
   esac
 }
 
@@ -145,16 +150,17 @@ attempt() {
   record "$kind" "$org" "$rc"
 }
 
-for org in "${orgs[@]}"; do
+roll_org() {
+  local org="$1" cfg core image domain have state rc
   cfg="orgs/$org/config.toml"
   # An explicit opt-out never needs a webui roll.
   if grep -qE '^[[:space:]]*webui[[:space:]]*=[[:space:]]*false' "$cfg" 2>/dev/null; then
-    skipped+=("$org(opted-out)"); continue
+    skipped+=("$org(opted-out)"); return 0
   fi
   core="$(docker service inspect --format '{{ (index .Spec.TaskTemplate.ContainerSpec.Image) }}' \
             "${org}_core" 2>/dev/null || true)"
   if [[ -z "$core" ]]; then
-    skipped+=("$org(not-provisioned)"); continue
+    skipped+=("$org(not-provisioned)"); return 0
   fi
   image="$(_toml_str webui_image "$cfg")"; image="${image:-$fleet_image}"
   domain="$(_toml_str domain "$cfg")"; domain="${domain:-$fleet_domain}"
@@ -164,14 +170,13 @@ for org in "${orgs[@]}"; do
     # Already on the image with a finished update: no write, so no lock — but it must be healthy
     # before the rollout moves past it (a failed canary must not pass on a re-run).
     if on_image "$have" "$image" && [[ "$state" != paused && "$state" != rollback_* ]]; then
-      if smoke "$org" "$domain" >/dev/null; then current+=("$org"); continue; fi
+      if smoke "$org" "$domain" >/dev/null; then current+=("$org"); return 0; fi
       echo "FAILED: $org is on $image but unhealthy" >&2
-      failed="$org"; break
+      failed="$org"; return 1
     fi
     rc=0; attempt fast "$org" "$image" "$domain" "${HL_ROLLOUT_LOCK_WAIT:-120}" || rc=$?
-    (( rc == 75 )) && { deferred+=("fast|$org|$image|$domain"); continue; }
-    (( rc == 0 )) && continue
-    break
+    (( rc == 75 )) && { deferred+=("fast|$org|$image|$domain"); return 0; }
+    return "$rc"
   fi
 
   # No sidecar yet. A defaulted webui needs a core that serves the console's API; an org's own
@@ -179,13 +184,107 @@ for org in "${orgs[@]}"; do
   if ! grep -qE '^[[:space:]]*webui[[:space:]]*=[[:space:]]*true' "$cfg" 2>/dev/null \
       && [[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
                "https://${org}.${domain}/api/login-options" 2>/dev/null)" != "200" ]]; then
-    skipped+=("$org(core-too-old)"); continue
+    skipped+=("$org(core-too-old)"); return 0
   fi
   rc=0; attempt full "$org" "$core" "$domain" "${HL_ROLLOUT_LOCK_WAIT:-120}" || rc=$?
-  (( rc == 75 )) && { deferred+=("full|$org|$core|$domain"); continue; }
-  (( rc == 0 )) && continue
-  break
-done
+  (( rc == 75 )) && { deferred+=("full|$org|$core|$domain"); return 0; }
+  return "$rc"
+}
+
+# Parent owns fd 201 throughout; workers close their copy before invoking any children.
+batch() {
+  local dir next=0 active=0 interrupted=0 i org image domain rc
+  local -a pids=()
+  dir="$(mktemp -d)"
+  trap "rm -rf $(printf '%q' "$dir")" EXIT
+  trap 'interrupted=129' HUP
+  trap 'interrupted=130' INT
+  trap 'interrupted=143' TERM
+  trap "rm -rf $(printf '%q' "$dir"); trap - EXIT RETURN HUP INT TERM" RETURN
+  while (( next < ${#batch_orgs[@]} || active )); do
+    for i in "${!pids[@]}"; do
+      kill -0 "${pids[$i]}" 2>/dev/null && continue
+      wait "${pids[$i]}" || true
+      cat "$dir/$i.log"
+      rc=1
+      [[ ! -s "$dir/$i.rc" ]] || rc="$(<"$dir/$i.rc")"
+      if [[ "$rc" == cancelled ]]; then
+        echo "CANCELLED: ${batch_orgs[$i]} — rollout interrupted"
+      else
+        record fast "${batch_orgs[$i]}" "$rc" || true
+      fi
+      unset 'pids[i]'
+      active=$((active - 1))
+    done
+    while [[ -z "$failed" ]] && (( !interrupted && active < parallel && next < ${#batch_orgs[@]} )); do
+      i=$next org="${batch_orgs[$next]}" image="${batch_images[$next]}" domain="${batch_domains[$next]}"
+      (
+        trap - EXIT RETURN HUP INT TERM
+        exec 201>&-
+        rc=0
+        echo "::group::webui rollout (fast): $org → $image"
+        if (( interrupted )); then
+          rc=cancelled
+        else
+          HL_FLEET_LOCK_HELD=1 fast_path "$org" "$image" "$domain" || rc=$?
+        fi
+        echo "::endgroup::"
+        echo "$rc" > "$dir/$i.rc"
+      ) > "$dir/$i.log" 2>&1 &
+      pids[$i]=$!
+      next=$((next + 1)) active=$((active + 1))
+    done
+    (( active )) || break
+    wait -n || true
+  done
+  (( interrupted == 0 )) || exit "$interrupted"
+  [[ -z "$failed" ]]
+}
+
+if (( parallel == 1 )); then
+  for org in "${orgs[@]}"; do roll_org "$org" || break; done
+else
+  batch_orgs=() batch_images=() batch_domains=() serial=()
+  for org in sandbox acme; do
+    for selected in "${orgs[@]}"; do
+      [[ "$org" == "$selected" ]] || continue
+      roll_org "$org" || break 2
+    done
+  done
+  if [[ -z "$failed" ]]; then
+    for org in "${orgs[@]}"; do
+      [[ "$org" != sandbox && "$org" != acme ]] || continue
+      cfg="orgs/$org/config.toml"
+      if [[ ! -f "$cfg" ]] || grep -qE '^[[:space:]]*webui[[:space:]]*=[[:space:]]*false' "$cfg" \
+          || ! docker service inspect "${org}_core" >/dev/null 2>&1; then
+        serial+=("$org")
+        continue
+      fi
+      IFS='|' read -r have state < <(webui_state "$org") || true
+      image="$(_toml_str webui_image "$cfg")"; image="${image:-$fleet_image}"
+      if [[ -n "$have" ]] && on_image "$have" "$image" \
+          && [[ "$state" != paused && "$state" != rollback_* ]]; then
+        roll_org "$org" || break
+      elif [[ -n "$have" ]]; then
+        domain="$(_toml_str domain "$cfg")"; domain="${domain:-$fleet_domain}"
+        batch_orgs+=("$org") batch_images+=("$image") batch_domains+=("$domain")
+      else
+        serial+=("$org")
+      fi
+    done
+    if [[ -z "$failed" ]] && (( ${#batch_orgs[@]} )); then
+      rc=0; locked "${HL_ROLLOUT_LOCK_WAIT:-120}" batch || rc=$?
+      if (( rc == 75 )); then
+        for i in "${!batch_orgs[@]}"; do
+          deferred+=("fast|${batch_orgs[$i]}|${batch_images[$i]}|${batch_domains[$i]}")
+        done
+      fi
+    fi
+    if [[ -z "$failed" ]]; then
+      for org in "${serial[@]}"; do roll_org "$org" || break; done
+    fi
+  fi
+fi
 
 # Orgs whose lock was busy: one more try each, with deploy.sh's full wait.
 if [[ -z "$failed" ]]; then
