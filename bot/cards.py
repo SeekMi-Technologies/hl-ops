@@ -19,6 +19,7 @@ from typing import Any
 # Wraps a user id in a mention. A control character no customer text survives with
 # (md_escape/plain drop them), so only the bot can author a mention.
 MENTION_MARK = "\x1f"
+LINK_MARK = "\x1e"   # same idea for links: only a URL the bot marks becomes clickable
 _FENCE = "`" * 3
 
 
@@ -66,6 +67,12 @@ def new_card() -> _Card:
 def mention(user_id: str) -> str:
     """An operator mention inside card or message text."""
     return f"{MENTION_MARK}@{user_id}{MENTION_MARK}" if user_id else "someone"
+
+
+def link(url: str) -> str:
+    """A URL the bot vouches for (an org's console). Any other URL in a message — one
+    a signup applicant typed, one in a log — is shown as plain text, not a link."""
+    return f"{LINK_MARK}{url}{LINK_MARK}"
 
 
 def fence(text: str, limit: int = 1500) -> str:
@@ -212,7 +219,7 @@ def success(*, org: str, console: str, admin_email: str, image: str,
         new_card()
         .header(title=f"✅ {org} is live", template="green")
         .markdown(
-            f"**Console:** {console}\n"
+            f"**Console:** {link(console)}\n"
             f"**Admin:** {admin_email} ({admin_note})\n"
             f"**Image:** `{image}`{took}\n\n"
             f"**Next step for the org:** log into the console and click **Connect Feishu** "
@@ -425,7 +432,7 @@ def org_status(*, status: Any, console: str) -> dict[str, Any]:
     card = (
         new_card()
         .header(title=f"{status.org} — status"[:120], template=template)
-        .markdown(f"**Console** {console}")
+        .markdown(f"**Console** {link(console)}")
         .note([
             f"channel {status.channel}",
             f"image {status.tag or 'not provisioned'}",
@@ -548,7 +555,7 @@ def signup_review(*, row: dict[str, Any], console: str, capacity: str,
     body = (
         f"**Company:** {md_escape(row['company'])}\n"
         f"**Contact:** {md_escape(row['contact'])} · {md_escape(row['email'])}\n"
-        f"**Subdomain:** `{row['slug_requested']}` → {console}\n"
+        f"**Subdomain:** `{row['slug_requested']}` → {link(console)}\n"
         f"**Chat:** {_PLATFORMS.get(row.get('platform', ''), md_escape(row.get('platform', '')))}"
         f" · **Team:** {md_escape(row.get('team_size', ''))}\n"
         f"**Use case:** {use_case}\n\n"

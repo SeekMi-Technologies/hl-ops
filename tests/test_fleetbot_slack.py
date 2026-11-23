@@ -201,11 +201,37 @@ def test_a_redelivered_event_runs_once(bot):
 # ------------------------------------------------------------------ slash command
 
 def test_a_slash_mutation_is_announced_with_its_author_before_it_runs(bot):
-    run(bot.handle("slash_commands", slash("deploy acme a@b.co xoxb-not/for:the{channel}")))
+    """Who and which command — never what was typed after it. A password pasted into
+    the wrong box looks exactly like a slug, so no argument is repeated to the channel
+    before the command has validated it."""
+    run(bot.handle("slash_commands", slash("deploy acme a@b.co hunter2")))
     announced = bot.web.posts(OPS)[0]["text"]
-    assert f"<@{OP}>" in announced and "/fleet deploy acme a@b.co [hidden]" in announced
-    assert "xoxb" not in str(bot.web.posts())
-    assert bot.ran == [(OPS, OP, ["acme", "a@b.co", "xoxb-not/for:the{channel}"])]
+    assert f"<@{OP}>" in announced and "`/fleet deploy …`" in announced
+    assert "hunter2" not in str(bot.web.posts()) and "acme" not in str(bot.web.posts())
+    assert bot.ran == [(OPS, OP, ["acme", "a@b.co", "hunter2"])]
+
+
+@pytest.mark.parametrize("typed,shown", [
+    ("upgrade all anyway", "upgrade all anyway"),
+    ("delete acme confirm", "delete … confirm"),
+    ("restore acme acme-1.dump confirm", "restore … confirm"),
+    ("signup approve a1b2c3d4 newslug", "signup approve …"),
+    ("/LS", "ls"),
+    ("nonsense s3cret", ""),
+])
+def test_only_fixed_vocabulary_is_ever_repeated(typed, shown):
+    assert commands.audit_text(typed) == shown
+
+
+@pytest.mark.parametrize("deliver", ["slash", "mention"])
+def test_an_ampersand_in_an_address_arrives_as_typed(bot, deliver):
+    """`&reg` must not become ®: only Slack's own three escapes are undone."""
+    if deliver == "slash":
+        run(bot.handle("slash_commands", slash("deploy acme sales&regional@example.com")))
+    else:
+        run(bot.handle("events_api", mention(
+            "deploy acme <mailto:sales&amp;regional@example.com|sales&amp;regional@example.com>")))
+    assert bot.ran[-1][2] == ["acme", "sales&regional@example.com"]
 
 
 def test_a_slash_mutation_that_cannot_be_announced_does_not_run(bot):
@@ -301,12 +327,47 @@ def test_customer_and_log_text_cannot_mention_link_or_format():
     assert "<@" not in slack_render.to_mrkdwn(cards.md_escape(cards.mention(OP)))
 
 
+def test_only_urls_the_bot_vouches_for_are_links():
+    """An applicant's URL in a review card is text an operator can read, not a link
+    they can click by reflex. The org's own console still is one."""
+    row = {"id": "a1b2c3d4-0000", "company": "Acme", "contact": "Lin",
+           "email": "lin@acme.example", "slug_requested": "acme", "platform": "feishu",
+           "team_size": "11-50", "use_case": "see https://evil.example/login now"}
+    forged = {**row, "company": cards.link("https://evil.example")}
+    for r in (row, forged):
+        blocks, _ = slack_render.render_card(cards.signup_review(
+            row=r, console="https://acme.stevin.app", capacity="fits"))
+        texts = [b["text"] for b in blocks if b["type"] == "section"]
+        texts += [e for b in blocks if b["type"] == "context" for e in b["elements"]]
+        assert texts and all(t["verbatim"] is True for t in texts), "no auto-linking"
+        body = " ".join(t["text"] for t in texts)
+        assert "<https://acme.stevin.app>" in body
+        assert "<https://evil" not in body and "evil.example" in body
+
+
+def test_the_text_fallback_carries_the_card_not_just_its_title():
+    """Screen readers and notifications get `text` instead of the blocks."""
+    _, warning = slack_render.render_card(cards.restore_warning(
+        org="acme", dump="/b/acme-1.dump", taken_at="today", size="1 MB"))
+    assert "discarded" in warning and "restore acme acme-1.dump confirm" in warning
+    rows = [SimpleNamespace(org=f"org{i}", tag="main-abc", channel="main", healthy=True,
+                            update_available=False, services={"core": "1/1"})
+            for i in range(14)]
+    _, ls = slack_render.render_card(cards.fleet_ls(
+        rows=rows, shared=[], latest_tag="main-abc", warnings=[]))
+    assert all(f"org{i}" in ls for i in range(14)) and "1/1" in ls
+    _, confirm = slack_render.render_card(
+        cards.confirm_action(title="Redeploy: acme", body_md="x", token="tok"))
+    assert "Buttons: Confirm, Cancel" in confirm and "tok" not in confirm
+
+
 def test_a_large_report_stays_inside_slacks_limits():
     report = SimpleNamespace(events=["e"], warnings=["w"],
                              tail="\n".join(f"line {i} <b>&" + "x" * 150 for i in range(400)))
     blocks, fallback = slack_render.render_card(
         cards.org_logs(org="acme", service="core", lines=400, report=report))
-    assert len(blocks) <= 50 and len(fallback) <= 300
+    assert len(blocks) <= 50 and len(fallback) <= 4000
+    assert "line 399" in fallback, "a long report's fallback keeps its end"
     for block in blocks:
         if block["type"] == "section":
             text = block["text"]["text"]
@@ -389,6 +450,35 @@ def test_progress_edits_coalesce_and_the_final_state_wins(tmp_path):
     run(burst())
     assert len(web.updates()) < 10, "twenty edits did not become twenty API calls"
     assert "FINAL" in str(web.updates()[-1])
+
+
+def test_a_failed_edit_does_not_strand_the_final_card_behind_it(tmp_path):
+    """The final card (and its Retry button) can queue while a progress edit is in
+    flight. If that edit fails, the newer one must still be sent."""
+    channel, web, _ = _channel(tmp_path)
+    ref = slack_render.encode_ref(TEAM, OPS, "1.1")
+    release = asyncio.Event()
+    real = web.call
+
+    async def call(method, **params):
+        if method == "chat.update" and not release.is_set():
+            await release.wait()
+            raise SlackCallError("ConnectionResetError")
+        return await real(method, **params)
+
+    async def scenario():
+        web.call = call
+        progress = asyncio.ensure_future(channel.update_card(
+            ref, cards.progress(title="t", done=[], current="deploy")))
+        await asyncio.sleep(0)
+        final = asyncio.ensure_future(channel.update_card(ref, cards.failure(
+            title="t", stage="deploy", log_tail="boom", token="tok")))
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(progress, final)
+
+    run(scenario())
+    assert "Retry" in str(web.updates()[-1]) and not channel._latest
 
 
 def test_a_card_that_cannot_be_updated_does_not_fail_the_operation(tmp_path):

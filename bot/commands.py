@@ -50,7 +50,8 @@ HELP = """\
 `help` — this message
 
 In the ops channel, mention me first (`@fleetbot ls`) or use `/fleet ls`; a `/fleet`
-command is announced in the channel with your name, since nobody else sees you type it.
+command is announced in the channel with your name (not its arguments), since nobody
+else sees you type it.
 
 Read-only commands (`ls`, `status`, `stats`, `logs`, `history`, `schema`, `backups`,
 `signups`, `help`) also work in our DM. Everything that changes the fleet, and every
@@ -314,23 +315,25 @@ def lookup(text: str) -> Command | None:
     return COMMANDS.get(parts[0].lower().removeprefix("/")) if parts else None
 
 
-# What a command argument may look like and still be repeated to the channel: a slug,
-# an email, an image or repo reference, a dump name, a count. Anything else is shown
-# as a placeholder — a pasted token or stray sentence must not be broadcast.
-_SAFE_ARG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,63}")
-_MAX_AUDIT_ARGS = 6
+# The only argument words repeated when a command is announced or logged. Everything
+# an operator types freely — a slug, an email, an image, or a password pasted into the
+# wrong box — is shown as "…": no pattern can tell a short secret from a slug. The
+# cards the command goes on to post name the org and the rest, after validation.
+_AUDIT_WORDS = frozenset({"all", "anyway", "confirm", "approve", "reject", "reopen"})
 
 
 def audit_text(text: str) -> str:
-    """A command line as it may be shown to the ops channel."""
+    """A command line as it may be shown to the ops channel or written to the log."""
     parts = text.strip().split()
     command = lookup(text)
     if command is None:
         return ""
-    args = [a if _SAFE_ARG_RE.fullmatch(a) else "[hidden]" for a in parts[1:]]
-    if len(args) > _MAX_AUDIT_ARGS:
-        args = args[:_MAX_AUDIT_ARGS] + ["…"]
-    return " ".join([parts[0].lower().removeprefix("/"), *args])
+    shown = [parts[0].lower().removeprefix("/")]
+    for arg in parts[1:]:
+        word = arg.lower() if arg.lower() in _AUDIT_WORDS else "…"
+        if word != "…" or shown[-1] != "…":
+            shown.append(word)
+    return " ".join(shown)
 
 
 async def dispatch(bot: "FleetBot", *, chat_id: str, sender: str, text: str,

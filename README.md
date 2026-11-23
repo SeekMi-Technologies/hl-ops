@@ -390,9 +390,9 @@ code branch (and its `<org>-<sha>` image) is the escape hatch only; mark such or
 **Talking to it:** in the ops channel, mention it first (`@fleetbot upgrade acme`) —
 it ignores channel chatter and edits. `/fleet <command> [args]` is the same registry
 behind one slash command, there for discovery; because nobody else sees a slash command
-being typed, the bot first posts who ran what (arguments that are not a slug, email,
-image or number are shown as `[hidden]`) and a mutation that cannot be announced does
-not run. In the bot's own DM (App Home → Messages) the mention is not needed.
+being typed, the bot first posts who ran which command — never the typed arguments,
+which could be a mis-pasted secret; the cards that follow name the org once it has been
+validated — and a mutation that cannot be announced does not run. In the bot's own DM (App Home → Messages) the mention is not needed.
 
 **Setup (one-time):**
 1. Create the Slack app from `bot/slack-manifest.yml` in the ops workspace (Socket

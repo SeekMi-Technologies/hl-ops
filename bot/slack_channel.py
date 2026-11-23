@@ -129,10 +129,7 @@ class SlackChannel:
         if task is None or task.done():
             task = asyncio.get_running_loop().create_task(self._flush(message_id, ref))
             self._flushers[message_id] = task
-        try:
-            await asyncio.shield(task)
-        except Exception as exc:
-            log.warning("card update failed: %s: %s", type(exc).__name__, exc)
+        await asyncio.shield(task)
 
     async def _flush(self, message_id: str, ref: tuple[str, str, str]) -> None:
         loop = asyncio.get_running_loop()
@@ -145,8 +142,11 @@ class SlackChannel:
                 try:
                     await self._call("chat.update", channel=ref[1], ts=ref[2],
                                      text=fallback, blocks=blocks)
-                finally:
-                    self._next_update[message_id] = loop.time() + UPDATE_MIN_INTERVAL_S
+                except Exception as exc:
+                    # Keep draining: a newer edit (the final card, a Retry button) may
+                    # have queued behind the one that just failed.
+                    log.warning("card update failed: %s: %s", type(exc).__name__, exc)
+                self._next_update[message_id] = loop.time() + UPDATE_MIN_INTERVAL_S
         finally:
             self._flushers.pop(message_id, None)
             if len(self._next_update) > 500:

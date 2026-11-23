@@ -379,7 +379,7 @@ class SignupFlow:
             return False
         result = await self.api.transition(sid, "ready", org_url=url)
         if result.ok:
-            await self._ops(f"✅ {cards.md_escape(row.get('company', org))} is live at {url} — "
+            await self._ops(f"✅ {cards.md_escape(row.get('company', org))} is live at {cards.link(url)} — "
                             f"welcome email queued to {cards.md_escape(email)}.")
             return True
         return False

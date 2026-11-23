@@ -77,7 +77,7 @@ class DeployFlow:
         await self.channel.send_card(chat_id, cards.confirm_action(
             title=f"Onboard new org: {org}",
             body_md=(
-                f"**Org:** `{org}` → {gitops.org_url(self.cfg.repo_dir, org)}\n"
+                f"**Org:** `{org}` → {cards.link(gitops.org_url(self.cfg.repo_dir, org))}\n"
                 f"**Admin:** {admin_email}\n"
                 f"**Target repo:** {github_repo}\n"
                 f"**Image:** `{resolved}`\n\n"
@@ -247,7 +247,8 @@ class DeployFlow:
         if record is not None:
             await self.channel.send(
                 chat_id, f"✅ `{org}` {action.kind} done in {record.duration_s:g}s — "
-                         f"{gitops.org_url(self.cfg.repo_dir, org)}/readyz is ready")
+                         f"{cards.link(gitops.org_url(self.cfg.repo_dir, org) + '/readyz')} "
+                         f"is ready")
             if action.kind == "retry":
                 if self.signup_hooks and self.signup_hooks.is_signup_org(org):
                     # A self-serve org: finish the request (welcome email), never DM
@@ -282,7 +283,7 @@ class DeployFlow:
         return await self.channel.send_private(
             user_id,
             f"One-time admin credentials for **{org}** "
-            f"({gitops.org_url(self.cfg.repo_dir, org)}):\n"
+            f"({cards.link(gitops.org_url(self.cfg.repo_dir, org))}):\n"
             f"email: `{email}`\npassword: `{password}`\n\n"
             f"Rotate it after first login (Account page).",
         )
