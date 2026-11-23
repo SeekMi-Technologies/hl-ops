@@ -83,6 +83,10 @@ ORG_SECRETS = {
     # Encrypts the managed Slack bot token at rest (urlsafe-base64, 32 bytes). Its presence
     # is what turns managed Slack on for the org (_merge_env).
     "resource_secret_key": "resource_secret_key",
+    # Exa API key for the Stevin Tools card (search_web / fetch_web). Per org so usage
+    # and revocation stay isolated; absent → web_search_configured is false and core
+    # hides the card entirely.
+    "exa_api_key": "exa_api_key",
 }
 # SHARED secrets (one value fleet-wide) — same target name, source is the shared secret.
 SHARED_SECRETS = {

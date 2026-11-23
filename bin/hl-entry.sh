@@ -39,6 +39,7 @@ smtp_password:HL_SMTP_PASSWORD
 google_api_key:HL_GOOGLE_API_KEY
 google_client_id:HL_GOOGLE_CLIENT_ID
 google_client_secret:HL_GOOGLE_CLIENT_SECRET
+exa_api_key:HL_EXA_API_KEY
 '
 
 for pair in $map; do
