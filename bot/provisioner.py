@@ -106,6 +106,7 @@ async def _run_script(
     *,
     start_stage: str,
     markers: list[tuple[str, str]] = _MARKERS,
+    extra_env: dict[str, str] | None = None,
 ) -> str:
     env = {
         **{k: v for k, v in os.environ.items() if k in ("PATH", "HOME")},
@@ -116,6 +117,7 @@ async def _run_script(
         "BACKUP_DIR": BACKUP_DIR,
         # bin/blobstore.py's credentials (provision/deprovision); empty ⇒ skipped there.
         **cfg.contabo_env,
+        **(extra_env or {}),
     }
     if cfg.dry_run:
         log.info("DRY RUN — would exec: %s", " ".join(argv))
@@ -190,7 +192,18 @@ async def deprovision(cfg: Config, org: str,
     await _run_script(
         cfg, ["bash", str(cfg.repo_dir / "bin" / "deprovision.sh"), org],
         on_stage, start_stage="stack", markers=_DEPROVISION_MARKERS,
+        extra_env=_node_ssh_env(cfg),
     )
+
+
+def _node_ssh_env(cfg: Config) -> dict[str, str]:
+    """bin/slack-release.sh runs `hl slack-uninstall` in a worker's core over the same
+    node ssh the live stats use; without these it would guess the user and miss the key."""
+    env = {"FLEETBOT_NODE_SSH_USER": cfg.node_ssh_user,
+           "FLEETBOT_NODE_KNOWN_HOSTS": str(cfg.node_known_hosts_path)}
+    if cfg.node_ssh_key_path is not None:
+        env["HL_NODE_SSH_KEY"] = str(cfg.node_ssh_key_path)
+    return env
 
 
 async def backup(cfg: Config, org: str, on_stage: Callable[[str], None]) -> str:

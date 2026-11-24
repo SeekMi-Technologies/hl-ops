@@ -465,3 +465,24 @@ def test_every_path_that_may_pull_an_org_image_logs_in_first(monkeypatch, tmp_pa
     }[call]
     asyncio.run(getattr(provisioner, call)(*args))
     assert order[:2] == ["login", "run"], f"{call}: {order}"
+
+
+def test_deprovision_hands_the_node_ssh_settings_to_slack_release(tmp_path, monkeypatch):
+    """_run_script builds a closed env; bin/slack-release.sh needs the bot's node ssh user,
+    key and pins, or it reaches the worker as the wrong user and the app stays installed."""
+    seen = {}
+
+    async def _exec(*_argv, env, **_kw):
+        seen.update(env)
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(provisioner.asyncio, "create_subprocess_exec", _exec)
+    cfg = SimpleNamespace(
+        repo_dir=tmp_path, dry_run=False, age_key="k", pg_admin_url="pg", pg_host="h",
+        pg_port="5432", contabo_env={}, node_ssh_user="root",
+        node_ssh_key_path=tmp_path / "key", node_known_hosts_path=tmp_path / "known")
+    with pytest.raises(RuntimeError):
+        asyncio.run(provisioner.deprovision(cfg, "alpha", lambda _s: None))
+    assert seen["FLEETBOT_NODE_SSH_USER"] == "root"
+    assert seen["HL_NODE_SSH_KEY"] == str(tmp_path / "key")
+    assert seen["FLEETBOT_NODE_KNOWN_HOSTS"] == str(tmp_path / "known")
