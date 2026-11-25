@@ -130,12 +130,13 @@ class LogsReport:
 # ---------------------------------------------------------------- CLI runners
 
 
-async def _docker(*args: str, timeout: float = 10.0) -> str:
-    """Run one docker command, return stdout text. FleetStatusError on failure."""
+async def _docker(*args: str, timeout: float = 10.0, merge_stderr: bool = False) -> str:
+    """Run one docker command and return its output. FleetStatusError on failure."""
     try:
         proc = await asyncio.create_subprocess_exec(
             "docker", *args,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT if merge_stderr else asyncio.subprocess.PIPE,
         )
         out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
@@ -143,8 +144,9 @@ async def _docker(*args: str, timeout: float = 10.0) -> str:
     except OSError as exc:
         raise FleetStatusError(f"docker unavailable: {exc}") from exc
     if proc.returncode != 0:
+        detail = err.decode(errors="replace")[-300:] if err is not None else f"exit {proc.returncode}"
         raise FleetStatusError(
-            f"docker {' '.join(args[:2])} failed: {err.decode(errors='replace')[-300:]}")
+            f"docker {' '.join(args[:2])} failed: {detail}")
     return out.decode(errors="replace")
 
 
@@ -392,9 +394,11 @@ async def system_df() -> list[dict]:
 async def service_logs(org: str, service: str, lines: int) -> str:
     # --timestamps so a line can be placed relative to a kill; --raw drops the
     # task-name prefix (the task events block already carries task identity).
+    # Docker forwards container stderr to CLI stderr. Merge it at the pipe so
+    # the timeline includes both streams in the order Docker emitted them.
     return await _docker(
         "service", "logs", "--timestamps", "--tail", str(lines), "--raw",
-        f"{org}_{service}", timeout=15.0)
+        f"{org}_{service}", timeout=15.0, merge_stderr=True)
 
 
 # ------------------------------------------------------------------- readyz
