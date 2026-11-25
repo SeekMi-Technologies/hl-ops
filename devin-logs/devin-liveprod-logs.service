@@ -1,0 +1,13 @@
+[Unit]
+Description=Collect redacted liveprod Core diagnostic events
+After=docker.service
+
+[Service]
+Type=oneshot
+StateDirectory=devin-liveprod-logs
+ExecStart=/usr/bin/python3 /opt/devin-liveprod-logs/collector.py
+TimeoutStartSec=30
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true

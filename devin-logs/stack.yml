@@ -1,0 +1,37 @@
+version: "3.8"
+services:
+  mcp:
+    image: hl-liveprod-logs:mcp-1
+    read_only: true
+    volumes:
+      - /var/lib/devin-liveprod-logs:/var/lib/devin-liveprod-logs:ro
+    secrets:
+      - liveprod_logs_token_sha256
+    networks:
+      - traefik-public
+    deploy:
+      placement:
+        constraints: ["node.role == manager"]
+      resources:
+        limits:
+          memory: 128M
+      labels:
+        traefik.enable: "true"
+        traefik.swarm.network: "traefik-public"
+        traefik.http.routers.liveprod-logs.rule: "Host(`liveprod-logs.stevin.app`) && Path(`/mcp`)"
+        traefik.http.routers.liveprod-logs.entrypoints: "websecure"
+        traefik.http.routers.liveprod-logs.tls: "true"
+        traefik.http.routers.liveprod-logs.service: "liveprod-logs"
+        traefik.http.routers.liveprod-logs.middlewares: "liveprod-logs-rate,liveprod-logs-body"
+        traefik.http.middlewares.liveprod-logs-rate.ratelimit.average: "5"
+        traefik.http.middlewares.liveprod-logs-rate.ratelimit.burst: "10"
+        traefik.http.middlewares.liveprod-logs-body.buffering.maxrequestbodybytes: "16384"
+        traefik.http.services.liveprod-logs.loadbalancer.server.port: "8080"
+
+networks:
+  traefik-public:
+    external: true
+
+secrets:
+  liveprod_logs_token_sha256:
+    external: true
