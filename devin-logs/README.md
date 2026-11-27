@@ -6,10 +6,20 @@ severity and event type. For recognized approval events it can include the
 approval ID and the fixed tool name `send_message`. The MCP container mounts
 the snapshot read-only. Only the collector has access to Docker.
 
-The collector reads up to 1,200 recent lines for the last two hours. The MCP
-returns up to 100 matching events per call and reports truncation. It reports
-missing and stale snapshots explicitly. Tool results cover instrumented events
-and cannot establish delivery to Feishu.
+The collector reads all logs still available through Docker Swarm, including
+stdout and stderr, and records the oldest and newest observed timestamps.
+The snapshot contains only redacted diagnostic events. Each refresh reflects
+Docker retention and reports an incomplete source when Docker returns a
+partial-stream warning. The MCP reports missing and stale snapshots explicitly.
+
+Call `query_liveprod_events` with `all_retained: true` or with
+`start_time` and optionally `end_time`. Time bounds are ISO 8601 with a
+timezone offset. The start is inclusive and the end is exclusive. A call
+without a range defaults to the last 15 minutes. Read up to 100 events per call,
+newest first. When a result includes `next_cursor`, pass it as `cursor` with
+only an optional `limit` to continue over the same window. Docker rotation
+can remove the oldest events between pages. Compare `available_from` across
+pages when querying close to retention limits.
 
 ## Deploy on the Swarm manager
 
@@ -25,7 +35,7 @@ install -m 0644 devin-logs/devin-liveprod-logs.service devin-logs/devin-liveprod
 systemctl daemon-reload
 systemctl start devin-liveprod-logs.service
 systemctl enable --now devin-liveprod-logs.timer
-docker build -t hl-liveprod-logs:mcp-1 devin-logs
+docker build -t hl-liveprod-logs:mcp-2 devin-logs
 docker stack deploy --resolve-image never -c devin-logs/stack.yml devin-liveprod-logs
 ```
 
