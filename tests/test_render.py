@@ -112,6 +112,21 @@ def test_whatsapp_bearer_is_a_per_org_secret():
     assert {"source": "acme_wa_bridge_token", "target": "wa_bridge_token"} in mounts
 
 
+def test_shared_exa_key_is_the_fleet_default(monkeypatch):
+    monkeypatch.setattr(render, "PRESENT", {"exa_api_key"})
+    defs, mounts = render._secret_defs("probe")
+    assert defs["exa_api_key"] == {"external": True}
+    assert {"source": "exa_api_key", "target": "exa_api_key"} in mounts
+
+
+def test_org_exa_key_wins_over_the_shared_default(monkeypatch):
+    monkeypatch.setattr(render, "PRESENT", {"exa_api_key", "probe_exa_api_key"})
+    defs, mounts = render._secret_defs("probe")
+    assert "exa_api_key" not in defs
+    assert defs["probe_exa_api_key"] == {"external": True}
+    assert {"source": "probe_exa_api_key", "target": "exa_api_key"} in mounts
+
+
 def test_participation_secret_is_optional_and_scoped_to_its_org(monkeypatch):
     monkeypatch.setattr(render, "PRESENT", {"probe_participation_api_key"})
     defs, mounts = render._secret_defs("probe")

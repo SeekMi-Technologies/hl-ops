@@ -501,10 +501,16 @@ manager still takes no inbound traffic.
 | **Secret** | `shared/secrets.enc` → bare docker secret | `orgs/<org>/secrets.enc` → `<org>_*` docker secret |
 
 `jwt_secret` and `pg_password` **must be unique per org**. A shared JWT secret makes
-tokens forgeable across orgs. Provider API keys (Live/DeepSeek/Composio/Langfuse) are
-shared by decision; Live spend, provider rate limits and revocation are fleet-wide.
+tokens forgeable across orgs. Provider API keys (Live/DeepSeek/Composio/Langfuse/Exa) are
+shared by decision; provider spend, rate limits and revocation are fleet-wide.
 Live rendering selects only the bare `realtime_api_key`; legacy org values are retained
 and ignored. Composio isolates by per-tenant MCP URL, not by key.
+Exa is temporarily fleet-shared rather than isolated per org: every org inherits the shared
+key, but an org-specific `exa_api_key` still wins when present, keeping the per-org migration
+path open. To set the shared one, store the value as GitHub secret `SHARED_EXA_API_KEY`,
+run the **shared secret** workflow with key `exa_api_key`, then run **rotate shared secret**
+with the same key; for a first introduction that workflow creates the docker secret and
+rolls every provisioned org once at its current image.
 Langfuse organization slicing is not a secret: render.py injects `LANGFUSE_TRACING_ENVIRONMENT=<org>` into every org service so Langfuse `environment` is the org dimension.
 
 

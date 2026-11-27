@@ -1,6 +1,7 @@
 """Behavioral contracts for Docker-secret rotation and the container env shim."""
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -143,3 +144,108 @@ def test_entrypoint_exports_optional_key_without_printing_it(tmp_path, name, var
     assert result.returncode == 0, result.stderr
     assert result.stdout == ""
     assert result.stderr == ""
+
+
+def _rotate_rig(tmp_path: Path):
+    repo = tmp_path / "repo"
+    (repo / "bin").mkdir(parents=True)
+    for org in ("acme", "sandbox"):
+        (repo / "orgs" / org).mkdir(parents=True)
+    for name in ("rotate-shared-secret.sh", "_flock.sh"):
+        shutil.copy(ROOT / "bin" / name, repo / "bin" / name)
+    _executable(
+        repo / "bin" / "secrets.sh",
+        """#!/usr/bin/env bash
+set -eu
+printf 'secrets %s\n' "$*" >> "$CALLS"
+if [[ "$MODE" == existing ]]; then echo '  rotated exa_api_key'; else echo '  secret exa_api_key'; fi
+""",
+    )
+    _executable(
+        repo / "bin" / "deploy.sh",
+        """#!/usr/bin/env bash
+set -eu
+printf 'deploy %s\n' "$*" >> "$CALLS"
+""",
+    )
+    return repo
+
+
+def _fake_rotate_docker(path: Path) -> None:
+    _executable(
+        path,
+        """#!/usr/bin/env python3
+import os
+import sys
+
+args = sys.argv[1:]
+with open(os.environ["DOCKER_CALLS"], "a") as fh:
+    fh.write(" ".join(args) + "\\n")
+mode = os.environ.get("MODE", "initial")
+key = os.environ.get("KEY", "exa_api_key")
+if args[:2] == ["secret", "inspect"]:
+    raise SystemExit(0 if mode == "existing" else 1)
+if args[:2] == ["service", "ls"]:
+    if mode == "existing":
+        print("acme_core")
+    raise SystemExit(0)
+if args[:2] == ["service", "inspect"]:
+    svc = next((part for part in args if part.endswith("_core")), "")
+    joined = " ".join(args)
+    if "ContainerSpec.Image" in joined:
+        print("ghcr.test/core:current")
+        raise SystemExit(0)
+    if "ContainerSpec.Secrets" in joined:
+        if mode == "existing" and svc == "acme_core":
+            print(f"{key} {key}")
+        raise SystemExit(0)
+    raise SystemExit(0 if svc == "acme_core" else 1)
+if args[:2] == ["service", "update"]:
+    raise SystemExit(0)
+raise SystemExit(90)
+""",
+    )
+
+
+def _run_rotate(tmp_path: Path, mode: str):
+    repo = _rotate_rig(tmp_path)
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    _fake_rotate_docker(fake_bin / "docker")
+    calls = tmp_path / "calls"
+    env = {
+        **os.environ,
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "MODE": mode,
+        "KEY": "exa_api_key",
+        "CALLS": str(calls),
+        "DOCKER_CALLS": str(calls),
+        "HL_FLEET_LOCK_HELD": "1",
+    }
+    result = subprocess.run(
+        ["bash", "bin/rotate-shared-secret.sh", "exa_api_key"],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    return result, calls.read_text() if calls.exists() else ""
+
+
+def test_first_shared_exa_secret_rolls_provisioned_orgs_without_detaching(tmp_path):
+    result, calls = _run_rotate(tmp_path, "initial")
+    assert result.returncode == 0, result.stderr
+    assert "initial rollout of exa_api_key to 1 provisioned org cores" in result.stdout
+    assert "created exa_api_key" in result.stdout
+    assert "secret-rm" not in calls
+    assert "deploy acme ghcr.test/core:current" in calls
+    assert "deploy sandbox" not in calls
+
+
+def test_existing_shared_exa_secret_detaches_rotates_and_remounts(tmp_path):
+    result, calls = _run_rotate(tmp_path, "existing")
+    assert result.returncode == 0, result.stderr
+    assert "services mounting exa_api_key: 1" in result.stdout
+    assert "rotated exa_api_key" in result.stdout
+    assert "service update --quiet --detach=false --secret-rm exa_api_key acme_core" in calls
+    assert "deploy acme ghcr.test/core:current" in calls
