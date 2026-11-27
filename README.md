@@ -509,8 +509,8 @@ Exa is temporarily fleet-shared rather than isolated per org: every org inherits
 key, but an org-specific `exa_api_key` still wins when present, keeping the per-org migration
 path open. To set the shared one, store the value as GitHub secret `SHARED_EXA_API_KEY`,
 run the **shared secret** workflow with key `exa_api_key`, then run **rotate shared secret**
-with the same key; for a first introduction that workflow creates the docker secret and
-rolls every provisioned org once at its current image.
+with the same key and mode `initial`; it creates/recreates the docker secret and rolls every
+provisioned org once at its current image. Use mode `rotate` only for later value rotations.
 Langfuse organization slicing is not a secret: render.py injects `LANGFUSE_TRACING_ENVIRONMENT=<org>` into every org service so Langfuse `environment` is the org dimension.
 
 

@@ -184,10 +184,12 @@ with open(os.environ["DOCKER_CALLS"], "a") as fh:
 mode = os.environ.get("MODE", "initial")
 key = os.environ.get("KEY", "exa_api_key")
 if args[:2] == ["secret", "inspect"]:
-    raise SystemExit(0 if mode == "existing" else 1)
+    raise SystemExit(0 if mode in {"existing", "partial_initial"} else 1)
 if args[:2] == ["service", "ls"]:
-    if mode == "existing":
+    if mode in {"existing", "partial_initial"}:
         print("acme_core")
+    if mode == "partial_initial":
+        print("sandbox_core")
     raise SystemExit(0)
 if args[:2] == ["service", "inspect"]:
     svc = next((part for part in args if part.endswith("_core")), "")
@@ -196,10 +198,13 @@ if args[:2] == ["service", "inspect"]:
         print("ghcr.test/core:current")
         raise SystemExit(0)
     if "ContainerSpec.Secrets" in joined:
-        if mode == "existing" and svc == "acme_core":
+        if mode in {"existing", "partial_initial"} and svc == "acme_core":
             print(f"{key} {key}")
         raise SystemExit(0)
-    raise SystemExit(0 if svc == "acme_core" else 1)
+    provisioned = {"acme_core"}
+    if mode == "partial_initial":
+        provisioned.add("sandbox_core")
+    raise SystemExit(0 if svc in provisioned else 1)
 if args[:2] == ["service", "update"]:
     raise SystemExit(0)
 raise SystemExit(90)
@@ -207,7 +212,7 @@ raise SystemExit(90)
     )
 
 
-def _run_rotate(tmp_path: Path, mode: str):
+def _run_rotate(tmp_path: Path, mode: str, script_mode: str = "rotate"):
     repo = _rotate_rig(tmp_path)
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
@@ -223,7 +228,7 @@ def _run_rotate(tmp_path: Path, mode: str):
         "HL_FLEET_LOCK_HELD": "1",
     }
     result = subprocess.run(
-        ["bash", "bin/rotate-shared-secret.sh", "exa_api_key"],
+        ["bash", "bin/rotate-shared-secret.sh", "exa_api_key", script_mode],
         cwd=repo,
         env=env,
         capture_output=True,
@@ -233,13 +238,22 @@ def _run_rotate(tmp_path: Path, mode: str):
 
 
 def test_first_shared_exa_secret_rolls_provisioned_orgs_without_detaching(tmp_path):
-    result, calls = _run_rotate(tmp_path, "initial")
+    result, calls = _run_rotate(tmp_path, "initial", "initial")
     assert result.returncode == 0, result.stderr
-    assert "initial rollout of exa_api_key to 1 provisioned org cores" in result.stdout
+    assert "initial rollout of exa_api_key to 1 services" in result.stdout
     assert "created exa_api_key" in result.stdout
     assert "secret-rm" not in calls
     assert "deploy acme ghcr.test/core:current" in calls
     assert "deploy sandbox" not in calls
+
+
+def test_initial_rollout_still_covers_older_orgs_after_secret_exists(tmp_path):
+    result, calls = _run_rotate(tmp_path, "partial_initial", "initial")
+    assert result.returncode == 0, result.stderr
+    assert "initial rollout of exa_api_key to 2 services" in result.stdout
+    assert "service update --quiet --detach=false --secret-rm exa_api_key acme_core" in calls
+    assert "deploy acme ghcr.test/core:current" in calls
+    assert "deploy sandbox ghcr.test/core:current" in calls
 
 
 def test_existing_shared_exa_secret_detaches_rotates_and_remounts(tmp_path):
