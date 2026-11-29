@@ -83,9 +83,8 @@ ORG_SECRETS = {
     # Encrypts the managed Slack bot token at rest (urlsafe-base64, 32 bytes). Its presence
     # is what turns managed Slack on for the org (_merge_env).
     "resource_secret_key": "resource_secret_key",
-    # Exa API key for the Stevin Tools card (search_web / fetch_web). Per org so usage
-    # and revocation stay isolated; absent → web_search_configured is false and core
-    # hides the card entirely.
+    # Exa API key override for the Stevin Tools card (search_web / fetch_web). When present
+    # it beats the fleet-wide key below; absent → the org inherits the shared key.
     "exa_api_key": "exa_api_key",
 }
 # SHARED secrets (one value fleet-wide) — same target name, source is the shared secret.
@@ -109,6 +108,9 @@ SHARED_SECRETS = {
     # The key IS the switch: gemini cards enter the selection surface only where it is set.
     # Absent → no Google vendor; an org can still bring its own via customer_keys["google"].
     "google_api_key": "google_api_key",
+    # Shared Exa key for managed web search. Usage and revocation are fleet-wide while Exa's
+    # key-management API is unavailable; an org-specific exa_api_key remains the migration path.
+    "exa_api_key": "exa_api_key",
     # Sign in with Google: ONE OAuth client for the fleet (the stevin GCP project), its
     # callback brokered by hl-edge (base.toml HL_SSO_BROKER_URL). Both set = the Google
     # button on /login; absent → no button.

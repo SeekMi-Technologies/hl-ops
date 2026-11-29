@@ -35,6 +35,7 @@ SETTABLE = (
     "smtp_username",
     "smtp_password",
     "google_api_key",
+    "exa_api_key",
     "google_client_id",
     "google_client_secret",
     "smtp_google_username",

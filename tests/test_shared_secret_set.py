@@ -40,7 +40,9 @@ def test_settable_slots_are_shared_secrets_and_never_the_live_key():
     consts = _script_constants()
     assert set(consts["SETTABLE"]) <= set(render.SHARED_SECRETS)
     assert "realtime_api_key" not in consts["SETTABLE"]  # create-only via shared-live-secret
-    assert not set(consts["SETTABLE"]) & set(render.ORG_SECRETS) - {"realtime_api_key"}
+    # exa_api_key is deliberately both: the shared key is the fleet default and the org
+    # slot stays mounted as the per-org override/migration path.
+    assert not set(consts["SETTABLE"]) & set(render.ORG_SECRETS) - {"realtime_api_key", "exa_api_key"}
     workflow = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
     options = workflow["on"]["workflow_dispatch"]["inputs"]["key"]["options"]
     assert set(options) == set(consts["SETTABLE"])
