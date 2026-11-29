@@ -127,7 +127,15 @@ SHARED_SECRETS = {
     "slack_edge_register_token": "slack_edge_register_token",
     "smtp_google_username": "smtp_username",
     "smtp_google_password": "smtp_password",
+    # The Stevin GitHub App (core #1148): one App for the fleet. Mounted only where the org
+    # opts in with [deploy].github_app = true (_github_app). A core with the App configured but
+    # no encrypted resource store refuses to boot. The private key is stored as one line
+    # with literal \n escapes (dotenv), and the core turns them back into newlines.
+    "github_client_secret": "github_client_secret",
+    "github_app_webhook_secret": "github_app_webhook_secret",
+    "github_app_private_key": "github_app_private_key",
 }
+GITHUB_APP_SECRETS = {"github_client_secret", "github_app_webhook_secret", "github_app_private_key"}
 # Both Google SMTP secrets present → they replace the Zoho pair and base.toml [mail_google]
 # overlays [env], so host, account and From switch together on each org's next deploy.
 GOOGLE_SMTP = ("smtp_google_username", "smtp_google_password")
@@ -138,6 +146,21 @@ def _load_toml(path: Path) -> dict:
         return {}
     with path.open("rb") as fh:
         return tomllib.load(fh)
+
+
+def _github_app(org: str) -> bool:
+    """[deploy].github_app: mount the shared Stevin GitHub App secrets on this org's core.
+
+    Opt-in per org, because it needs a core with #1148 AND the org's resource_secret_key.
+    Such a core refuses to boot with the App configured but no encrypted resource store,
+    and an older core refuses any encrypt id besides Slack's.
+    """
+    flag = _load_toml(ROOT / "orgs" / org / "config.toml").get("deploy", {}).get("github_app", False)
+    if not isinstance(flag, bool):
+        raise SystemExit(f"[deploy].github_app must be true or false, got {flag!r}")
+    if flag and not _has(f"{org}_resource_secret_key"):
+        raise SystemExit(f"[deploy].github_app needs the {org}_resource_secret_key secret first")
+    return flag
 
 
 def _merge_env(org: str, domain: str) -> dict[str, str]:
@@ -170,7 +193,11 @@ def _merge_env(org: str, domain: str) -> dict[str, str]:
     # with the flag on but no key refuses to boot, so without the org's key it stays off.
     if _has(f"{org}_resource_secret_key"):
         env.setdefault("HL_RESOURCE_SECRET_PROVIDER", "deployment")
-        env.setdefault("HL_RESOURCE_SECRET_ENCRYPT_IDS", '["channel:managed:slack"]')
+        # Cores before #1148 require EXACTLY the Slack id, so the GitHub id is added
+        # only for orgs that opt into the GitHub App.
+        env.setdefault("HL_RESOURCE_SECRET_ENCRYPT_IDS",
+                       '["channel:managed:slack", "mcp:integration:github"]'
+                       if _github_app(org) else '["channel:managed:slack"]')
     else:
         env["HL_SLACK_MANAGED_INSTALL_ENABLED"] = "false"
     return {k: str(v) for k, v in env.items()}
@@ -201,6 +228,7 @@ def _secret_defs(
     # The Slack client id and secret are one app's pair: an org that brings either keeps
     # its own app, never half of the official one.
     org_slack = any(m["target"].startswith("slack_client_") for m in mounts)
+    github_app = _github_app(org)
     for key, target in SHARED_SECRETS.items():
         if only_targets is not None and target not in only_targets:
             continue
@@ -211,6 +239,8 @@ def _secret_defs(
         if any(m["target"] == target for m in mounts):  # the org's own value wins
             continue
         if org_slack and target.startswith("slack_client_"):
+            continue
+        if key in GITHUB_APP_SECRETS and not github_app:
             continue
         defs[key] = {"external": True}
         mounts.append({"source": key, "target": target})

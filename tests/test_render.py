@@ -847,3 +847,58 @@ def test_managed_slack_follows_the_orgs_resource_key(monkeypatch):
     other = render._merge_env("other", "olatech.ai")
     assert other["HL_SLACK_MANAGED_INSTALL_ENABLED"] == "false"
     assert "HL_RESOURCE_SECRET_PROVIDER" not in other
+
+
+def _github_cfg(monkeypatch, flag):
+    real = render._load_toml
+
+    def load(path):
+        data = real(path)
+        if path.name == "config.toml" and flag is not None:
+            return {**data, "deploy": {**data.get("deploy", {}), "github_app": flag}}
+        return data
+
+    monkeypatch.setattr(render, "_load_toml", load)
+
+
+GITHUB_SECRETS = {"github_client_secret", "github_app_webhook_secret", "github_app_private_key"}
+
+
+def test_github_app_mounts_only_on_opted_in_orgs(monkeypatch):
+    """The App's secrets reach a core only with [deploy].github_app; its encrypt id joins
+    Slack's only then, because cores before #1148 accept exactly the Slack id."""
+    monkeypatch.setattr(render, "PRESENT", {"acme_resource_secret_key", *GITHUB_SECRETS})
+    _github_cfg(monkeypatch, True)
+    _defs, mounts = render._secret_defs("acme")
+    assert GITHUB_SECRETS <= {m["target"] for m in mounts}
+    env = render._merge_env("acme", "olatech.ai")
+    assert env["HL_RESOURCE_SECRET_ENCRYPT_IDS"] == '["channel:managed:slack", "mcp:integration:github"]'
+    assert env["HL_GITHUB_APP_SLUG"] == "stevin-github-integration"
+
+
+def test_github_app_off_keeps_the_slack_only_store(monkeypatch):
+    monkeypatch.setattr(render, "PRESENT", {"acme_resource_secret_key", *GITHUB_SECRETS})
+    _github_cfg(monkeypatch, None)
+    _defs, mounts = render._secret_defs("acme")
+    assert not GITHUB_SECRETS & {m["target"] for m in mounts}
+    env = render._merge_env("acme", "olatech.ai")
+    assert env["HL_RESOURCE_SECRET_ENCRYPT_IDS"] == '["channel:managed:slack"]'
+
+
+@pytest.mark.parametrize("flag,present,match", [
+    (True, set(GITHUB_SECRETS), "resource_secret_key"),
+    ("yes", {"acme_resource_secret_key"}, "true or false"),
+])
+def test_github_app_refuses_a_bad_flag_or_a_missing_resource_key(monkeypatch, flag, present, match):
+    monkeypatch.setattr(render, "PRESENT", present)
+    _github_cfg(monkeypatch, flag)
+    with pytest.raises(SystemExit, match=match):
+        render._secret_defs("acme")
+
+
+def test_entry_shim_exports_the_github_app_secrets():
+    shim = (ROOT / "bin" / "hl-entry.sh").read_text()
+    for name, var in (("github_client_secret", "HL_GITHUB_CLIENT_SECRET"),
+                      ("github_app_webhook_secret", "HL_GITHUB_APP_WEBHOOK_SECRET"),
+                      ("github_app_private_key", "HL_GITHUB_APP_PRIVATE_KEY")):
+        assert f"{name}:{var}" in shim

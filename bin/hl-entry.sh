@@ -39,6 +39,9 @@ smtp_password:HL_SMTP_PASSWORD
 google_api_key:HL_GOOGLE_API_KEY
 google_client_id:HL_GOOGLE_CLIENT_ID
 google_client_secret:HL_GOOGLE_CLIENT_SECRET
+github_client_secret:HL_GITHUB_CLIENT_SECRET
+github_app_webhook_secret:HL_GITHUB_APP_WEBHOOK_SECRET
+github_app_private_key:HL_GITHUB_APP_PRIVATE_KEY
 exa_api_key:HL_EXA_API_KEY
 '
 

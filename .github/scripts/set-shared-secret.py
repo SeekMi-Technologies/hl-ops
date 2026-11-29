@@ -13,6 +13,7 @@ Contract:
 """
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -40,8 +41,14 @@ SETTABLE = (
     "google_client_secret",
     "smtp_google_username",
     "smtp_google_password",
+    "github_client_secret",
+    "github_app_webhook_secret",
+    "github_app_private_key",
 )
 REQUIRED = ("deepseek_api_key",)
+PEM_ONE_LINE = re.compile(
+    r"^-----BEGIN ((?:RSA )?PRIVATE KEY)-----(?:\\n[A-Za-z0-9+/=]+)+\\n-----END \1-----(?:\\n)?$"
+)
 
 
 def _sops(*args, stdin=None, age_key):
@@ -87,7 +94,13 @@ def validate(payload):
         raise SetError("'{}' is not a settable shared secret".format(key))
     if not isinstance(value, str) or not value:
         raise SetError("an empty value cannot be stored")
-    if any(c.isspace() for c in value) or len(value) > 4096:
+    if key == "github_app_private_key":
+        # dotenv holds one line, so the PEM arrives with literal \n escapes (the core turns
+        # them back into newlines). Its BEGIN/END labels are the only spaces allowed.
+        if not PEM_ONE_LINE.match(value) or len(value) > 8192:
+            raise SetError("github_app_private_key must be a PEM private key on one line with "
+                           "literal \\n escapes")
+    elif any(c.isspace() for c in value) or len(value) > 4096:
         raise SetError("the value contains whitespace or is too long")
     if not str(payload.get("sops_age_key", "")).startswith("AGE-SECRET-KEY-"):
         raise SetError("a valid SOPS age private key is required")

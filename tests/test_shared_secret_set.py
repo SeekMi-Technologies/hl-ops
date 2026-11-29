@@ -141,3 +141,29 @@ def test_workflow_reads_value_from_named_secret_and_commits_only_ciphertext():
     assert "git push origin HEAD:main" in combined
     assert "$VALUE" not in combined.replace('[[ -n "$VALUE" ]]', "")
     assert "orgs/" not in combined
+
+
+def _shared_mod():
+    spec = importlib.util.spec_from_file_location("set_shared_secret", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_github_private_key_is_accepted_as_one_line_pem_only():
+    mod = _shared_mod()
+    body = {"key": "github_app_private_key", "sops_age_key": "AGE-SECRET-KEY-x"}
+    pem = "-----BEGIN RSA PRIVATE KEY-----\\nMIIEow+/AbC=\\nQUJD\\n-----END RSA PRIVATE KEY-----\\n"
+    assert mod.validate({**body, "value": pem})[1] == pem
+    assert mod.validate({**body, "value": pem.replace("RSA ", "")})[1]
+    for bad in (
+        pem.replace("\\n", "\n"),                      # real newlines: dotenv cannot hold them
+        pem.replace("END RSA", "END EC"),               # mismatched labels
+        "-----BEGIN RSA PRIVATE KEY-----\\n-----END RSA PRIVATE KEY-----",  # no body
+        "not a pem",
+    ):
+        with __import__("pytest").raises(mod.SetError):
+            mod.validate({**body, "value": bad})
+    # Other slots still refuse whitespace.
+    with __import__("pytest").raises(mod.SetError):
+        mod.validate({**body, "key": "github_client_secret", "value": "a b"})
