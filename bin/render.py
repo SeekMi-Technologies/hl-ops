@@ -148,7 +148,7 @@ def _load_toml(path: Path) -> dict:
         return tomllib.load(fh)
 
 
-def _github_app(org: str) -> bool:
+def _github_app(org: str, *, require_secrets: bool = True) -> bool:
     """[deploy].github_app: mount the shared Stevin GitHub App secrets on this org's core.
 
     Opt-in per org, because it needs a core with #1148 AND the org's resource_secret_key.
@@ -160,6 +160,12 @@ def _github_app(org: str) -> bool:
         raise SystemExit(f"[deploy].github_app must be true or false, got {flag!r}")
     if flag and not _has(f"{org}_resource_secret_key"):
         raise SystemExit(f"[deploy].github_app needs the {org}_resource_secret_key secret first")
+    # A core rendered without them would deploy fine and leave the integration dead. Run
+    # `git pull` then `bin/secrets.sh shared` on the manager after the shared secret workflow.
+    missing = sorted(k for k in GITHUB_APP_SECRETS if not _has(k))
+    if flag and require_secrets and missing:
+        raise SystemExit(f"[deploy].github_app needs the shared secrets {', '.join(missing)} "
+                         "(shared secret workflow, then bin/secrets.sh shared)")
     return flag
 
 
@@ -197,7 +203,7 @@ def _merge_env(org: str, domain: str) -> dict[str, str]:
         # only for orgs that opt into the GitHub App.
         env.setdefault("HL_RESOURCE_SECRET_ENCRYPT_IDS",
                        '["channel:managed:slack", "mcp:integration:github"]'
-                       if _github_app(org) else '["channel:managed:slack"]')
+                       if _github_app(org, require_secrets=False) else '["channel:managed:slack"]')
     else:
         env["HL_SLACK_MANAGED_INSTALL_ENABLED"] = "false"
     return {k: str(v) for k, v in env.items()}
@@ -228,7 +234,8 @@ def _secret_defs(
     # The Slack client id and secret are one app's pair: an org that brings either keeps
     # its own app, never half of the official one.
     org_slack = any(m["target"].startswith("slack_client_") for m in mounts)
-    github_app = _github_app(org)
+    # Narrow maintenance renders (only_targets) never mount the App, so they skip its checks.
+    github_app = only_targets is None and _github_app(org)
     for key, target in SHARED_SECRETS.items():
         if only_targets is not None and target not in only_targets:
             continue

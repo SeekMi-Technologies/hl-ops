@@ -902,3 +902,24 @@ def test_entry_shim_exports_the_github_app_secrets():
                       ("github_app_webhook_secret", "HL_GITHUB_APP_WEBHOOK_SECRET"),
                       ("github_app_private_key", "HL_GITHUB_APP_PRIVATE_KEY")):
         assert f"{name}:{var}" in shim
+
+
+@pytest.mark.parametrize("present", [set(), {"github_client_secret"}])
+def test_github_app_refuses_missing_shared_credentials(monkeypatch, present):
+    """Opt-in with absent or partial shared credentials would deploy a dead integration."""
+    monkeypatch.setattr(render, "PRESENT", {"acme_resource_secret_key", *present})
+    _github_cfg(monkeypatch, True)
+    with pytest.raises(SystemExit, match="github_app_private_key"):
+        render._secret_defs("acme")
+    # Narrow maintenance renders and env merging are unaffected.
+    render._secret_defs("acme", only_targets={"pg_password"})
+    env = render._merge_env("acme", "olatech.ai")
+    assert "mcp:integration:github" in env["HL_RESOURCE_SECRET_ENCRYPT_IDS"]
+
+
+def test_github_app_slots_are_rotatable():
+    import yaml
+    wf = yaml.load((ROOT / ".github/workflows/rotate-shared-secret.yml").read_text(),
+                   Loader=yaml.BaseLoader)
+    options = set(wf["on"]["workflow_dispatch"]["inputs"]["key"]["options"])
+    assert render.GITHUB_APP_SECRETS <= options
