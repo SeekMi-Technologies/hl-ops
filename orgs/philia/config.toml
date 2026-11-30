@@ -20,6 +20,9 @@ domain = "stevin.app"
 # image_channel: "main" (default — follows the shared fleet image via `upgrade all`)
 # or "org" (this org runs a custom org/<org> code branch; upgrades are manual).
 image_channel = "org"
+# Stevin GitHub App (core #1148 is on org/philia only). Mounts the shared App secrets and adds
+# mcp:integration:github to the encrypted resource store (needs philia_resource_secret_key).
+github_app = true
 # No node pin: swarm places by memory reservation (render.py). Add node_hostname
 # here only if this org must live on a specific box, or node_labels to require a
 # node CAPABILITY instead (e.g. node_labels = ["landlock=true"]).
