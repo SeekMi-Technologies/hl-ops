@@ -2,11 +2,13 @@
 #   docker stack deploy --with-registry-auth --detach=false -c edge/stack.yml hl-edge
 #
 # OAuth/SSO callbacks: reads the org slug from the state and 302s to the org, which verifies it.
-# Slack: the official Stevin App's only Events / Interactivity / install-callback host. Orgs
+# Slack: the Events / Interactivity / install-callback host of the official Stevin App and of
+# every extra app (Stevin Beta). Routes are keyed by (app, team). Orgs
 # self-register their workspace route (POST /routes/register) when an Owner installs the app;
-# routes live in route-db. Create the four secrets once before the first deploy:
+# routes live in route-db. Create the secrets once before the first deploy:
 #   printf %s "$VALUE" | docker secret create hl-edge_<name> -
-#   names: slack_signing_secret, register_token, route_master_key, route_db_password
+#   names: slack_signing_secret, register_token, route_master_key, route_db_password,
+#          slack_extra_apps ("APP_ID:SIGNING_SECRET[,…]"; Stevin Beta = A0CN312V9QE)
 # register_token must equal the fleet shared secret slack_edge_register_token (bin/render.py).
 version: "3.8"
 
@@ -19,20 +21,20 @@ services:
     command:
       - |
         set -e
-        for name in slack_signing_secret register_token route_master_key; do
+        for name in slack_signing_secret slack_extra_apps register_token route_master_key; do
           export "HLEDGE_$$(echo $$name | tr a-z A-Z)=$$(cat /run/secrets/hl-edge_$$name)"
         done
         pw=$$(python -c 'import sys, urllib.parse; print(urllib.parse.quote(open(sys.argv[1]).read().strip(), safe=""))' /run/secrets/hl-edge_route_db_password)
         export HLEDGE_DATABASE_URL="postgresql://edge:$$pw@route-db:5432/edge"
         hl-edge db-init
         exec hl-edge serve
-    secrets: [hl-edge_slack_signing_secret, hl-edge_register_token, hl-edge_route_master_key,
-              hl-edge_route_db_password]
+    secrets: [hl-edge_slack_signing_secret, hl-edge_slack_extra_apps, hl-edge_register_token,
+              hl-edge_route_master_key, hl-edge_route_db_password]
     environment:
       # The domain orgs live on. Must equal the fleet's HL_SSO_BROKER_ORG_BASE_DOMAIN: change
       # both together, or brokered sign-ins land on the wrong host.
       HLEDGE_ORG_BASE_DOMAIN: stevin.app
-      HLEDGE_SLACK_APP_ID: A0CJJ5NE8NP  # the official Stevin App; bot tokens of any other app are refused
+      HLEDGE_SLACK_APP_ID: A0CJJ5NE8NP  # the official Stevin App; extra apps come from slack_extra_apps
     networks:
       - traefik-public
       - edge-internal
@@ -83,6 +85,7 @@ volumes:
 
 secrets:
   hl-edge_slack_signing_secret: { external: true }
+  hl-edge_slack_extra_apps: { external: true }
   hl-edge_register_token: { external: true }
   hl-edge_route_master_key: { external: true }
   hl-edge_route_db_password: { external: true }
