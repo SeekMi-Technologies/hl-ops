@@ -193,6 +193,16 @@ HL_SMTP_PORT = "465"
 HL_SSO_BROKER_URL = "https://connect.stevin.app"
 HL_SSO_BROKER_ORG_BASE_DOMAIN = "stevin.app"
 
+# --- Stevin GitHub App (core #1148; org/philia only until it reaches main). ---
+# One App for the fleet. Its secrets (github_client_secret, github_app_webhook_secret,
+# github_app_private_key) are shared and mounted ONLY on orgs with [deploy].github_app = true,
+# which needs a core with #1148 and the org's resource_secret_key (bin/render.py _github_app). Without the client secret these three ids do nothing, and older cores ignore
+# them. Until hl-edge routes the shared callback and webhook, the App's URLs point at ONE org.
+# HL_GITHUB_APP_EVENTS is left unset, so the core's default event list applies.
+HL_GITHUB_APP_SLUG = "stevin-github-integration"
+HL_GITHUB_APP_ID = "5349874"
+HL_GITHUB_CLIENT_ID = "Iv23liGSJmC0yyPjjdjB"
+
 # --- Official Stevin Slack App, self-serve install (hl-edge PR #4, core #1093). ---
 # An Owner installs the app from Integrations; the callback goes through the broker above and
 # the org registers its workspace route on hl-edge with the fleet bearer

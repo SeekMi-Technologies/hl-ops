@@ -9,6 +9,7 @@ Contract:
     can never bootstrap an org by accident (provision.sh owns that);
   - an existing DIFFERENT value is only replaced when the payload says overwrite=true.
 """
+import base64
 import json
 import os
 import re
@@ -36,6 +37,7 @@ SETTABLE = (
     "slack_client_id",
     "slack_client_secret",
     "exa_api_key",
+    "resource_secret_key",
 )
 REQUIRED = ("jwt_secret", "pg_password", "admin_email", "admin_password")
 
@@ -76,6 +78,13 @@ def _parse_dotenv(raw):
     return order, values
 
 
+def _is_fernet_key(value):
+    try:
+        return len(value) == 44 and len(base64.urlsafe_b64decode(value.encode())) == 32
+    except (ValueError, TypeError):
+        return False
+
+
 def validate(payload):
     org = str(payload.get("org", ""))
     key = str(payload.get("key", ""))
@@ -88,6 +97,8 @@ def validate(payload):
         raise SetError("an empty value cannot be stored")
     if any(c.isspace() for c in value) or len(value) > 4096:
         raise SetError("the value contains whitespace or is too long")
+    if key == "resource_secret_key" and not _is_fernet_key(value):
+        raise SetError("resource_secret_key must be 32 random bytes, urlsafe base64 (44 chars)")
     if not str(payload.get("sops_age_key", "")).startswith("AGE-SECRET-KEY-"):
         raise SetError("a valid SOPS age private key is required")
     return org, key, value, bool(payload.get("overwrite", False))
@@ -115,6 +126,9 @@ def main():
         output_path.write_bytes(target_path.read_bytes())
         output_path.chmod(0o600)
         return 0
+    if current and key == "resource_secret_key":
+        # Replacing it would orphan everything already encrypted under the old key.
+        raise SetError("{} already has a resource_secret_key; it is create-only".format(org))
     if current and not overwrite:
         raise SetError("{} already has a different {}; refusing overwrite".format(org, key))
     target[key] = value

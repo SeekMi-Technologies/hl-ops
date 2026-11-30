@@ -146,3 +146,45 @@ def test_workflow_reads_value_from_named_secret_and_commits_only_ciphertext():
     assert 'git add -- "orgs/$ORG/secrets.enc"' in combined
     assert "git push origin HEAD:main" in combined
     assert "$VALUE" not in combined.replace('[[ -n "$VALUE" ]]', "")
+
+
+def _validate_org(**over):
+    spec = importlib.util.spec_from_file_location("set_org_secret", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    body = {"org": "philia", "key": "resource_secret_key", "value": "", "sops_age_key": "AGE-SECRET-KEY-x"}
+    body.update(over)
+    return mod, body
+
+
+def test_resource_secret_key_must_be_a_fernet_key():
+    import base64
+    good = base64.urlsafe_b64encode(os.urandom(32)).decode()
+    mod, body = _validate_org(value=good)
+    assert mod.validate(body)[1:3] == ("resource_secret_key", good)
+    for bad in ("short", base64.urlsafe_b64encode(os.urandom(16)).decode(), "x" * 44):
+        mod, body = _validate_org(value=bad)
+        with __import__("pytest").raises(mod.SetError):
+            mod.validate(body)
+
+
+def test_resource_secret_key_is_create_only(tmp_path: Path):
+    import base64
+    key = base64.urlsafe_b64encode(os.urandom(32)).decode()
+    other = base64.urlsafe_b64encode(os.urandom(32)).decode()
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    _write_fake_sops(fake_bin / "sops")
+    target = tmp_path / "in.enc"
+    target.write_text(
+        "jwt_secret=target-jwt\npg_password=target-pg\nadmin_email=a@example.com\n"
+        f"admin_password=target-admin\nresource_secret_key={other}\n"
+    )
+    payload = tmp_path / "payload.json"
+    payload.write_text(json.dumps({"org": "philia", "key": "resource_secret_key", "value": key,
+                                   "overwrite": True, "sops_age_key": "AGE-SECRET-KEY-test"}))
+    env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
+    result = subprocess.run([sys.executable, str(SCRIPT), str(payload), str(target), str(tmp_path / "out.enc")],
+                            text=True, capture_output=True, env=env, check=False)
+    assert result.returncode == 2
+    assert "create-only" in result.stderr
