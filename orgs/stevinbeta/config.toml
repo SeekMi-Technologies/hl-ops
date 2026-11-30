@@ -14,10 +14,15 @@ HL_INGEST_BRANCH = "main"
 # Browser origin allowed to call the API (the org's own console).
 HL_CORS_ORIGINS = "https://stevinbeta.stevin.app"
 
+# Stevin Beta Slack app (private, our workspace) instead of the official one; its client
+# id/secret are this org's own slack_client_* secrets. hl-edge serves it via
+# HLEDGE_SLACK_EXTRA_APPS (edge/stack.yml).
+HL_SLACK_API_APP_ID = "A0CN312V9QE"
+
 [deploy]
 # image_channel: "main" (default — follows the shared fleet image via `upgrade all`)
 # or "org" (this org runs a custom org/<org> code branch; upgrades are manual).
-image_channel = "main"
+image_channel = "org"
 # No node pin: swarm places by memory reservation (render.py). Add node_hostname
 # here only if this org must live on a specific box, or node_labels to require a
 # node CAPABILITY instead (e.g. node_labels = ["landlock=true"]).
