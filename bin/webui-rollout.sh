@@ -112,6 +112,11 @@ roll_org() {
       echo "FAILED: $org is on $image but unhealthy" >&2
       failed="$org"; return 1
     fi
+    # A sidecar on its org-branch image that this checkout does not pin: webui-org-release put
+    # it there after this checkout was taken. Only that workflow or a deploy moves it.
+    if [[ "$have" == *":org-${org}-"* ]]; then
+      skipped+=("$org(on-org-branch-image)"); return 0
+    fi
     rc=0; attempt fast "$org" "$image" "$domain" "${HL_ROLLOUT_LOCK_WAIT:-120}" || rc=$?
     (( rc == 75 )) && { deferred+=("fast|$org|$image|$domain"); return 0; }
     return "$rc"

@@ -208,11 +208,14 @@ configured, provisioned and already running its sidecar. It then commits the ima
 to `orgs/<org>/config.toml [deploy].webui_image` and runs `bin/webui-org-rollout.sh` on the
 manager, which swaps that one webui service's image and waits for `/__webui/health`. `base.toml`,
 core and every other org are untouched; there is no fleet fallback, and a missing org is refused.
-Anything refused or failed is reported as `NOT DEPLOYED`. A dispatch whose SHA is no longer the
+The manager runs from a per-run staging copy of that script and the one org's config, not
+`~/hl-ops`. A swap that lands but fails the health check is undone (previous image put back), and
+the pin commit is reverted whenever the roll fails. Anything refused or failed is reported as
+`NOT DEPLOYED`. A dispatch whose SHA is no longer the
 branch head exits without pinning or rolling.
 
 The pin survives fleet releases (`bin/webui-rollout.sh` keeps an org on its own
-`webui_image`). **Rollback:** revert on the org branch and push. **Back to the fleet image:**
+`webui_image`, and never moves a sidecar that is running an `org-<org>-` image). **Rollback:** revert on the org branch and push. **Back to the fleet image:**
 delete the org's `webui_image` line (a config push, which redeploys that org).
 
 One-time setup: `WEBUI_REPO_TOKEN` in the `production` environment (read-only Actions +

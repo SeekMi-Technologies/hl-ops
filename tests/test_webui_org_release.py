@@ -199,6 +199,7 @@ def rig(root, tmp_path_factory):
     _exe(bindir / "curl", '''#!/usr/bin/env bash
 echo "curl $*" >> "$CALLS"
 [[ -n "${FAKE_UNHEALTHY:-}" ]] && exit 22
+[[ -n "${FAKE_BAD_IMAGE:-}" ]] && grep -qxF "$FAKE_BAD_IMAGE" "$SWARM"/*_webui && exit 22
 exit 0
 ''')
     _exe(bindir / "docker", '''#!/usr/bin/env bash
@@ -320,3 +321,56 @@ def test_a_fleet_release_leaves_the_org_on_its_own_pin(rig):
     assert "current:  sandbox" in done.stdout and "updated:  acme" in done.stdout
     assert "sandbox_webui" not in "".join(l for l in log.splitlines() if "service update" in l)
     assert (rig.state / "sandbox_webui").read_text(encoding="utf-8") == IMAGE
+
+
+def test_a_swap_that_fails_public_health_is_put_back(rig):
+    rig.service("sandbox_core", "ghcr.io/x/hl:main-1")
+    rig.service("sandbox_webui", OLD)
+    rel.pin(rig.root, "sandbox", IMAGE)
+    done, log = rig("webui-org-rollout.sh", "sandbox", IMAGE, HL_WEBUI_SMOKE_TRIES=2, FAKE_BAD_IMAGE=IMAGE)
+    assert done.returncode != 0
+    assert "RESTORED: sandbox_webui is back on " + OLD in done.stderr
+    assert "NOT DEPLOYED" in done.stderr and "DEPLOYED: sandbox" not in done.stdout
+    assert (rig.state / "sandbox_webui").read_text(encoding="utf-8").strip() == OLD
+    assert [l for l in log.splitlines() if l.startswith("held=")] == ["held=1", "held=1"]
+
+
+def test_a_restore_that_also_fails_says_so(rig):
+    rig.service("sandbox_core", "ghcr.io/x/hl:main-1")
+    rig.service("sandbox_webui", OLD)
+    rel.pin(rig.root, "sandbox", IMAGE)
+    done, _ = rig("webui-org-rollout.sh", "sandbox", IMAGE, HL_WEBUI_SMOKE_TRIES=2, FAKE_UNHEALTHY=1)
+    assert done.returncode != 0
+    assert "RESTORE FAILED" in done.stderr and "NOT DEPLOYED" in done.stderr
+
+
+def test_a_swarm_rollback_needs_no_restore(rig):
+    rig.service("sandbox_core", "ghcr.io/x/hl:main-1")
+    rig.service("sandbox_webui", OLD)
+    rel.pin(rig.root, "sandbox", IMAGE)
+    done, log = rig("webui-org-rollout.sh", "sandbox", IMAGE, FAKE_ROLLBACK=1)
+    assert done.returncode != 0 and "restoring" not in done.stderr
+    assert log.count("docker service update") == 1
+
+
+def test_a_fleet_release_from_a_stale_checkout_leaves_an_org_branch_image_alone(rig):
+    """The fleet's checkout predates the org's pin: the sidecar is on its org image, the config
+    here names none. The fleet rollout must not move it to the fleet image."""
+    rig.service("sandbox_core", "ghcr.io/x/hl:main-1")
+    rig.service("sandbox_webui", IMAGE)
+    (rig.state / "sandbox_webui.status").write_text("completed", encoding="utf-8")
+    done, log = rig("webui-rollout.sh", "sandbox")
+    assert done.returncode == 0, done.stderr
+    assert "sandbox(on-org-branch-image)" in done.stdout
+    assert "service update" not in log
+    assert (rig.state / "sandbox_webui").read_text(encoding="utf-8") == IMAGE
+
+
+def test_the_manager_session_stages_one_org_and_never_the_shared_checkout():
+    stage = (ROOT / ".github/scripts/webui-org-release-stage.sh").read_text(encoding="utf-8")
+    flow = (ROOT / ".github/workflows/webui-org-release.yml").read_text(encoding="utf-8")
+    assert 'bin/_webui.sh bin/webui-org-rollout.sh base.toml "orgs/$ORG/config.toml"' in stage
+    for text in (stage, flow):
+        code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+        assert "~/hl-ops" not in code and "rsync -az -e" not in code
+        assert "deploy.sh" not in code and "webui-rollout.sh" not in code

@@ -7,6 +7,10 @@
 # those: the org must be configured, not opted out, provisioned, and already running its
 # sidecar, or nothing is changed and the run fails. Core is never rendered, deployed or
 # migrated here; only `docker service update --image` on ${org}_webui, then /__webui/health.
+# A swap that lands but fails that health check is undone: the previous image is put back.
+#
+# Runs from a per-run staging copy (this script, _webui.sh, base.toml and the org's config),
+# not from ~/hl-ops, so overlapping releases never read each other's files.
 #
 #   webui-org-rollout.sh --check <org>      # preflight only; changes nothing
 #   webui-org-rollout.sh <org> <image>      # image must be orgs/<org>/config.toml's pin
@@ -53,8 +57,26 @@ pinned="$(_toml_str webui_image "$cfg")"
 domain="$(_toml_str domain "$cfg")"; domain="${domain:-$(_toml_str domain base.toml)}"
 [[ -n "$domain" ]] || die "no domain for $org"
 
+# swap — put the sidecar on $image; if the swap landed but the org's public health check then
+# fails, put the previous image back (swarm's own rollback only covers failures it sees).
+swap() {
+  local prev now
+  prev="$(webui_state "$org")"; prev="${prev%%|*}"
+  fast_path "$org" "$image" "$domain" && return 0
+  now="$(webui_state "$org")"; now="${now%%|*}"
+  if [[ -n "$prev" && "$prev" != "$image" && "$now" == "$image" ]]; then
+    echo "restoring ${org}_webui to $prev" >&2
+    if fast_path "$org" "$prev" "$domain" >&2; then
+      echo "RESTORED: ${org}_webui is back on $prev" >&2
+    else
+      echo "RESTORE FAILED: ${org}_webui may still be on $image; fix it by hand" >&2
+    fi
+  fi
+  return 1
+}
+
 echo "webui org release: $org → $image"
-rc=0; locked "${HL_FLEET_LOCK_WAIT:-900}" fast_path "$org" "$image" "$domain" || rc=$?
+rc=0; locked "${HL_FLEET_LOCK_WAIT:-900}" swap || rc=$?
 (( rc != 75 )) || die "fleet lock stayed busy; re-run the release"
 (( rc == 0 )) || die "${org}_webui did not come up healthy on $image"
 echo "DEPLOYED: $org webui is on $image"
