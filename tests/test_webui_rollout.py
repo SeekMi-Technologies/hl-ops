@@ -32,6 +32,7 @@ def rig(tmp_path):
     repo = tmp_path / "hl-ops"
     (repo / "bin").mkdir(parents=True)
     shutil.copy(ROOT / "bin" / "webui-rollout.sh", repo / "bin" / "webui-rollout.sh")
+    shutil.copy(ROOT / "bin" / "_webui.sh", repo / "bin" / "_webui.sh")
     (repo / "base.toml").write_text(
         f'[fleet]\ndomain = "example.test"\nwebui = true\nwebui_image = "{NEW}"\n',
         encoding="utf-8")

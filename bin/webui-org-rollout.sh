@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Put ONE org's webui sidecar on one image — the manager half of
+# .github/workflows/webui-org-release.yml (a push to stevin-webui's org/<org> branch).
+#
+# Stricter than bin/webui-rollout.sh on purpose. That script may skip an org, fall back to the
+# fleet image, or run a full bin/deploy.sh to turn a sidecar on. An org release does none of
+# those: the org must be configured, not opted out, provisioned, and already running its
+# sidecar, or nothing is changed and the run fails. Core is never rendered, deployed or
+# migrated here; only `docker service update --image` on ${org}_webui, then /__webui/health.
+#
+#   webui-org-rollout.sh --check <org>      # preflight only; changes nothing
+#   webui-org-rollout.sh <org> <image>      # image must be orgs/<org>/config.toml's pin
+#
+# Tunables: HL_FLEET_LOCK_WAIT (900 s), HL_WEBUI_SMOKE_TRIES (24, 5 s apart).
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$HERE"
+source "$HERE/bin/_webui.sh"
+
+die() { echo "NOT DEPLOYED: $*" >&2; exit 1; }
+
+check_only=0
+if [[ "${1:-}" == --check ]]; then check_only=1; shift; fi
+org="${1:-}" image="${2:-}"
+if (( check_only )); then
+  (( $# == 1 )) || die "usage: webui-org-rollout.sh --check <org>"
+else
+  (( $# == 2 )) || die "usage: webui-org-rollout.sh <org> <image>"
+fi
+[[ "$org" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "bad org '$org'"
+
+cfg="orgs/$org/config.toml"
+[[ -f "$cfg" ]] || die "$org is not configured (no $cfg)"
+if grep -qE '^[[:space:]]*webui[[:space:]]*=[[:space:]]*false' "$cfg"; then
+  die "$org has opted out of the webui sidecar ([deploy].webui = false)"
+fi
+docker service inspect "${org}_core" >/dev/null 2>&1 \
+  || die "$org is not provisioned (no ${org}_core service)"
+docker service inspect "${org}_webui" >/dev/null 2>&1 \
+  || die "$org has no webui sidecar (no ${org}_webui service); an org release does not provision one"
+docker service ps "${org}_webui" --filter desired-state=running --format '{{.CurrentState}}' 2>/dev/null \
+  | grep -q '^Running' || die "${org}_webui has no running task"
+
+if (( check_only )); then
+  echo "$org: configured, provisioned, sidecar running"
+  exit 0
+fi
+
+[[ "$image" == *@sha256:* ]] || die "image '$image' is not pinned by digest"
+pinned="$(_toml_str webui_image "$cfg")"
+[[ "$pinned" == "$image" ]] \
+  || die "$cfg pins '${pinned:-<nothing>}', not '$image'"
+domain="$(_toml_str domain "$cfg")"; domain="${domain:-$(_toml_str domain base.toml)}"
+[[ -n "$domain" ]] || die "no domain for $org"
+
+echo "webui org release: $org → $image"
+rc=0; locked "${HL_FLEET_LOCK_WAIT:-900}" fast_path "$org" "$image" "$domain" || rc=$?
+(( rc != 75 )) || die "fleet lock stayed busy; re-run the release"
+(( rc == 0 )) || die "${org}_webui did not come up healthy on $image"
+echo "DEPLOYED: $org webui is on $image"
