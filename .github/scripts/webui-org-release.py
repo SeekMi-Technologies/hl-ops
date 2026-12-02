@@ -103,15 +103,19 @@ def source(run: object, branch: object, org: str, sha: str) -> bool:
     for key, value in want.items():
         if got[key] != value:
             raise Refused(f"source run {key} is '{got[key]}', want '{value}'")
-    # The dispatching job is part of the run, so it is still in progress on the first delivery.
-    if run.get("status") != "in_progress" and run.get("conclusion") != "success":
-        raise Refused(f"source run is {run.get('status')}/{run.get('conclusion')}, not a passing build")
     if branch.get("name") != f"org/{org}":
         raise Refused(f"branch is '{branch.get('name')}', want 'org/{org}'")
     head = (branch.get("commit") or {}).get("sha")
     if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head):
         raise Refused("could not read the branch head")
-    return head != sha
+    # Superseded first: stevin-webui cancels an org branch's older run on a newer push, so a
+    # cancelled run whose SHA is no longer the head is expected, not a failure.
+    if head != sha:
+        return True
+    # The dispatching job is part of the run, so it is still in progress on the first delivery.
+    if run.get("status") != "in_progress" and run.get("conclusion") != "success":
+        raise Refused(f"source run is {run.get('status')}/{run.get('conclusion')}, not a passing build")
+    return False
 
 
 def pin(root: Path, org: str, image: str) -> bool:

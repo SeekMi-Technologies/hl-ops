@@ -129,6 +129,13 @@ def test_a_sha_that_is_no_longer_the_branch_head_is_superseded():
     assert rel.source(run_json(), branch_json("f" * 40), "sandbox", SHA) is True
 
 
+def test_a_cancelled_run_a_newer_push_replaced_is_superseded_not_refused():
+    cancelled = run_json(status="completed", conclusion="cancelled")
+    assert rel.source(cancelled, branch_json("f" * 40), "sandbox", SHA) is True
+    with pytest.raises(rel.Refused, match="not a passing build"):
+        rel.source(cancelled, branch_json(), "sandbox", SHA)
+
+
 def test_an_unreadable_branch_is_refused():
     with pytest.raises(rel.Refused):
         rel.source(run_json(), {"message": "Not Found"}, "sandbox", SHA)
@@ -366,10 +373,34 @@ def test_a_fleet_release_from_a_stale_checkout_leaves_an_org_branch_image_alone(
     assert (rig.state / "sandbox_webui").read_text(encoding="utf-8") == IMAGE
 
 
+@pytest.mark.parametrize("parallel", ["1", "4"])
+def test_a_batched_fleet_release_leaves_an_org_branch_image_alone(rig, parallel):
+    """Orgs other than sandbox/acme go through the parallel batch, which calls fast_path directly:
+    the org-branch guard must hold there too, not only in roll_org."""
+    kuei_image = f"ghcr.io/seekmi-technologies/stevin-webui:org-kuei-0123456@{DIGEST}"
+    (rig.root / "orgs" / "kuei").mkdir()
+    (rig.root / "orgs" / "kuei" / "config.toml").write_text("[env]\n", encoding="utf-8")
+    for org in ("kuei", "other"):
+        rig.service(f"{org}_core", "ghcr.io/x/hl:main-1")
+    (rig.root / "orgs" / "other").mkdir()
+    (rig.root / "orgs" / "other" / "config.toml").write_text("[env]\n", encoding="utf-8")
+    rig.service("kuei_webui", kuei_image)
+    rig.service("other_webui", OLD)
+    for org in ("kuei", "other"):
+        (rig.state / f"{org}_webui.status").write_text("completed", encoding="utf-8")
+    done, log = rig("webui-rollout.sh", HL_ROLLOUT_PARALLEL=parallel)
+    assert done.returncode == 0, done.stderr
+    assert "kuei(on-org-branch-image)" in done.stdout
+    assert "kuei_webui" not in "".join(l for l in log.splitlines() if "service update" in l)
+    assert (rig.state / "kuei_webui").read_text(encoding="utf-8") == kuei_image
+    assert (rig.state / "other_webui").read_text(encoding="utf-8").strip() == "ghcr.io/x/webui:main-1"
+
+
 def test_the_manager_session_stages_one_org_and_never_the_shared_checkout():
     stage = (ROOT / ".github/scripts/webui-org-release-stage.sh").read_text(encoding="utf-8")
     flow = (ROOT / ".github/workflows/webui-org-release.yml").read_text(encoding="utf-8")
     assert 'bin/_webui.sh bin/webui-org-rollout.sh base.toml "orgs/$ORG/config.toml"' in stage
+    assert "-p '$GHCR_TOKEN'" not in flow and "--password-stdin" in flow
     for text in (stage, flow):
         code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
         assert "~/hl-ops" not in code and "rsync -az -e" not in code

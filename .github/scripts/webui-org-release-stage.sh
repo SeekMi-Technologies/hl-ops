@@ -4,7 +4,8 @@
 # shared with every other release, and a full sync from an older snapshot would overwrite files
 # a concurrent release is reading.
 #
-#   webui-org-release-stage.sh '<command>'    # stage (again), then run it in the staging copy
+#   webui-org-release-stage.sh '<command>'    # stage (again), then run it in the staging copy;
+#                                             # this script's stdin is passed to <command>
 #   webui-org-release-stage.sh --clean        # remove the staging copy
 #
 # Env: SSH_USER, SSH_HOST, RUNNER_TEMP/key, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT; ORG to stage.
@@ -17,7 +18,8 @@ if [[ "${1:-}" == --clean ]]; then
   ssh "${ssh_opts[@]}" "$dest" "rm -rf '$stage'"
   exit 0
 fi
-ssh "${ssh_opts[@]}" "$dest" "mkdir -p '$stage'"
+# Staging must not read stdin: it belongs to the command (e.g. docker login --password-stdin).
+ssh "${ssh_opts[@]}" "$dest" "mkdir -p '$stage'" </dev/null
 rsync -azR -e "ssh ${ssh_opts[*]}" \
-  bin/_webui.sh bin/webui-org-rollout.sh base.toml "orgs/$ORG/config.toml" "$dest:$stage/"
+  bin/_webui.sh bin/webui-org-rollout.sh base.toml "orgs/$ORG/config.toml" "$dest:$stage/" </dev/null
 ssh "${ssh_opts[@]}" "$dest" "cd '$stage' && $1"

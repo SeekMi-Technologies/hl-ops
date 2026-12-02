@@ -208,6 +208,10 @@ else
       if [[ -n "$have" ]] && on_image "$have" "$image" \
           && [[ "$state" != paused && "$state" != rollback_* ]]; then
         roll_org "$org" || break
+      elif [[ "$have" == *":org-${org}-"* ]]; then
+        # Same guard as roll_org: the batch calls fast_path directly, so it must not move a
+        # sidecar that webui-org-release put on its org-branch image after this checkout.
+        skipped+=("$org(on-org-branch-image)")
       elif [[ -n "$have" ]]; then
         domain="$(_toml_str domain "$cfg")"; domain="${domain:-$fleet_domain}"
         batch_orgs+=("$org") batch_images+=("$image") batch_domains+=("$domain")

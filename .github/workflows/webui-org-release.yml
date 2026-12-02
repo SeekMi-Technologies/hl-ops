@@ -145,9 +145,10 @@ jobs:
           ORG: ${{ steps.target.outputs.org }}
           IMAGE: ${{ steps.target.outputs.image }}
         run: |
+          # The token goes over ssh stdin, never into the remote command line (ps/argv).
           .github/scripts/webui-org-release-stage.sh \
-            "docker login ghcr.io -u '$GHCR_USER' -p '$GHCR_TOKEN' >/dev/null && \
-             bin/webui-org-rollout.sh '$ORG' '$IMAGE'"
+            "docker login ghcr.io -u '$GHCR_USER' --password-stdin >/dev/null && \
+             bin/webui-org-rollout.sh '$ORG' '$IMAGE'" <<< "$GHCR_TOKEN"
 
       # The roll did not happen (or was undone on the manager): main must not keep naming an
       # image the org is not running, or the org's next deploy would put it live.
@@ -160,7 +161,8 @@ jobs:
           git reset -q --hard
           for i in 1 2 3; do
             git pull -q --rebase origin main
-            git log -1 --format=%s -- "orgs/$ORG/config.toml" | grep -q '^Revert ' && break
+            # Already reverted (a re-run of this step): nothing more to do.
+            [[ -n "$(git log --format=%H --grep="This reverts commit $COMMIT" origin/main)" ]] && break
             git revert --no-edit "$COMMIT" \
               || { echo "::error::could not revert $COMMIT; fix orgs/$ORG/config.toml by hand" >&2; exit 1; }
             git push origin HEAD:main && { echo "::warning::NOT DEPLOYED: reverted the pin ($COMMIT)"; break; }
