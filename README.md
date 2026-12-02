@@ -204,13 +204,15 @@ Push to stevin-webui `org/<org>` → its `image` workflow runs the checks, build
 `stevin-webui:org-<org>-<sha7>` and dispatches `webui-org-release` here
 (`.github/workflows/webui-org-release.yml`) with `{org, ref, sha, digest, run_id}`. That workflow
 checks the sender, the source run and SHA, the image digest in GHCR, and that the org is
-configured, provisioned and already running its sidecar. It then commits the image **by digest**
-to `orgs/<org>/config.toml [deploy].webui_image` and runs `bin/webui-org-rollout.sh` on the
-manager, which swaps that one webui service's image and waits for `/__webui/health`. `base.toml`,
+configured, provisioned and already running its sidecar. It then runs `bin/webui-org-rollout.sh`
+on the manager, which swaps that one webui service's image and waits for `/__webui/health`, and
+only after that commits the image **by digest** to `orgs/<org>/config.toml [deploy].webui_image`
+(main never names an image that did not come up healthy). `base.toml`,
 core and every other org are untouched; there is no fleet fallback, and a missing org is refused.
 The manager runs from a per-run staging copy of that script and the one org's config, not
-`~/hl-ops`. A swap that lands but fails the health check is undone (previous image put back), and
-the pin commit is reverted whenever the roll fails. Anything refused or failed is reported as
+`~/hl-ops`; after a healthy swap it writes that one pin into `~/hl-ops` so a manual
+`bin/deploy.sh` from there keeps it. A swap that lands but fails the health check is undone
+(previous image put back) and nothing is committed. Anything refused or failed is reported as
 `NOT DEPLOYED`. A dispatch whose SHA is no longer the
 branch head exits without pinning or rolling.
 

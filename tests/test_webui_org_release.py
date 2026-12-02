@@ -405,3 +405,45 @@ def test_the_manager_session_stages_one_org_and_never_the_shared_checkout():
         code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
         assert "~/hl-ops" not in code and "rsync -az -e" not in code
         assert "deploy.sh" not in code and "webui-rollout.sh" not in code
+
+
+@pytest.mark.parametrize("before", [
+    '[env]\nA = "1"\n\n[deploy]\nwebui = true\n',
+    '[env]\nA = "1"\n\n[deploy]\nwebui_image = "ghcr.io/x/webui:old"\nwebui = true\n',
+    '[env]\nA = "1"\n',
+])
+def test_a_healthy_swap_pins_the_image_in_the_managers_checkout_and_nothing_else(rig, tmp_path, before):
+    shared = tmp_path / "hl-ops"
+    for org in ("sandbox", "acme"):
+        (shared / "orgs" / org).mkdir(parents=True)
+        (shared / "orgs" / org / "config.toml").write_text(before, encoding="utf-8")
+    rig.service("sandbox_core", "ghcr.io/x/hl:main-1")
+    rig.service("sandbox_webui", OLD)
+    rel.pin(rig.root, "sandbox", IMAGE)
+    done, _ = rig("webui-org-rollout.sh", "sandbox", IMAGE, HL_OPS_CHECKOUT=shared)
+    assert done.returncode == 0, done.stderr
+    got = tomllib.loads((shared / "orgs/sandbox/config.toml").read_text(encoding="utf-8"))
+    want = tomllib.loads(before)
+    want.setdefault("deploy", {})["webui_image"] = IMAGE
+    assert got == want
+    assert (shared / "orgs/acme/config.toml").read_text(encoding="utf-8") == before
+    assert sorted(p.name for p in (shared / "orgs/sandbox").iterdir()) == ["config.toml"]
+
+
+def test_a_failed_swap_leaves_the_managers_checkout_alone(rig, tmp_path):
+    shared = tmp_path / "hl-ops"
+    (shared / "orgs/sandbox").mkdir(parents=True)
+    (shared / "orgs/sandbox/config.toml").write_text("[deploy]\nwebui = true\n", encoding="utf-8")
+    rig.service("sandbox_core", "ghcr.io/x/hl:main-1")
+    rig.service("sandbox_webui", OLD)
+    rel.pin(rig.root, "sandbox", IMAGE)
+    done, _ = rig("webui-org-rollout.sh", "sandbox", IMAGE, HL_OPS_CHECKOUT=shared,
+                  HL_WEBUI_SMOKE_TRIES=2, FAKE_UNHEALTHY=1)
+    assert done.returncode != 0
+    assert (shared / "orgs/sandbox/config.toml").read_text(encoding="utf-8") == "[deploy]\nwebui = true\n"
+
+
+def test_main_is_pinned_only_after_the_roll():
+    flow = (ROOT / ".github/workflows/webui-org-release.yml").read_text(encoding="utf-8")
+    roll, push = flow.index("bin/webui-org-rollout.sh '$ORG' '$IMAGE'"), flow.index("git push origin HEAD:main")
+    assert roll < push and flow.count("git push") == 1 and "git revert" not in flow

@@ -10,7 +10,8 @@
 # A swap that lands but fails that health check is undone: the previous image is put back.
 #
 # Runs from a per-run staging copy (this script, _webui.sh, base.toml and the org's config),
-# not from ~/hl-ops, so overlapping releases never read each other's files.
+# not from ~/hl-ops, so overlapping releases never read each other's files. After a healthy swap
+# it writes the one pin into ~/hl-ops ($HL_OPS_CHECKOUT) so a manual deploy from there keeps it.
 #
 #   webui-org-rollout.sh --check <org>      # preflight only; changes nothing
 #   webui-org-rollout.sh <org> <image>      # image must be orgs/<org>/config.toml's pin
@@ -57,12 +58,30 @@ pinned="$(_toml_str webui_image "$cfg")"
 domain="$(_toml_str domain "$cfg")"; domain="${domain:-$(_toml_str domain base.toml)}"
 [[ -n "$domain" ]] || die "no domain for $org"
 
+# record — pin $image in the manager's shared checkout too, so a manual bin/deploy.sh from
+# there (a core rollback) keeps the org on it. One key in one file, replaced atomically.
+record() {
+  local shared="${HL_OPS_CHECKOUT:-$HOME/hl-ops}/$cfg" tmp line="webui_image = \"$image\""
+  [[ -f "$shared" && ! "$shared" -ef "$cfg" ]] || return 0
+  tmp="$(mktemp "$shared.XXXXXX")" || return 1
+  if grep -qE '^[[:space:]]*webui_image[[:space:]]*=' "$shared"; then
+    sed "s|^[[:space:]]*webui_image[[:space:]]*=.*|$line|" "$shared" >"$tmp"
+  elif grep -qE '^\[deploy\]' "$shared"; then
+    sed "/^\[deploy\]/a $line" "$shared" >"$tmp"
+  else
+    { cat "$shared"; printf '\n[deploy]\n%s\n' "$line"; } >"$tmp"
+  fi && chmod --reference="$shared" "$tmp" && mv "$tmp" "$shared" || { rm -f "$tmp"; return 1; }
+}
+
 # swap — put the sidecar on $image; if the swap landed but the org's public health check then
 # fails, put the previous image back (swarm's own rollback only covers failures it sees).
 swap() {
   local prev now
   prev="$(webui_state "$org")"; prev="${prev%%|*}"
-  fast_path "$org" "$image" "$domain" && return 0
+  if fast_path "$org" "$image" "$domain"; then
+    record || echo "WARNING: could not pin $image in the manager checkout; sync it before a manual deploy of $org" >&2
+    return 0
+  fi
   now="$(webui_state "$org")"; now="${now%%|*}"
   if [[ -n "$prev" && "$prev" != "$image" && "$now" == "$image" ]]; then
     echo "restoring ${org}_webui to $prev" >&2
