@@ -8,7 +8,8 @@
 # routes live in route-db. Create the secrets once before the first deploy:
 #   printf %s "$VALUE" | docker secret create hl-edge_<name> -
 #   names: slack_signing_secret, register_token, route_master_key, route_db_password,
-#          slack_extra_apps ("APP_ID:SIGNING_SECRET[,…]"; Stevin Beta = A0CN312V9QE)
+#          slack_extra_apps ("APP_ID:SIGNING_SECRET[,…]"; Stevin Beta = A0CN312V9QE).
+# Adding an app later: the edge slack app workflow (bin/edge-slack-app.sh).
 # register_token must equal the fleet shared secret slack_edge_register_token (bin/render.py).
 version: "3.8"
 
