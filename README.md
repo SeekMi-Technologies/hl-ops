@@ -37,6 +37,7 @@ bin/embedder.sh         shared embedder sidecar ensure/update — one task per n
                         labelled `embedder=true`, idempotent (a matching spec is a no-op,
                         NOT a roll); `--recreate` for the one-time replicated->global move
 bin/deploy.sh           routine rolling (re)deploy of one org + /readyz smoke
+bin/webui-org-rollout.sh  one org's webui image swap (webui-org-release.yml); never core
 bin/provision.sh        onboard one org (DB + role + secrets + schema + deploy + admin)
 bin/_pgenv.sh           sourced: HL_PG_* out of the rendered spec + the pg client image
 bin/db-inspect.sh       one org's schema state as KEY=VALUE (what the bot's cards read);
@@ -196,6 +197,35 @@ acme → the rest, stopping at the first org whose `/__webui/health` smoke fails
 Jinja pages until their core is upgraded (deploy.sh's gate). A dispatch superseded by a later
 one (a burst, or a re-run of an old release) exits without pinning or rolling. **Rollback:** run the `webui release`
 workflow by hand with an older `main-<sha7>`; the `orgs` input limits it to some orgs.
+
+### Webui releases for one org (automatic)
+
+Push to stevin-webui `org/<org>` → its `image` workflow runs the checks, builds
+`stevin-webui:org-<org>-<sha7>` and dispatches `webui-org-release` here
+(`.github/workflows/webui-org-release.yml`) with `{org, ref, sha, digest, run_id}`. That workflow
+checks the sender, the source run and SHA, the image digest in GHCR, and that the org is
+configured, provisioned and already running its sidecar. It then runs `bin/webui-org-rollout.sh`
+on the manager, which swaps that one webui service's image and waits for `/__webui/health`, and
+only after that commits the image **by digest** to `orgs/<org>/config.toml [deploy].webui_image`
+(main never names an image that did not come up healthy). `base.toml`,
+core and every other org are untouched; there is no fleet fallback, and a missing org is refused.
+The manager runs from a per-run staging copy of that script and the one org's config, not
+`~/hl-ops`; after a healthy swap it writes that one pin into `~/hl-ops` so a manual
+`bin/deploy.sh` from there keeps it. A swap that lands but fails the health check is undone
+(previous image put back) and nothing is committed. The run refuses to swap if the org's config
+changed on main since it started, and after pinning it re-checks that no concurrent deploy put
+the old image back (red `OVERWRITTEN`: re-run the release). Anything refused or failed is reported as
+`NOT DEPLOYED`. A dispatch whose SHA is no longer the
+branch head exits without pinning or rolling.
+
+The pin survives fleet releases (`bin/webui-rollout.sh` keeps an org on its own
+`webui_image`, and never moves a sidecar that is running an `org-<org>-` image). **Rollback:** revert on the org branch and push. **Back to the fleet image:**
+delete the org's `webui_image` line (a config push, which redeploys that org).
+
+One-time setup: `WEBUI_REPO_TOKEN` in the `production` environment (read-only Actions +
+Contents on stevin-webui); optionally the repo variable `WEBUI_ORG_RELEASE_SENDERS`
+(space-separated logins allowed to dispatch; defaults to the account behind stevin-webui's
+`HLOPS_DISPATCH_TOKEN`).
 
 ### When the release changes the schema
 

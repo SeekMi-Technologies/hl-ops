@@ -1,0 +1,195 @@
+name: webui org release
+
+# One org's stevin-webui, from that org's own branch. A push to stevin-webui's org/<org> branch
+# runs its checks, builds ghcr.io/seekmi-technologies/stevin-webui:org-<org>-<sha7> and
+# dispatches `webui-org-release` here with {org, ref, sha, digest, run_id}. This workflow:
+#   1. refuses anything it cannot prove: the sender, the payload, the source run (stevin-webui's
+#      image workflow, a push to org/<org>, that SHA), the image (that tag resolves to that
+#      digest in GHCR), and the org (configured, sidecar enabled, provisioned, sidecar running),
+#   2. swaps the image of that org's webui service only (bin/webui-org-rollout.sh) and waits
+#      for /__webui/health,
+#   3. only then pins the image BY DIGEST as orgs/<org>/config.toml [deploy].webui_image (one
+#      commit to main; base.toml is never touched). Main never names an unproven image.
+# The manager runs from a per-run staging copy of just the rollout script and that org's config,
+# never ~/hl-ops, so overlapping releases (another org's, or the fleet's) cannot read each
+# other's files. A swap that lands but fails /__webui/health is undone on the manager and
+# nothing is committed.
+# It never deploys core, migrates, provisions a sidecar, or falls back to the fleet. A missing
+# org is refused, not read as "all". Anything refused or failed says NOT DEPLOYED and is red.
+# A dispatch whose SHA is no longer the head of org/<org> is superseded: green, nothing changed.
+#
+# The pin outlives fleet releases: bin/webui-rollout.sh keeps an org on its own
+# [deploy].webui_image. To put the org back on the fleet image, delete that line (a config
+# push, which redeploys the org). To roll back, revert on the org branch and push.
+#
+# Needs, in the `production` environment: WEBUI_REPO_TOKEN (read-only Actions + Contents on
+# stevin-webui) besides the SSH_* and GHCR_* secrets the fleet release uses. The allowed
+# dispatch senders are the repo variable WEBUI_ORG_RELEASE_SENDERS (space-separated logins).
+
+on:
+  repository_dispatch:
+    types: [webui-org-release]
+
+run-name: webui org release ${{ github.event.client_payload.org }} ${{ github.event.client_payload.sha }}
+
+permissions:
+  contents: write
+
+# One org at a time, queued: cancelling mid-update would leave the service half rolled. GitHub
+# keeps one pending run per group (a newer dispatch replaces it), which is right as long as
+# dispatches arrive in push order: stevin-webui cancels an org branch's older build when a newer
+# push arrives, so they do.
+concurrency:
+  group: webui-org-release-${{ github.event.client_payload.org }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - id: target
+        name: Validate the sender, payload and org
+        env:
+          PAYLOAD: ${{ toJSON(github.event.client_payload) }}
+          SENDER: ${{ github.event.sender.login }}
+          # Chillbot-beta owns stevin-webui's HLOPS_DISPATCH_TOKEN today.
+          ALLOWED_SENDERS: ${{ vars.WEBUI_ORG_RELEASE_SENDERS || 'Chillbot-beta' }}
+        run: python3 .github/scripts/webui-org-release.py validate >> "$GITHUB_OUTPUT"
+
+      - id: source
+        name: Verify the source run and that it is still the branch head
+        env:
+          GH_TOKEN: ${{ secrets.WEBUI_REPO_TOKEN }}
+          ORG: ${{ steps.target.outputs.org }}
+          SHA: ${{ steps.target.outputs.sha }}
+          RUN_ID: ${{ steps.target.outputs.run_id }}
+          RUN_JSON: ${{ runner.temp }}/run.json
+          BRANCH_JSON: ${{ runner.temp }}/branch.json
+        run: |
+          [[ -n "$GH_TOKEN" ]] || { echo "::error::NOT DEPLOYED: WEBUI_REPO_TOKEN is not set" >&2; exit 1; }
+          repo=SeekMi-Technologies/stevin-webui
+          gh api "repos/$repo/actions/runs/$RUN_ID" > "$RUN_JSON" \
+            || { echo "::error::NOT DEPLOYED: cannot read $repo run $RUN_ID" >&2; exit 1; }
+          gh api "repos/$repo/branches/org%2F$ORG" > "$BRANCH_JSON" \
+            || { echo "::error::NOT DEPLOYED: cannot read $repo branch org/$ORG" >&2; exit 1; }
+          python3 .github/scripts/webui-org-release.py source >> "$GITHUB_OUTPUT"
+
+      - name: Verify the image in GHCR
+        if: steps.source.outputs.superseded == 'false'
+        env:
+          GHCR_USER: ${{ secrets.GHCR_USER }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+          TAG: ${{ steps.target.outputs.tag }}
+          DIGEST: ${{ steps.target.outputs.digest }}
+        run: |
+          docker login ghcr.io -u "$GHCR_USER" --password-stdin <<< "$GHCR_TOKEN" >/dev/null
+          got="$(docker buildx imagetools inspect "$TAG" --format '{{.Manifest.Digest}}')" \
+            || { echo "::error::NOT DEPLOYED: $TAG is not in GHCR" >&2; exit 1; }
+          [[ "$got" == "$DIGEST" ]] \
+            || { echo "::error::NOT DEPLOYED: $TAG is $got, the dispatch said $DIGEST" >&2; exit 1; }
+
+      - name: Open the manager session
+        if: steps.source.outputs.superseded == 'false'
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+        run: install -m600 /dev/stdin "$RUNNER_TEMP/key" <<< "$SSH_KEY"
+
+      - name: Check the org is provisioned with a running sidecar
+        if: steps.source.outputs.superseded == 'false'
+        env:
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          ORG: ${{ steps.target.outputs.org }}
+        run: .github/scripts/webui-org-release-stage.sh "bin/webui-org-rollout.sh --check '$ORG'"
+
+      # Only in this runner's checkout: main must not name the image before it is proven live,
+      # or a fleet release that reads main meanwhile would install it too.
+      - id: pin
+        name: Pin the image in this run's copy of the org's config
+        if: steps.source.outputs.superseded == 'false'
+        env:
+          ORG: ${{ steps.target.outputs.org }}
+          IMAGE: ${{ steps.target.outputs.image }}
+        run: |
+          python3 .github/scripts/webui-org-release.py pin
+          changed="$(git status --porcelain)"
+          [[ -z "$changed" || "$changed" == " M orgs/$ORG/config.toml" ]] \
+            || { echo "::error::NOT DEPLOYED: unexpected changes: $changed" >&2; exit 1; }
+          if [[ -z "$changed" ]]; then
+            echo "orgs/$ORG/config.toml already pins $IMAGE; rolling anyway (re-run)"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # A config push since this run's checkout (say, the pin deleted to go back to the fleet
+      # image) must win: do not swap from a config main no longer has.
+      - name: Check main still has the org config this run read
+        if: steps.source.outputs.superseded == 'false'
+        env:
+          ORG: ${{ steps.target.outputs.org }}
+        run: |
+          git fetch -q origin main
+          git diff --quiet HEAD origin/main -- "orgs/$ORG/config.toml" \
+            || { echo "::error::NOT DEPLOYED: orgs/$ORG/config.toml changed on main during this run; re-run the release" >&2; exit 1; }
+
+      - name: Roll that org's webui on the manager
+        if: steps.source.outputs.superseded == 'false'
+        env:
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          GHCR_USER: ${{ secrets.GHCR_USER }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+          ORG: ${{ steps.target.outputs.org }}
+          IMAGE: ${{ steps.target.outputs.image }}
+        run: |
+          # The token goes over ssh stdin, never into the remote command line (ps/argv).
+          .github/scripts/webui-org-release-stage.sh \
+            "docker login ghcr.io -u '$GHCR_USER' --password-stdin >/dev/null && \
+             bin/webui-org-rollout.sh '$ORG' '$IMAGE'" <<< "$GHCR_TOKEN"
+
+      # The org is healthy on the image: now main may say so.
+      - name: Record the pin on main
+        if: steps.source.outputs.superseded == 'false' && steps.pin.outputs.changed == 'true'
+        env:
+          ORG: ${{ steps.target.outputs.org }}
+          IMAGE: ${{ steps.target.outputs.image }}
+        run: |
+          git config user.name 'hl webui release'
+          git config user.email 'fleetbot@olatech.ai'
+          git commit -m "chore($ORG): webui ${IMAGE%%@*}" -- "orgs/$ORG/config.toml"
+          # main may have moved while we ran; retry on top of it.
+          for i in 1 2 3; do
+            git push origin HEAD:main && exit 0
+            git pull --rebase origin main || break
+          done
+          echo "::error::DEPLOYED, but main does not pin it (orgs/$ORG/config.toml changed on main meanwhile?): $ORG runs $IMAGE. Either set [deploy].webui_image to it by hand, or redeploy $ORG from main to drop it" >&2
+          exit 1
+
+      # A deploy that read main before the pin landed may have synced its older config over the
+      # manager's and put the old image back; a green run must mean the org is still on it.
+      - name: Confirm no concurrent deploy overwrote the release
+        if: steps.source.outputs.superseded == 'false'
+        env:
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          ORG: ${{ steps.target.outputs.org }}
+          IMAGE: ${{ steps.target.outputs.image }}
+        run: .github/scripts/webui-org-release-stage.sh "bin/webui-org-rollout.sh --verify '$ORG' '$IMAGE'" </dev/null
+
+      - name: Remove the staging copy
+        if: always() && steps.source.outputs.superseded == 'false'
+        env:
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+        run: .github/scripts/webui-org-release-stage.sh --clean || true
+
+      - name: Remove the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/key"
