@@ -1,0 +1,69 @@
+name: edge slack app
+
+# Add (or re-key) one extra Slack app on hl-edge (bin/edge-slack-app.sh): the app's signing
+# secret joins the docker secret hl-edge_slack_extra_apps and the edge restarts twice, a few
+# seconds each, during which Slack retries events for every org. The VALUE never appears in
+# inputs or logs: it is read from the GitHub Actions secret named EDGE_SLACK_SIGNING_<APP_ID>
+# (e.g. EDGE_SLACK_SIGNING_A0CN312V9QE), which an operator sets beforehand with
+# `gh secret set`. The org that uses the app still needs its own slack_client_id /
+# slack_client_secret (org-secret.yml) and HL_SLACK_API_APP_ID in orgs/<org>/config.toml.
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_id:
+        description: "Slack app id (A…)"
+        required: true
+      source:
+        description: "GitHub Actions secret holding the signing secret; must equal EDGE_SLACK_SIGNING_<APP_ID>"
+        required: true
+      overwrite:
+        description: "replace this app's existing different signing secret"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: edge-slack-app
+  cancel-in-progress: false
+
+jobs:
+  set:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Validate request
+        env:
+          APP_ID: ${{ inputs.app_id }}
+          SOURCE: ${{ inputs.source }}
+        run: |
+          [[ "$APP_ID" =~ ^A[A-Z0-9]{8,14}$ ]] || { echo "not a Slack app id: $APP_ID" >&2; exit 2; }
+          [[ "$SOURCE" == "EDGE_SLACK_SIGNING_$APP_ID" ]] || { echo "source must be EDGE_SLACK_SIGNING_$APP_ID" >&2; exit 2; }
+
+      - name: Update the edge on the fleet manager
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          VALUE: ${{ secrets[inputs.source] }}
+          APP_ID: ${{ inputs.app_id }}
+          OVERWRITE: ${{ inputs.overwrite }}
+        run: |
+          [[ -n "$VALUE" ]] || { echo "GitHub secret ${{ inputs.source }} is empty or missing" >&2; exit 2; }
+          install -m600 /dev/stdin key <<< "$SSH_KEY"
+          bundle="$(mktemp -d "$RUNNER_TEMP/edge-slack-app.XXXXXX")"
+          trap 'rm -rf "$bundle" key' EXIT
+          install -m700 bin/edge-slack-app.sh "$bundle/run.sh"
+          (umask 077; printf %s "$VALUE" > "$bundle/signing")
+          tar -C "$bundle" -cf - run.sh signing \
+            | timeout 300 ssh -i key -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+              -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
+              "work=\$(mktemp -d /tmp/edge-slack-app.XXXXXX); trap 'rm -rf \"\$work\"' EXIT; \
+               tar -xf - -C \"\$work\"; cd \"\$work\"; \
+               OVERWRITE='$OVERWRITE' bash run.sh '$APP_ID' < signing"
