@@ -212,7 +212,9 @@ core and every other org are untouched; there is no fleet fallback, and a missin
 The manager runs from a per-run staging copy of that script and the one org's config, not
 `~/hl-ops`; after a healthy swap it writes that one pin into `~/hl-ops` so a manual
 `bin/deploy.sh` from there keeps it. A swap that lands but fails the health check is undone
-(previous image put back) and nothing is committed. Anything refused or failed is reported as
+(previous image put back) and nothing is committed. The run refuses to swap if the org's config
+changed on main since it started, and after pinning it re-checks that no concurrent deploy put
+the old image back (red `OVERWRITTEN`: re-run the release). Anything refused or failed is reported as
 `NOT DEPLOYED`. A dispatch whose SHA is no longer the
 branch head exits without pinning or rolling.
 

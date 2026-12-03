@@ -447,3 +447,43 @@ def test_main_is_pinned_only_after_the_roll():
     flow = (ROOT / ".github/workflows/webui-org-release.yml").read_text(encoding="utf-8")
     roll, push = flow.index("bin/webui-org-rollout.sh '$ORG' '$IMAGE'"), flow.index("git push origin HEAD:main")
     assert roll < push and flow.count("git push") == 1 and "git revert" not in flow
+
+
+def _released(rig, tmp_path):
+    shared = tmp_path / "hl-ops"
+    (shared / "orgs/sandbox").mkdir(parents=True)
+    (shared / "orgs/sandbox/config.toml").write_text("[deploy]\nwebui = true\n", encoding="utf-8")
+    rig.service("sandbox_core", "ghcr.io/x/hl:main-1")
+    rig.service("sandbox_webui", OLD)
+    rel.pin(rig.root, "sandbox", IMAGE)
+    done, _ = rig("webui-org-rollout.sh", "sandbox", IMAGE, HL_OPS_CHECKOUT=shared)
+    assert done.returncode == 0, done.stderr
+    return shared
+
+
+def test_verify_confirms_an_untouched_release_and_changes_nothing(rig, tmp_path):
+    shared = _released(rig, tmp_path)
+    done, log = rig("webui-org-rollout.sh", "--verify", "sandbox", IMAGE, HL_OPS_CHECKOUT=shared)
+    assert done.returncode == 0 and "CONFIRMED" in done.stdout
+    assert log.count("docker service update") == 1
+
+
+def test_verify_fails_when_a_stale_deploy_put_the_old_image_back(rig, tmp_path):
+    shared = _released(rig, tmp_path)
+    rig.service("sandbox_webui", OLD)
+    done, _ = rig("webui-org-rollout.sh", "--verify", "sandbox", IMAGE, HL_OPS_CHECKOUT=shared)
+    assert done.returncode != 0 and "OVERWRITTEN" in done.stderr
+
+
+def test_verify_fails_when_a_stale_sync_dropped_the_managers_pin(rig, tmp_path):
+    shared = _released(rig, tmp_path)
+    (shared / "orgs/sandbox/config.toml").write_text("[deploy]\nwebui = true\n", encoding="utf-8")
+    done, _ = rig("webui-org-rollout.sh", "--verify", "sandbox", IMAGE, HL_OPS_CHECKOUT=shared)
+    assert done.returncode != 0 and "OVERWRITTEN" in done.stderr
+
+
+def test_the_flow_rechecks_main_before_the_swap_and_the_org_after_the_pin():
+    flow = (ROOT / ".github/workflows/webui-org-release.yml").read_text(encoding="utf-8")
+    recheck = flow.index('git diff --quiet HEAD origin/main -- "orgs/$ORG/config.toml"')
+    roll, push = flow.index("bin/webui-org-rollout.sh '$ORG' '$IMAGE'"), flow.index("git push origin HEAD:main")
+    assert recheck < roll < push < flow.index("bin/webui-org-rollout.sh --verify '$ORG' '$IMAGE'")

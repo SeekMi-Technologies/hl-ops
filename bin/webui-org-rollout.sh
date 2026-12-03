@@ -15,6 +15,7 @@
 #
 #   webui-org-rollout.sh --check <org>      # preflight only; changes nothing
 #   webui-org-rollout.sh <org> <image>      # image must be orgs/<org>/config.toml's pin
+#   webui-org-rollout.sh --verify <org> <image>   # after the release: still on it? changes nothing
 #
 # Tunables: HL_FLEET_LOCK_WAIT (900 s), HL_WEBUI_SMOKE_TRIES (24, 5 s apart).
 set -euo pipefail
@@ -22,10 +23,12 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$HERE"
 source "$HERE/bin/_webui.sh"
 
-die() { echo "NOT DEPLOYED: $*" >&2; exit 1; }
+die() { echo "${verdict:-NOT DEPLOYED}: $*" >&2; exit 1; }
 
 check_only=0
 if [[ "${1:-}" == --check ]]; then check_only=1; shift; fi
+verify_only=0
+if [[ "${1:-}" == --verify ]]; then verify_only=1; verdict=OVERWRITTEN; shift; fi
 org="${1:-}" image="${2:-}"
 if (( check_only )); then
   (( $# == 1 )) || die "usage: webui-org-rollout.sh --check <org>"
@@ -93,6 +96,25 @@ swap() {
   fi
   return 1
 }
+
+# still_on — a deploy that read main before this release's pin can sync its older config over the
+# manager checkout and put the old image back. Waits out any deploy in flight (the lock).
+still_on() {
+  local now shared="${HL_OPS_CHECKOUT:-$HOME/hl-ops}/$cfg" there
+  now="$(webui_state "$org")"; now="${now%%|*}"
+  on_image "$now" "$image" || { echo "${org}_webui is on ${now:-<none>}" >&2; return 1; }
+  [[ -f "$shared" && ! "$shared" -ef "$cfg" ]] || return 0
+  there="$(_toml_str webui_image "$shared")"
+  [[ "$there" == "$image" ]] || { echo "the manager checkout pins '${there:-<nothing>}'" >&2; return 1; }
+}
+
+if (( verify_only )); then
+  rc=0; locked "${HL_FLEET_LOCK_WAIT:-900}" still_on || rc=$?
+  (( rc != 75 )) || { echo "OVERWRITTEN?: fleet lock stayed busy; could not confirm $org is still on $image" >&2; exit 1; }
+  (( rc == 0 )) || { echo "OVERWRITTEN: a concurrent deploy moved $org off $image after the release; re-run the release" >&2; exit 1; }
+  echo "CONFIRMED: $org webui is still on $image"
+  exit 0
+fi
 
 echo "webui org release: $org → $image"
 rc=0; locked "${HL_FLEET_LOCK_WAIT:-900}" swap || rc=$?
