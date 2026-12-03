@@ -6,7 +6,8 @@
 # ("APP_ID:SIGNING_SECRET[,…]", edge/stack.yml). Docker secrets are immutable and cannot be
 # removed while mounted, so the edge moves onto a temporary copy, the real secret is recreated,
 # and the edge moves back: two restarts of the edge, and the service ends exactly as
-# edge/stack.yml declares it. A run that died half-way is finished by running it again.
+# edge/stack.yml declares it. The copy of the latest run is kept so a rollback of the service
+# still finds its secret. A run that died half-way is finished by running it again.
 # No secret value is ever printed.
 set -euo pipefail
 
@@ -14,7 +15,6 @@ APP="${1:?usage: edge-slack-app.sh <APP_ID> < signing-secret}"
 OVERWRITE="${OVERWRITE:-false}"
 SERVICE=hl-edge_edge
 SECRET=hl-edge_slack_extra_apps
-NEXT="${SECRET}_next"
 
 [[ "$APP" =~ ^A[A-Z0-9]{8,14}$ ]] || { echo "not a Slack app id: $APP" >&2; exit 2; }
 signing="$(tr -d '[:space:]')"
@@ -54,19 +54,23 @@ PY
 
 mounted="$(docker service inspect "$SERVICE" \
   --format '{{range .Spec.TaskTemplate.ContainerSpec.Secrets}}{{println .SecretName}}{{end}}')"
-if ! grep -qx "$NEXT" <<< "$mounted"; then
+temp="$(grep -E "^${SECRET}_[0-9]+\$" <<< "$mounted" | head -1 || true)"
+if [[ -z "$temp" ]]; then
   if [[ "$next" == "$current" ]]; then
     echo "$APP is already configured on the edge."
     exit 0
   fi
-  docker secret rm "$NEXT" >/dev/null 2>&1 || true
-  printf %s "$next" | docker secret create "$NEXT" - >/dev/null
+  temp="${SECRET}_$(date +%s%N)"
+  printf %s "$next" | docker secret create "$temp" - >/dev/null
   docker service update --detach=false --quiet \
-    --secret-rm "$SECRET" --secret-add "source=$NEXT,target=$SECRET" "$SERVICE" >/dev/null
+    --secret-rm "$SECRET" --secret-add "source=$temp,target=$SECRET" "$SERVICE" >/dev/null
 fi
 docker secret rm "$SECRET" >/dev/null 2>&1 || true
 printf %s "$next" | docker secret create "$SECRET" - >/dev/null
 docker service update --detach=false --quiet \
-  --secret-rm "$NEXT" --secret-add "source=$SECRET,target=$SECRET" "$SERVICE" >/dev/null
-docker secret rm "$NEXT" >/dev/null
+  --secret-rm "$temp" --secret-add "source=$SECRET,target=$SECRET" "$SERVICE" >/dev/null
+# $temp stays: the service's previous spec (what `docker service rollback` restores) mounts it,
+# and it holds the same list. Copies left by earlier runs are no longer referenced.
+docker secret ls --format '{{.Name}}' | grep -E "^${SECRET}_[0-9]+\$" | grep -vx "$temp" \
+  | xargs -r docker secret rm >/dev/null 2>&1 || true
 echo "$APP is configured on the edge."

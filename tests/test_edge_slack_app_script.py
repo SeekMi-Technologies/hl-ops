@@ -24,10 +24,14 @@ case "$1 ${2:-}" in
       elif [[ "$*" == *Env* ]]; then echo "HLEDGE_SLACK_APP_ID=A0CJJ5NE8NP"; fi ;;
   "ps -q") [[ "${FAKE_CTR:-1}" == 1 ]] && echo ctr1; true ;;
   "exec ctr1") cat "$STATE/secrets/$(cat "$STATE/mounted")" ;;
+  "secret ls") ls "$STATE/secrets" ;;
   "secret rm")
-      grep -qx "$3" "$STATE/mounted" && { echo "secret in use" >&2; exit 1; }
-      [[ -f "$STATE/secrets/$3" ]] || exit 1
-      rm "$STATE/secrets/$3" ;;
+      shift 2
+      for name in "$@"; do
+        grep -qx "$name" "$STATE/mounted" && { echo "secret in use" >&2; exit 1; }
+        [[ -f "$STATE/secrets/$name" ]] || exit 1
+        rm "$STATE/secrets/$name"
+      done ;;
   "secret create")
       [[ -f "$STATE/secrets/$3" ]] && exit 1
       cat > "$STATE/secrets/$3" ;;
@@ -35,6 +39,7 @@ case "$1 ${2:-}" in
       [[ "${FAKE_FAIL_UPDATE:-0}" == "$(grep -c 'service update' "$CALLS")" ]] && exit 1
       src="$(sed -n 's/.*source=\([^,]*\),.*/\1/p' <<< "$*")"
       [[ -f "$STATE/secrets/$src" ]] || exit 1
+      cat "$STATE/mounted" > "$STATE/previous"
       echo "$src" > "$STATE/mounted" ;;
 esac
 '''
@@ -65,6 +70,8 @@ def edge(tmp_path):
     go.value = lambda: (state / "secrets" / SECRET).read_text(encoding="utf-8")
     go.secrets = lambda: sorted(p.name for p in (state / "secrets").iterdir())
     go.mounted = lambda: (state / "mounted").read_text(encoding="utf-8").strip()
+    go.secret = lambda name: (state / "secrets" / name).read_text(encoding="utf-8")
+    go.previous = lambda: (state / "previous").read_text(encoding="utf-8").strip()
     return go
 
 
@@ -72,7 +79,7 @@ def test_a_new_app_is_appended_and_the_edge_ends_on_the_declared_secret(edge):
     done, calls = edge()
     assert done.returncode == 0, done.stderr
     assert edge.value() == f"{BETA},{NEW}:{SIGNING}"
-    assert edge.secrets() == [SECRET] and edge.mounted() == SECRET
+    assert edge.mounted() == SECRET
     assert calls.count("service update") == 2
     assert SIGNING not in done.stdout + done.stderr + calls
 
@@ -96,11 +103,23 @@ def test_a_different_signing_secret_needs_overwrite(edge):
 
 def test_a_run_that_died_on_the_way_back_is_finished_by_the_next_run(edge):
     done, _ = edge(FAKE_FAIL_UPDATE="2")
-    assert done.returncode != 0 and edge.mounted() == SECRET + "_next"
-    done, _ = edge()
+    assert done.returncode != 0 and edge.mounted().startswith(SECRET + "_")
+    done, calls = edge()
     assert done.returncode == 0, done.stderr
     assert edge.value() == f"{BETA},{NEW}:{SIGNING}"
-    assert edge.secrets() == [SECRET] and edge.mounted() == SECRET
+    assert edge.mounted() == SECRET and calls.count("service update") == 1
+
+
+def test_a_rollback_of_the_service_still_finds_its_secret(edge):
+    """Swarm keeps the previous spec; the copy it mounts must outlive the run, same list."""
+    edge()
+    assert edge.previous() in edge.secrets()
+    assert edge.secret(edge.previous()) == edge.value()
+    first = edge.previous()
+    done, _ = edge(signing="c" * 32, OVERWRITE="true")
+    assert done.returncode == 0, done.stderr
+    assert edge.secrets() == sorted([SECRET, edge.previous()]) and edge.previous() != first
+    assert edge.secret(edge.previous()) == edge.value()
 
 
 @pytest.mark.parametrize("app, signing, env, said", [
