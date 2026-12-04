@@ -15,7 +15,7 @@ HL_INGEST_BRANCH = "main"
 HL_CORS_ORIGINS = "https://philia.hl.olatech.ai"
 
 [deploy]
-webui_image = "ghcr.io/seekmi-technologies/stevin-webui:org-philia-745043c@sha256:b045892b11bfb9cb4997f61ba61f84ea93ca37e93422088a5839fa37c0eef3db"
+webui_image = "ghcr.io/seekmi-technologies/stevin-webui:org-philia-1e4bd7b@sha256:3b2643cc7f6665fe857af68130ebcf29522de456f5d84f57d0e9b2718c6f1688"
 # On the new domain ahead of the fleet (OLA-15). The old host redirects: render.py _core_labels.
 domain = "stevin.app"
 # image_channel: "main" (default — follows the shared fleet image via `upgrade all`)
