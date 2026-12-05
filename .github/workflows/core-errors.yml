@@ -1,0 +1,70 @@
+name: core errors
+
+# Read-only: print the recent ERROR records and tracebacks of ONE org's core
+# (`docker service logs <org>_core` on the fleet manager). The raw log is piped straight into
+# .github/scripts/core-errors.py on the runner and is never printed or stored: only error
+# blocks survive, redacted (keys, tokens, e-mails, long blobs) and truncated, with loguru's
+# variable dumps dropped. Nothing on the manager is changed. The output stays in this run's
+# log, so treat it as operational data and keep the window short.
+
+run-name: "core errors ${{ inputs.org }} (${{ inputs.since }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      org:
+        description: "org whose core to read (a directory under orgs/)"
+        required: true
+      since:
+        description: "how far back to read, e.g. 30m or 2h (max 24h)"
+        required: true
+        default: "1h"
+      limit:
+        description: "distinct error blocks to print (1-20)"
+        required: true
+        default: "5"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-errors-${{ inputs.org }}
+  cancel-in-progress: false
+
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Validate request
+        env:
+          ORG: ${{ inputs.org }}
+          SINCE: ${{ inputs.since }}
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          [[ "$ORG" =~ ^[a-z0-9][a-z0-9-]{0,30}$ ]] || { echo "not an org name: $ORG" >&2; exit 2; }
+          [[ -f "orgs/$ORG/config.toml" ]] || { echo "no such org: $ORG" >&2; exit 2; }
+          [[ "$SINCE" =~ ^([1-9][0-9]{0,3}m|([1-9]|1[0-9]|2[0-4])h)$ ]] || { echo "since must look like 30m or 2h (max 24h)" >&2; exit 2; }
+          [[ "$LIMIT" =~ ^([1-9]|1[0-9]|20)$ ]] || { echo "limit must be 1-20" >&2; exit 2; }
+
+      - name: Read the core's error log from the fleet manager
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          ORG: ${{ inputs.org }}
+          SINCE: ${{ inputs.since }}
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          set -o pipefail
+          install -m600 /dev/stdin key <<< "$SSH_KEY"
+          trap 'rm -f key' EXIT
+          timeout 300 ssh -i key -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+            -o ConnectTimeout=15 "$SSH_USER@$SSH_HOST" \
+            "docker service inspect '${ORG}_core' >/dev/null && docker service logs --raw --no-task-ids --since '$SINCE' '${ORG}_core' 2>&1" \
+            | python3 .github/scripts/core-errors.py --limit "$LIMIT"
