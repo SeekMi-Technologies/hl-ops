@@ -25,7 +25,7 @@ HL_SLACK_API_APP_ID = "A0CP2S9M0NP"
 # liveprod runs org/liveprod while the voice-write approval fix is validated; keep
 # fleet-wide `upgrade all` from rolling it back onto shared main.
 image_channel = "org"
-webui_image = "ghcr.io/seekmi-technologies/stevin-webui:org-liveprod-1d76401@sha256:904f67f22bc639d0d1af62bf65cf00cea17447b7db249d654f8473dce18a9860"
+webui_image = "ghcr.io/seekmi-technologies/stevin-webui:org-liveprod-6365b0f@sha256:46480b01e508a5307104054adf4763770ea11dcfb84db5aeb268df3456cced23"
 # No node pin: swarm places by memory reservation (render.py). Add node_hostname
 # here only if this org must live on a specific box, or node_labels to require a
 # node CAPABILITY instead (e.g. node_labels = ["landlock=true"]).
