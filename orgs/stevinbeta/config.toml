@@ -20,7 +20,7 @@ HL_CORS_ORIGINS = "https://stevinbeta.stevin.app"
 HL_SLACK_API_APP_ID = "A0CN312V9QE"
 
 [deploy]
-webui_image = "ghcr.io/seekmi-technologies/stevin-webui:org-stevinbeta-78f233b@sha256:c8271bbf53f2dc7a0934de2a515e524e469b42f0a94511e16a6b24857120e85e"
+webui_image = "ghcr.io/seekmi-technologies/stevin-webui:org-stevinbeta-d1f91ce@sha256:c13aac6490ff7309ab23df98c2f9c4baddd31fe4623ee464f7fe07519214951c"
 # image_channel: "main" (default — follows the shared fleet image via `upgrade all`)
 # or "org" (this org runs a custom org/<org> code branch; upgrades are manual).
 image_channel = "org"
