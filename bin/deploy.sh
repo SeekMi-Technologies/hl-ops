@@ -82,6 +82,9 @@ hl_disk_preflight "$IMAGE_TAG"
 
 # Refresh secrets (a config/secret edit may have changed them; no-op if unchanged in effect).
 "$HERE/bin/secrets.sh" org "$ORG"
+# The org's hl-edge GitHub bearer, derived from the shared master; only with
+# [deploy].github_edge = true (render.py mounts it only then).
+"$HERE/bin/github-edge-token.sh" "$ORG"
 # First adoption of shared Live also works for existing orgs. This narrow operation
 # only creates an absent secret; it never rotates this or any other shared key.
 "$HERE/bin/secrets.sh" shared-live

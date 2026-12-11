@@ -42,6 +42,7 @@ google_client_secret:HL_GOOGLE_CLIENT_SECRET
 github_client_secret:HL_GITHUB_CLIENT_SECRET
 github_app_webhook_secret:HL_GITHUB_APP_WEBHOOK_SECRET
 github_app_private_key:HL_GITHUB_APP_PRIVATE_KEY
+github_edge_register_token:HL_GITHUB_EDGE_REGISTER_TOKEN
 exa_api_key:HL_EXA_API_KEY
 '
 

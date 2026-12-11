@@ -62,6 +62,11 @@ ORG_SECRETS = {
     # Twilio Auth Token signs inbound-call callbacks and Verify OTP calls. An absent
     # secret leaves Settings.twilio_auth_token empty, so phone verification stays off.
     "twilio_auth_token": "twilio_auth_token",
+    # The org's bearer for hl-edge POST /github/routes/* (shared GitHub App webhooks).
+    # Derived per org from the shared github_edge_register_master_key by
+    # bin/github-edge-token.sh, and mounted only with [deploy].github_edge = true
+    # (_github_edge): a core holding it accepts ONLY edge-signed GitHub webhooks.
+    "github_edge_register_token": "github_edge_register_token",
     # Signed Live SIP admission belongs to one org, never the shared fleet.
     "phone_sip_webhook_secret": "phone_sip_webhook_secret",
     "jwt_secret": "jwt_secret",
@@ -136,6 +141,8 @@ SHARED_SECRETS = {
     "github_app_private_key": "github_app_private_key",
 }
 GITHUB_APP_SECRETS = {"github_client_secret", "github_app_webhook_secret", "github_app_private_key"}
+# Shared secrets read by hl-edge only (edge/stack.yml), never mounted on a core.
+EDGE_SHARED_SECRETS = {"github_edge_register_master_key"}
 # Both Google SMTP secrets present → they replace the Zoho pair and base.toml [mail_google]
 # overlays [env], so host, account and From switch together on each org's next deploy.
 GOOGLE_SMTP = ("smtp_google_username", "smtp_google_password")
@@ -166,6 +173,24 @@ def _github_app(org: str, *, require_secrets: bool = True) -> bool:
     if flag and require_secrets and missing:
         raise SystemExit(f"[deploy].github_app needs the shared secrets {', '.join(missing)} "
                          "(shared secret workflow, then bin/secrets.sh shared)")
+    return flag
+
+
+def _github_edge(org: str, *, require_secrets: bool = True) -> bool:
+    """[deploy].github_edge: route this org's GitHub webhooks through hl-edge.
+
+    The core then accepts only edge-signed deliveries, so turn it on in the cutover window
+    (edge deployed, route backfilled, App webhook URL switched to the edge). It needs the
+    GitHub App itself and the org's derived edge token (bin/github-edge-token.sh).
+    """
+    flag = _load_toml(ROOT / "orgs" / org / "config.toml").get("deploy", {}).get("github_edge", False)
+    if not isinstance(flag, bool):
+        raise SystemExit(f"[deploy].github_edge must be true or false, got {flag!r}")
+    if flag and not _github_app(org, require_secrets=require_secrets):
+        raise SystemExit("[deploy].github_edge needs [deploy].github_app = true")
+    if flag and require_secrets and not _has(f"{org}_github_edge_register_token"):
+        raise SystemExit(f"[deploy].github_edge needs the {org}_github_edge_register_token secret "
+                         "(bin/github-edge-token.sh, run by deploy.sh)")
     return flag
 
 
@@ -220,6 +245,8 @@ def _secret_defs(
     """
     defs: dict = {}
     mounts: list = []
+    # Checked before the loop so a flagged org without its token fails closed.
+    github_edge = only_targets is None and _github_edge(org)
     for key, target in ORG_SECRETS.items():
         if key == "realtime_api_key":
             continue
@@ -227,6 +254,8 @@ def _secret_defs(
             continue
         name = f"{org}_{key}"
         if not _has(name):
+            continue
+        if key == "github_edge_register_token" and not github_edge:
             continue
         defs[name] = {"external": True}
         mounts.append({"source": name, "target": target})
