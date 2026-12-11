@@ -19,6 +19,9 @@ HL_CORS_ORIGINS = "https://liveprod.stevin.app"
 # HLEDGE_SLACK_EXTRA_APPS (edge/stack.yml).
 HL_SLACK_API_APP_ID = "A0CP2S9M0NP"
 
+# Live speech model for browser and phone Live (the app default is gpt-live-1).
+HL_LIVE_MODEL = "gpt-live-1.1"
+
 [deploy]
 # image_channel: "main" (default — follows the shared fleet image via `upgrade all`)
 # or "org" (this org runs a custom org/<org> code branch; upgrades are manual).
