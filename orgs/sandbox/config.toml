@@ -31,6 +31,11 @@ domain = "stevin.app"
 # "org" here: this org runs the org/sandbox branch (main + the CodeAct stack), so a fleet
 # `upgrade all` must skip it rather than roll it back onto the shared main image.
 image_channel = "org"
+# Stevin GitHub App (org/sandbox carries core #1148 + #1177 since the StevinBeta sync). Mounts the
+# shared App secrets and adds mcp:integration:github to the encrypted store (sandbox_resource_secret_key).
+github_app = true
+# Webhooks arrive through hl-edge (hl-ops #213); the installation may be shared with other orgs.
+github_edge = true
 
 # A CAPABILITY, not a box. run_python's boundary is Landlock, which two of the fleet's
 # workers (Alibaba Cloud Linux, kernel 5.10) do not have — `landlock_create_ruleset`
