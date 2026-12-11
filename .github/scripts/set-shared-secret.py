@@ -44,6 +44,7 @@ SETTABLE = (
     "github_client_secret",
     "github_app_webhook_secret",
     "github_app_private_key",
+    "github_edge_register_master_key",
 )
 REQUIRED = ("deepseek_api_key",)
 PEM_ONE_LINE = re.compile(
@@ -100,6 +101,9 @@ def validate(payload):
         if not PEM_ONE_LINE.match(value) or len(value) > 8192:
             raise SetError("github_app_private_key must be a PEM private key on one line with "
                            "literal \\n escapes")
+    elif key == "github_edge_register_master_key" and not re.fullmatch(r"[0-9a-f]{64}", value):
+        # hl-edge refuses anything but 32 bytes of hex (openssl rand -hex 32).
+        raise SetError("github_edge_register_master_key must be 64 lowercase hex characters")
     elif any(c.isspace() for c in value) or len(value) > 4096:
         raise SetError("the value contains whitespace or is too long")
     if not str(payload.get("sops_age_key", "")).startswith("AGE-SECRET-KEY-"):

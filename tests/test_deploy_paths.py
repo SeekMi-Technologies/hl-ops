@@ -49,7 +49,7 @@ def rig(tmp_path):
 
     # Stubs for the neighbours deploy.sh shells out to. Each logs, none does any work:
     # this test is about deploy.sh's decisions, not about what its neighbours do.
-    for name in ("embedder.sh", "secrets.sh"):
+    for name in ("embedder.sh", "secrets.sh", "github-edge-token.sh"):
         _exe(repo / "bin" / name, '#!/usr/bin/env bash\necho "stub $0 $*" >> "$CALLS"\n'
              'if [[ "${1:-}" == shared-live ]]; then exit "${FAKE_SHARED_LIVE_RC:-0}"; fi\n')
     # Run by `python3` on the fleet-bot path, so the stub is Python too.

@@ -917,6 +917,63 @@ def test_github_app_refuses_missing_shared_credentials(monkeypatch, present):
     assert "mcp:integration:github" in env["HL_RESOURCE_SECRET_ENCRYPT_IDS"]
 
 
+def _github_edge_cfg(monkeypatch, app, edge):
+    real = render._load_toml
+
+    def load(path):
+        data = real(path)
+        if path.name == "config.toml":
+            return {**data, "deploy": {**data.get("deploy", {}), "github_app": app, "github_edge": edge}}
+        return data
+
+    monkeypatch.setattr(render, "_load_toml", load)
+
+
+EDGE_TOKEN = "acme_github_edge_register_token"
+
+
+def test_github_edge_token_mounts_only_with_the_flag(monkeypatch):
+    """The token flips a core to edge-only webhooks, so its mere existence must not."""
+    monkeypatch.setattr(render, "PRESENT", {"acme_resource_secret_key", EDGE_TOKEN, *GITHUB_SECRETS})
+    _github_edge_cfg(monkeypatch, True, False)
+    _defs, mounts = render._secret_defs("acme")
+    assert "github_edge_register_token" not in {m["target"] for m in mounts}
+    _github_edge_cfg(monkeypatch, True, True)
+    defs, mounts = render._secret_defs("acme")
+    assert {"source": EDGE_TOKEN, "target": "github_edge_register_token"} in mounts
+    assert EDGE_TOKEN in defs
+    # Narrow maintenance renders never carry it.
+    _defs, mounts = render._secret_defs("acme", only_targets={"github_edge_register_token"})
+    assert not mounts
+
+
+@pytest.mark.parametrize("app,edge,present,match", [
+    (False, True, {EDGE_TOKEN}, "github_app = true"),
+    (True, "yes", {EDGE_TOKEN}, "true or false"),
+    (True, True, set(), EDGE_TOKEN),
+])
+def test_github_edge_refuses_bad_setups(monkeypatch, app, edge, present, match):
+    monkeypatch.setattr(render, "PRESENT", {"acme_resource_secret_key", *GITHUB_SECRETS, *present})
+    _github_edge_cfg(monkeypatch, app, edge)
+    with pytest.raises(SystemExit, match=match):
+        render._secret_defs("acme")
+
+
+def test_entry_shim_exports_the_github_edge_token():
+    shim = (ROOT / "bin" / "hl-entry.sh").read_text()
+    assert "github_edge_register_token:HL_GITHUB_EDGE_REGISTER_TOKEN" in shim
+
+
+def test_edge_stack_reads_the_github_secrets_and_app_id():
+    import yaml
+    stack = yaml.safe_load((ROOT / "edge" / "stack.yml").read_text())
+    edge = stack["services"]["edge"]
+    assert {"github_app_webhook_secret", "github_edge_register_master_key"} <= set(edge["secrets"])
+    assert render.EDGE_SHARED_SECRETS <= set(stack["secrets"])
+    base = render._load_toml(ROOT / "base.toml")["env"]
+    assert edge["environment"]["HLEDGE_GITHUB_APP_ID"] == base["HL_GITHUB_APP_ID"]
+
+
 def test_github_app_slots_are_rotatable():
     import yaml
     wf = yaml.load((ROOT / ".github/workflows/rotate-shared-secret.yml").read_text(),

@@ -11,13 +11,18 @@
 #          slack_extra_apps ("APP_ID:SIGNING_SECRET[,…]"; Stevin Beta = A0CN312V9QE).
 # Adding an app later: the edge slack app workflow (bin/edge-slack-app.sh).
 # register_token must equal the fleet shared secret slack_edge_register_token (bin/render.py).
+# GitHub (shared Stevin GitHub App webhooks, hl-edge #8): the App's webhook posts to
+# https://connect.stevin.app/github/webhook. The edge mounts two SHARED fleet secrets (bin/secrets.sh
+# shared): github_app_webhook_secret (the App's webhook secret, the same one cores use) and
+# github_edge_register_master_key, from which each org's bearer for /github/routes/* is derived
+# (bin/github-edge-token.sh; an org opts in with [deploy].github_edge = true).
 version: "3.8"
 
 services:
   edge:
     # Built by hl-edge CI on push to main. Pinned so a redeploy never picks up a new build.
-    # Must include hl-edge PR #5 (pooled route-db connection probe/keepalive).
-    image: ghcr.io/seekmi-technologies/hl-edge:9b3e566
+    # Must include hl-edge PR #5 (pooled route-db connection probe/keepalive) and #8 (GitHub).
+    image: ghcr.io/seekmi-technologies/hl-edge:f493a70
     entrypoint: ["sh", "-c"]
     command:
       - |
@@ -25,17 +30,21 @@ services:
         for name in slack_signing_secret slack_extra_apps register_token route_master_key; do
           export "HLEDGE_$$(echo $$name | tr a-z A-Z)=$$(cat /run/secrets/hl-edge_$$name)"
         done
+        export HLEDGE_GITHUB_WEBHOOK_SECRET="$$(cat /run/secrets/github_app_webhook_secret)"
+        export HLEDGE_GITHUB_REGISTER_MASTER_KEY="$$(cat /run/secrets/github_edge_register_master_key)"
         pw=$$(python -c 'import sys, urllib.parse; print(urllib.parse.quote(open(sys.argv[1]).read().strip(), safe=""))' /run/secrets/hl-edge_route_db_password)
         export HLEDGE_DATABASE_URL="postgresql://edge:$$pw@route-db:5432/edge"
         hl-edge db-init
         exec hl-edge serve
     secrets: [hl-edge_slack_signing_secret, hl-edge_slack_extra_apps, hl-edge_register_token,
-              hl-edge_route_master_key, hl-edge_route_db_password]
+              hl-edge_route_master_key, hl-edge_route_db_password,
+              github_app_webhook_secret, github_edge_register_master_key]
     environment:
       # The domain orgs live on. Must equal the fleet's HL_SSO_BROKER_ORG_BASE_DOMAIN: change
       # both together, or brokered sign-ins land on the wrong host.
       HLEDGE_ORG_BASE_DOMAIN: stevin.app
       HLEDGE_SLACK_APP_ID: A0CJJ5NE8NP  # the official Stevin App; extra apps come from slack_extra_apps
+      HLEDGE_GITHUB_APP_ID: "5349874"  # stevin-github-integration; equals base.toml HL_GITHUB_APP_ID
     networks:
       - traefik-public
       - edge-internal
@@ -90,3 +99,5 @@ secrets:
   hl-edge_register_token: { external: true }
   hl-edge_route_master_key: { external: true }
   hl-edge_route_db_password: { external: true }
+  github_app_webhook_secret: { external: true }
+  github_edge_register_master_key: { external: true }

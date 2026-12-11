@@ -12,6 +12,7 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -38,7 +39,8 @@ def test_script_parses_as_manager_python_36():
 
 def test_settable_slots_are_shared_secrets_and_never_the_live_key():
     consts = _script_constants()
-    assert set(consts["SETTABLE"]) <= set(render.SHARED_SECRETS)
+    # Edge-only shared secrets (edge/stack.yml) are settable but never mounted on a core.
+    assert set(consts["SETTABLE"]) <= set(render.SHARED_SECRETS) | render.EDGE_SHARED_SECRETS
     assert "realtime_api_key" not in consts["SETTABLE"]  # create-only via shared-live-secret
     # exa_api_key is deliberately both: the shared key is the fleet default and the org
     # slot stays mounted as the per-org override/migration path.
@@ -167,3 +169,12 @@ def test_github_private_key_is_accepted_as_one_line_pem_only():
     # Other slots still refuse whitespace.
     with __import__("pytest").raises(mod.SetError):
         mod.validate({**body, "key": "github_client_secret", "value": "a b"})
+
+
+def test_github_edge_master_key_must_be_32_bytes_of_hex():
+    mod = _shared_mod()
+    body = {"key": "github_edge_register_master_key", "sops_age_key": "AGE-SECRET-KEY-x"}
+    assert mod.validate({**body, "value": "ab" * 32})[1] == "ab" * 32
+    for bad in ("ab" * 31, "AB" * 32, "zz" * 32):
+        with pytest.raises(mod.SetError, match="64 lowercase hex"):
+            mod.validate({**body, "value": bad})
