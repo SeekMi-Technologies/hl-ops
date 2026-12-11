@@ -24,6 +24,9 @@ image_channel = "org"
 # Stevin GitHub App (core #1148 is on org/philia only). Mounts the shared App secrets and adds
 # mcp:integration:github to the encrypted resource store (needs philia_resource_secret_key).
 github_app = true
+# Shared App webhooks arrive through hl-edge (hl-ops #213): the core accepts only edge-signed
+# deliveries. Route backfilled with hl github-backfill-webhook; App webhook URL is the edge's.
+github_edge = true
 # No node pin: swarm places by memory reservation (render.py). Add node_hostname
 # here only if this org must live on a specific box, or node_labels to require a
 # node CAPABILITY instead (e.g. node_labels = ["landlock=true"]).
