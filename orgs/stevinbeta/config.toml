@@ -27,6 +27,11 @@ webui_image = "ghcr.io/seekmi-technologies/stevin-webui:org-stevinbeta-a335225@s
 # image_channel: "main" (default — follows the shared fleet image via `upgrade all`)
 # or "org" (this org runs a custom org/<org> code branch; upgrades are manual).
 image_channel = "org"
+# Stevin GitHub App (org/stevinbeta carries core #1148 + #1177). Mounts the shared App secrets
+# and adds mcp:integration:github to the encrypted store (stevinbeta_resource_secret_key).
+github_app = true
+# Webhooks arrive through hl-edge (hl-ops #213); the installation may be shared with philia.
+github_edge = true
 # No node pin: swarm places by memory reservation (render.py). Add node_hostname
 # here only if this org must live on a specific box, or node_labels to require a
 # node CAPABILITY instead (e.g. node_labels = ["landlock=true"]).
