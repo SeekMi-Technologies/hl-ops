@@ -23,7 +23,7 @@ HL_SLACK_API_APP_ID = "A0CN312V9QE"
 HL_LIVE_MODEL = "gpt-live-1.1"
 
 [deploy]
-webui_image = "ghcr.io/seekmi-technologies/stevin-webui:org-stevinbeta-f765050@sha256:283e9f1f1ac9199b15c79abf954969479de2bef18cb07cae6d32897ddb77695d"
+webui_image = "ghcr.io/seekmi-technologies/stevin-webui:org-stevinbeta-d92443a@sha256:367955be063c8f1d297a644b515cf19fbcc1eec9247b47b49440243656225d10"
 # image_channel: "main" (default — follows the shared fleet image via `upgrade all`)
 # or "org" (this org runs a custom org/<org> code branch; upgrades are manual).
 image_channel = "org"
