@@ -86,8 +86,10 @@ hl_disk_preflight "$IMAGE_TAG"
 # [deploy].github_edge = true (render.py mounts it only then).
 "$HERE/bin/github-edge-token.sh" "$ORG"
 # First adoption of shared Live also works for existing orgs. This narrow operation
-# only creates an absent secret; it never rotates this or any other shared key.
-"$HERE/bin/secrets.sh" shared-live
+# only creates an absent secret; it never rotates this or any other shared key. The name
+# is the one this org is configured to mount ([deploy].live_secret), so an org moved to a
+# versioned key gets that key created here, from the current ciphertext.
+"$HERE/bin/secrets.sh" shared-live "$ORG"
 
 # The org's artifact blob store, BEFORE render: render.py sets HL_BLOB_BUCKET only for an
 # org whose keys exist, so the keys have to be there when PRESENT_SECRETS is read. A no-op

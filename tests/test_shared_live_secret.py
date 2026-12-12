@@ -235,3 +235,82 @@ def test_workflow_is_manual_fixed_source_and_ciphertext_only():
     assert "git add -- shared/secrets.enc" in commands
     assert "payload.json" not in commands
     assert "deploy.sh" not in commands
+
+
+ENSURE = ROOT / "bin/ensure-shared-live-secret.py"
+
+
+def _ensure(tmp_path, *args, existing=(), org_deploy="", fleet="", shared=None):
+    """Run the create-only helper in a copy of the repo layout against fake docker and sops."""
+    repo = tmp_path / "repo"
+    (repo / "bin").mkdir(parents=True)
+    (repo / "shared").mkdir()
+    (repo / "orgs" / "probe").mkdir(parents=True)
+    shutil.copy(ENSURE, repo / "bin" / ENSURE.name)
+    (repo / "shared" / "secrets.enc").write_text("ciphertext")
+    (repo / "base.toml").write_text("[fleet]\n" + fleet + "\n[env]\nlive_secret = \"ignored\"\n")
+    (repo / "orgs" / "probe" / "config.toml").write_text(
+        "[env]\nlive_secret = \"ignored\"\n\n[deploy]\n" + org_deploy)
+    bindir = tmp_path / "fake"
+    bindir.mkdir()
+    state = tmp_path / "docker-secrets"
+    state.mkdir()
+    for name in existing:
+        (state / name).write_text("old-value")
+    _exe(bindir / "docker", f'''#!/usr/bin/env python3
+import pathlib, sys
+state = pathlib.Path({str(state)!r})
+assert sys.argv[1] == "secret"
+if sys.argv[2] == "inspect":
+    raise SystemExit(0 if (state / sys.argv[3]).exists() else 1)
+assert sys.argv[2] == "create" and sys.argv[4] == "-"
+assert not (state / sys.argv[3]).exists()
+(state / sys.argv[3]).write_text(sys.stdin.read())
+''')
+    payload = "deepseek_api_key=other\nrealtime_api_key=" + VALUE + "\n" if shared is None else shared
+    _exe(bindir / "sops", "#!/usr/bin/env python3\nimport sys\nsys.stdout.write(" + repr(payload) + ")\n")
+    done = subprocess.run(
+        [sys.executable, str(repo / "bin" / ENSURE.name), *args],
+        env={**os.environ, "PATH": str(bindir) + os.pathsep + os.environ["PATH"]},
+        capture_output=True, text=True, check=False,
+    )
+    assert VALUE not in done.stdout + done.stderr
+    return done, {p.name: p.read_text() for p in state.iterdir()}
+
+
+def test_ensure_creates_the_versioned_secret_an_org_asks_for_and_keeps_the_old_one(tmp_path):
+    done, secrets = _ensure(tmp_path, "probe", existing=["realtime_api_key"],
+                            org_deploy='live_secret = "realtime_api_key_20261212"  # new key\n')
+    assert done.returncode == 0, done.stderr
+    assert secrets == {"realtime_api_key": "old-value", "realtime_api_key_20261212": VALUE}
+
+
+def test_ensure_never_changes_an_existing_secret_and_defaults_to_the_bare_name(tmp_path):
+    done, secrets = _ensure(tmp_path / "a", "probe", existing=["realtime_api_key"])
+    assert done.returncode == 0 and secrets == {"realtime_api_key": "old-value"}
+    done, secrets = _ensure(tmp_path / "b", existing=["realtime_api_key"])
+    assert done.returncode == 0 and secrets == {"realtime_api_key": "old-value"}
+    done, secrets = _ensure(tmp_path / "c", "probe", existing=["realtime_api_key_v2"],
+                            fleet='live_secret = "realtime_api_key_v2"')
+    assert done.returncode == 0 and secrets == {"realtime_api_key_v2": "old-value"}
+    done, secrets = _ensure(tmp_path / "d", "probe",
+                            org_deploy='live_secret = "realtime_api_key"\n',
+                            fleet='live_secret = "realtime_api_key_v2"')
+    assert done.returncode == 0 and secrets == {"realtime_api_key": VALUE}
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"org_deploy": 'live_secret = "deepseek_api_key"\n'},
+    {"org_deploy": 'live_secret = "realtime_api_key_"\n'},
+    {"org_deploy": "live_secret = 'realtime_api_key_v2'\n"},
+    {"org_deploy": 'live_secret = "realtime_api_key_v2"\n', "shared": "deepseek_api_key=other\n"},
+])
+def test_ensure_fails_closed_without_creating_anything(tmp_path, kwargs):
+    done, secrets = _ensure(tmp_path, "probe", **kwargs)
+    assert done.returncode == 2 and secrets == {}
+    assert done.stderr.strip() == "shared Live materialization refused"
+
+
+def test_ensure_rejects_a_bad_org_argument(tmp_path):
+    done, secrets = _ensure(tmp_path, "../probe")
+    assert done.returncode == 2 and secrets == {}

@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -194,6 +195,28 @@ def _github_edge(org: str, *, require_secrets: bool = True) -> bool:
     return flag
 
 
+LIVE_SECRET = "realtime_api_key"
+_LIVE_SECRET_NAME = re.compile(r"realtime_api_key(_[a-z0-9]+)?")
+
+
+def _live_secret(org: str) -> str:
+    """The docker secret this org's core mounts as its shared Live key.
+
+    A docker secret is immutable and the bare `realtime_api_key` is create-only, so a
+    replacement value gets a new versioned name (`realtime_api_key_<version>`) and each org
+    moves to it on its own deploy: orgs/<org>/config.toml [deploy].live_secret, else
+    base.toml [fleet].live_secret, else the bare name. bin/ensure-shared-live-secret.py
+    reads the same two keys; keep them in step.
+    """
+    fleet = _load_toml(ROOT / "base.toml").get("fleet", {})
+    deploy = _load_toml(ROOT / "orgs" / org / "config.toml").get("deploy", {})
+    name = deploy.get("live_secret", fleet.get("live_secret", LIVE_SECRET))
+    if not isinstance(name, str) or not _LIVE_SECRET_NAME.fullmatch(name):
+        raise SystemExit(f"{org}: live_secret must be realtime_api_key or "
+                         f"realtime_api_key_<version>, got {name!r}")
+    return name
+
+
 def _merge_env(org: str, domain: str) -> dict[str, str]:
     """base.toml (shared) overlaid with orgs/<org>/config.toml (unique). Every key becomes
     an HL_* env var. A few are computed so the operator never hand-writes them."""
@@ -268,7 +291,14 @@ def _secret_defs(
     for key, target in SHARED_SECRETS.items():
         if only_targets is not None and target not in only_targets:
             continue
-        if not _has(key):  # shared secrets keep their bare name
+        source = key
+        if key == LIVE_SECRET:
+            source = _live_secret(org)
+            # An org asked onto a versioned key must not silently roll without Live.
+            if source != key and not _has(source):
+                raise SystemExit(f"{org}: live_secret {source} does not exist "
+                                 "(bin/secrets.sh shared-live <org> creates it)")
+        if not _has(source):  # shared secrets keep their bare name
             continue
         if (key in GOOGLE_SMTP) != google_smtp and target.startswith("smtp_"):
             continue
@@ -278,8 +308,8 @@ def _secret_defs(
             continue
         if key in GITHUB_APP_SECRETS and not github_app:
             continue
-        defs[key] = {"external": True}
-        mounts.append({"source": key, "target": target})
+        defs[source] = {"external": True}
+        mounts.append({"source": source, "target": target})
     return defs, mounts
 
 
