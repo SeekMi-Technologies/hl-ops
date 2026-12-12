@@ -5,7 +5,7 @@
 # manager. Decrypted plaintext only ever lives in a pipe — never written to disk.
 #
 #   secrets.sh shared                 # create/rotate the fleet-wide shared secrets
-#   secrets.sh shared-live            # create the shared Live secret only if absent
+#   secrets.sh shared-live [<org>]    # create the shared Live secret (the one <org> mounts) only if absent
 #   secrets.sh org <org>              # create/rotate one org's per-org secrets
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -65,7 +65,7 @@ case "${1:-}" in
     python3 "$HERE/bin/ensure-shared-live-secret.py"
     ;;
   shared-live)
-    python3 "$HERE/bin/ensure-shared-live-secret.py"
+    python3 "$HERE/bin/ensure-shared-live-secret.py" ${2:+"$2"}
     ;;
   org)
     org="${2:?usage: secrets.sh org <org>}"
@@ -77,5 +77,5 @@ case "${1:-}" in
     echo "materializing fleet-bot secrets"
     _apply <($SOPS_DEC "$HERE/bot/secrets.enc") ""
     ;;
-  *) echo "usage: secrets.sh {shared|shared-live|org <org>|bot}" >&2; exit 2 ;;
+  *) echo "usage: secrets.sh {shared|shared-live [<org>]|org <org>|bot}" >&2; exit 2 ;;
 esac

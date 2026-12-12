@@ -325,8 +325,19 @@ Shared Live is an exception: both provisioning and normal deploys are **create-o
 `realtime_api_key`, even when the existing Docker secret is unused. To save a replacement,
 update GitHub Repository Secret `REALTIME_API_KEY` and manually run **shared Live secret**
 with `overwrite=true`. This updates ciphertext only; it does **not** rotate the Docker
-secret or any running container. Rotation requires a separate explicitly coordinated
-fleet operation that releases every consumer before replacing the immutable secret.
+secret or any running container. The existing Docker secret is never replaced; the new
+value reaches containers under a new versioned name, one org at a time:
+
+1. Pick a name `realtime_api_key_<version>` (e.g. `realtime_api_key_20261212`).
+2. Set `live_secret = "<name>"` under `[deploy]` in one org's `config.toml` and merge.
+   That org's deploy creates the secret from the current ciphertext (create-only, like the
+   bare name) and mounts it on the same in-container file. Place a Live call to check it.
+3. Repeat per org, or set `live_secret` under `[fleet]` in `base.toml` so every org moves
+   on its next deploy. Removing the line puts an org back on the previous secret.
+4. Once no service mounts the old secret, remove it on the manager with `docker secret rm`.
+
+A versioned name is bound to the ciphertext at the time it is first created; a later
+replacement needs a new name.
 The legacy org-secret workflow can still store org Live values, but they are ignored.
 
 For a compromised shared Live key, revoke it at the provider first. To disable browser

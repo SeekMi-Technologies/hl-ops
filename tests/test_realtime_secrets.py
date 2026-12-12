@@ -94,3 +94,49 @@ def test_shared_only_selection_in_a_clean_renderer_process(present, expected):
     assert [m for m in mounts if m["target"] == "realtime_api_key"] == expected
     assert "probe_realtime_api_key" not in stack.get("secrets", {})
     assert "HL_REALTIME_API_KEY" not in stack["services"]["core"]["environment"]
+
+
+def _org(tmp_path, monkeypatch, org_deploy="", fleet=""):
+    (tmp_path / "orgs" / "probe").mkdir(parents=True)
+    (tmp_path / "orgs" / "probe" / "config.toml").write_text(
+        '[env]\nHL_LIVE_MODEL = "x"\n\n[deploy]\n' + org_deploy)
+    (tmp_path / "base.toml").write_text("[fleet]\n" + fleet)
+    monkeypatch.setattr(render, "ROOT", tmp_path)
+
+
+def _live_mounts(present):
+    render.PRESENT = present
+    defs, mounts = render._secret_defs("probe")
+    live = [m for m in mounts if m["target"] == "realtime_api_key"]
+    assert all(m["source"] in defs for m in live)
+    return live
+
+
+def test_an_org_moves_to_a_versioned_live_secret_on_the_same_target(tmp_path, monkeypatch):
+    monkeypatch.setattr(render, "PRESENT", None)
+    both = {"realtime_api_key", "realtime_api_key_20261212"}
+    _org(tmp_path, monkeypatch)
+    assert _live_mounts(both) == [
+        {"source": "realtime_api_key", "target": "realtime_api_key"}]
+    _org(tmp_path / "a", monkeypatch, 'live_secret = "realtime_api_key_20261212"\n')
+    assert _live_mounts(both) == [
+        {"source": "realtime_api_key_20261212", "target": "realtime_api_key"}]
+    _org(tmp_path / "b", monkeypatch, fleet='live_secret = "realtime_api_key_20261212"\n')
+    assert _live_mounts(both) == [
+        {"source": "realtime_api_key_20261212", "target": "realtime_api_key"}]
+    _org(tmp_path / "c", monkeypatch, 'live_secret = "realtime_api_key"\n',
+         fleet='live_secret = "realtime_api_key_20261212"\n')
+    assert _live_mounts(both) == [
+        {"source": "realtime_api_key", "target": "realtime_api_key"}]
+
+
+def test_a_missing_or_malformed_versioned_live_secret_refuses_to_render(tmp_path, monkeypatch):
+    monkeypatch.setattr(render, "PRESENT", None)
+    _org(tmp_path, monkeypatch, 'live_secret = "realtime_api_key_20261212"\n')
+    with pytest.raises(SystemExit, match="does not exist"):
+        _live_mounts({"realtime_api_key"})
+    for i, bad in enumerate(('"deepseek_api_key"', '"probe_realtime_api_key"',
+                             '"realtime_api_key_"', '"realtime_api_key_A"', "7")):
+        _org(tmp_path / str(i), monkeypatch, "live_secret = " + bad + "\n")
+        with pytest.raises(SystemExit, match="live_secret must be"):
+            _live_mounts({"realtime_api_key", "deepseek_api_key"})
