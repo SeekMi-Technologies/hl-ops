@@ -19,8 +19,9 @@ HL_CORS_ORIGINS = "https://stevinbeta.stevin.app"
 # HLEDGE_SLACK_EXTRA_APPS (edge/stack.yml).
 HL_SLACK_API_APP_ID = "A0CN312V9QE"
 
-# Live speech model for browser and phone Live (the app default is gpt-live-1).
-HL_LIVE_MODEL = "gpt-live-1.1"
+# Live speech model for browser and phone Live. Back on the app default while
+# gpt-live-1.1 sessions are refused.
+HL_LIVE_MODEL = "gpt-live-1"
 
 [deploy]
 webui_image = "ghcr.io/seekmi-technologies/stevin-webui:org-stevinbeta-fd2d6d2@sha256:fc8af897870c25704f354a93f7bc5f14b252ad7d3f0cee775bfb46762d9e6a90"
