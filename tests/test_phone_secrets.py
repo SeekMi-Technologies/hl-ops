@@ -65,9 +65,9 @@ def test_configured_phone_org_renders_without_token_in_environment(tmp_path):
     assert {"source": "phoneprobe_twilio_auth_token", "target": "twilio_auth_token"} in core["secrets"]
 
 
-def test_existing_orgs_are_not_touched_by_the_phone_secret():
+def test_existing_orgs_are_not_touched_by_the_phone_secret(bare_repo):
     for org in ("mark12", "mark13"):
-        stack = _render(org, f"{org}_pg_password")
+        stack = _render(org, f"{org}_pg_password", root=bare_repo)
         assert f"{org}_twilio_auth_token" not in stack["secrets"]
         assert "HL_PHONE_VERIFICATION_ENABLED" not in stack["services"]["core"]["environment"]
 
@@ -92,8 +92,9 @@ def test_sip_signing_secret_is_per_org_and_excluded_from_maintenance():
     assert mounts == [{"source": "larry2_pg_password", "target": "pg_password"}]
 
 
-def test_sip_secret_mount_never_exposes_the_value_in_stack_environment():
-    stack = _render("larry2", "larry2_pg_password,larry2_phone_sip_webhook_secret")
+def test_sip_secret_mount_never_exposes_the_value_in_stack_environment(bare_repo):
+    stack = _render("larry2", "larry2_pg_password,larry2_phone_sip_webhook_secret",
+                    root=bare_repo)
     core = stack["services"]["core"]
     assert "HL_PHONE_SIP_WEBHOOK_SECRET" not in core["environment"]
     assert {"source": "larry2_phone_sip_webhook_secret",
@@ -102,8 +103,9 @@ def test_sip_secret_mount_never_exposes_the_value_in_stack_environment():
     assert core["environment"].get("HL_PHONE_SIP_ENABLED", "false") == "false"
 
 
-def test_absent_sip_secret_never_mounts_another_orgs_key():
-    stack = _render("larry2", "larry2_pg_password,larrybyyd_phone_sip_webhook_secret")
+def test_absent_sip_secret_never_mounts_another_orgs_key(bare_repo):
+    stack = _render("larry2", "larry2_pg_password,larrybyyd_phone_sip_webhook_secret",
+                    root=bare_repo)
     assert "larry2_phone_sip_webhook_secret" not in stack["secrets"]
     assert "larrybyyd_phone_sip_webhook_secret" not in stack["secrets"]
     assert all(m["target"] != "phone_sip_webhook_secret"

@@ -36,10 +36,10 @@ def test_secret_target_filter_keeps_maintenance_jobs_least_privileged():
     assert mounts == [{"source": "mark12_pg_password", "target": "pg_password"}]
 
 
-def test_absent_realtime_secret_leaves_existing_org_unmounted():
+def test_absent_realtime_secret_leaves_existing_org_unmounted(bare_repo):
     result = subprocess.run(
         [sys.executable, "bin/render.py", "iris", "test:tag"],
-        cwd=ROOT,
+        cwd=bare_repo,
         env={**os.environ, "HL_PRESENT_SECRETS": "iris_pg_password"},
         capture_output=True,
         check=True,
@@ -54,10 +54,10 @@ def test_absent_realtime_secret_leaves_existing_org_unmounted():
     )
 
 
-def test_present_realtime_secret_is_mounted_without_entering_stack_environment():
+def test_present_realtime_secret_is_mounted_without_entering_stack_environment(bare_repo):
     result = subprocess.run(
         [sys.executable, "bin/render.py", "iris", "test:tag"],
-        cwd=ROOT,
+        cwd=bare_repo,
         env={
             **os.environ,
             "HL_PRESENT_SECRETS": "iris_pg_password,realtime_api_key",
@@ -83,9 +83,9 @@ def test_present_realtime_secret_is_mounted_without_entering_stack_environment()
         {"source": "realtime_api_key", "target": "realtime_api_key"}]),
     ("", []),
 ])
-def test_shared_only_selection_in_a_clean_renderer_process(present, expected):
+def test_shared_only_selection_in_a_clean_renderer_process(present, expected, bare_repo):
     result = subprocess.run(
-        [sys.executable, "bin/render.py", "probe", "test:tag"], cwd=ROOT,
+        [sys.executable, "bin/render.py", "probe", "test:tag"], cwd=bare_repo,
         env={**os.environ, "HL_PRESENT_SECRETS": present},
         capture_output=True, text=True, check=True,
     )
@@ -164,3 +164,12 @@ def test_the_live_secret_name_is_read_with_a_real_toml_parser(tmp_path):
     done = name("probe")
     assert done.returncode != 0 and done.stdout == ""
     assert name("../probe").returncode != 0
+
+
+def test_the_fleet_default_is_a_name_every_org_can_resolve():
+    name = render.tomllib.loads((ROOT / "base.toml").read_text())["fleet"]["live_secret"]
+    assert render._LIVE_SECRET_NAME.fullmatch(name)
+    for org in sorted(p.name for p in (ROOT / "orgs").iterdir() if (p / "config.toml").exists()):
+        result = subprocess.run([sys.executable, "bin/live_secret.py", org], cwd=ROOT,
+                                capture_output=True, text=True, check=True)
+        assert render._LIVE_SECRET_NAME.fullmatch(result.stdout.strip())
