@@ -36,10 +36,10 @@ def test_secret_target_filter_keeps_maintenance_jobs_least_privileged():
     assert mounts == [{"source": "mark12_pg_password", "target": "pg_password"}]
 
 
-def test_absent_realtime_secret_leaves_existing_org_unmounted():
+def test_absent_realtime_secret_leaves_existing_org_unmounted(bare_repo):
     result = subprocess.run(
         [sys.executable, "bin/render.py", "iris", "test:tag"],
-        cwd=ROOT,
+        cwd=bare_repo,
         env={**os.environ, "HL_PRESENT_SECRETS": "iris_pg_password"},
         capture_output=True,
         check=True,
@@ -54,10 +54,10 @@ def test_absent_realtime_secret_leaves_existing_org_unmounted():
     )
 
 
-def test_present_realtime_secret_is_mounted_without_entering_stack_environment():
+def test_present_realtime_secret_is_mounted_without_entering_stack_environment(bare_repo):
     result = subprocess.run(
         [sys.executable, "bin/render.py", "iris", "test:tag"],
-        cwd=ROOT,
+        cwd=bare_repo,
         env={
             **os.environ,
             "HL_PRESENT_SECRETS": "iris_pg_password,realtime_api_key",
@@ -83,9 +83,9 @@ def test_present_realtime_secret_is_mounted_without_entering_stack_environment()
         {"source": "realtime_api_key", "target": "realtime_api_key"}]),
     ("", []),
 ])
-def test_shared_only_selection_in_a_clean_renderer_process(present, expected):
+def test_shared_only_selection_in_a_clean_renderer_process(present, expected, bare_repo):
     result = subprocess.run(
-        [sys.executable, "bin/render.py", "probe", "test:tag"], cwd=ROOT,
+        [sys.executable, "bin/render.py", "probe", "test:tag"], cwd=bare_repo,
         env={**os.environ, "HL_PRESENT_SECRETS": present},
         capture_output=True, text=True, check=True,
     )
@@ -140,3 +140,36 @@ def test_a_missing_or_malformed_versioned_live_secret_refuses_to_render(tmp_path
         _org(tmp_path / str(i), monkeypatch, "live_secret = " + bad + "\n")
         with pytest.raises(SystemExit, match="live_secret must be"):
             _live_mounts({"realtime_api_key", "deepseek_api_key"})
+
+
+def test_the_live_secret_name_is_read_with_a_real_toml_parser(tmp_path):
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "orgs/probe").mkdir(parents=True)
+    for name in ("live_secret.py", "render.py", "hl-entry.sh"):
+        (tmp_path / "bin" / name).write_text((ROOT / "bin" / name).read_text())
+    (tmp_path / "base.toml").write_text('[ fleet ]\nlive_secret = "realtime_api_key_old"\n')
+    (tmp_path / "orgs/probe/config.toml").write_text(
+        "[ deploy ]\n\"live_secret\" = 'realtime_api_key_20261212'\n")
+
+    def name(org):
+        return subprocess.run(
+            [sys.executable, "bin/live_secret.py", org],
+            cwd=tmp_path, capture_output=True, text=True, check=False)
+
+    done = name("probe")
+    assert (done.returncode, done.stdout) == (0, "realtime_api_key_20261212\n"), done.stderr
+    done = name("other")
+    assert (done.returncode, done.stdout) == (0, "realtime_api_key_old\n"), done.stderr
+    (tmp_path / "orgs/probe/config.toml").write_text('[deploy]\nlive_secret = "nope"\n')
+    done = name("probe")
+    assert done.returncode != 0 and done.stdout == ""
+    assert name("../probe").returncode != 0
+
+
+def test_the_fleet_default_is_a_name_every_org_can_resolve():
+    name = render.tomllib.loads((ROOT / "base.toml").read_text())["fleet"]["live_secret"]
+    assert render._LIVE_SECRET_NAME.fullmatch(name)
+    for org in sorted(p.name for p in (ROOT / "orgs").iterdir() if (p / "config.toml").exists()):
+        result = subprocess.run([sys.executable, "bin/live_secret.py", org], cwd=ROOT,
+                                capture_output=True, text=True, check=True)
+        assert render._LIVE_SECRET_NAME.fullmatch(result.stdout.strip())

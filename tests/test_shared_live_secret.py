@@ -240,17 +240,13 @@ def test_workflow_is_manual_fixed_source_and_ciphertext_only():
 ENSURE = ROOT / "bin/ensure-shared-live-secret.py"
 
 
-def _ensure(tmp_path, *args, existing=(), org_deploy="", fleet="", shared=None):
+def _ensure(tmp_path, *args, existing=(), shared=None):
     """Run the create-only helper in a copy of the repo layout against fake docker and sops."""
     repo = tmp_path / "repo"
     (repo / "bin").mkdir(parents=True)
     (repo / "shared").mkdir()
-    (repo / "orgs" / "probe").mkdir(parents=True)
     shutil.copy(ENSURE, repo / "bin" / ENSURE.name)
     (repo / "shared" / "secrets.enc").write_text("ciphertext")
-    (repo / "base.toml").write_text("[fleet]\n" + fleet + "\n[env]\nlive_secret = \"ignored\"\n")
-    (repo / "orgs" / "probe" / "config.toml").write_text(
-        "[env]\nlive_secret = \"ignored\"\n\n[deploy]\n" + org_deploy)
     bindir = tmp_path / "fake"
     bindir.mkdir()
     state = tmp_path / "docker-secrets"
@@ -278,39 +274,30 @@ assert not (state / sys.argv[3]).exists()
     return done, {p.name: p.read_text() for p in state.iterdir()}
 
 
-def test_ensure_creates_the_versioned_secret_an_org_asks_for_and_keeps_the_old_one(tmp_path):
-    done, secrets = _ensure(tmp_path, "probe", existing=["realtime_api_key"],
-                            org_deploy='live_secret = "realtime_api_key_20261212"  # new key\n')
+def test_ensure_creates_a_versioned_secret_and_keeps_the_old_one(tmp_path):
+    done, secrets = _ensure(tmp_path, "realtime_api_key_20261212", existing=["realtime_api_key"])
     assert done.returncode == 0, done.stderr
     assert secrets == {"realtime_api_key": "old-value", "realtime_api_key_20261212": VALUE}
 
 
 def test_ensure_never_changes_an_existing_secret_and_defaults_to_the_bare_name(tmp_path):
-    done, secrets = _ensure(tmp_path / "a", "probe", existing=["realtime_api_key"])
+    done, secrets = _ensure(tmp_path / "a", existing=["realtime_api_key"])
     assert done.returncode == 0 and secrets == {"realtime_api_key": "old-value"}
-    done, secrets = _ensure(tmp_path / "b", existing=["realtime_api_key"])
-    assert done.returncode == 0 and secrets == {"realtime_api_key": "old-value"}
-    done, secrets = _ensure(tmp_path / "c", "probe", existing=["realtime_api_key_v2"],
-                            fleet='live_secret = "realtime_api_key_v2"')
+    done, secrets = _ensure(tmp_path / "b", "realtime_api_key_v2", existing=["realtime_api_key_v2"])
     assert done.returncode == 0 and secrets == {"realtime_api_key_v2": "old-value"}
-    done, secrets = _ensure(tmp_path / "d", "probe",
-                            org_deploy='live_secret = "realtime_api_key"\n',
-                            fleet='live_secret = "realtime_api_key_v2"')
+    done, secrets = _ensure(tmp_path / "c")
     assert done.returncode == 0 and secrets == {"realtime_api_key": VALUE}
 
 
-@pytest.mark.parametrize("kwargs", [
-    {"org_deploy": 'live_secret = "deepseek_api_key"\n'},
-    {"org_deploy": 'live_secret = "realtime_api_key_"\n'},
-    {"org_deploy": "live_secret = 'realtime_api_key_v2'\n"},
-    {"org_deploy": 'live_secret = "realtime_api_key_v2"\n', "shared": "deepseek_api_key=other\n"},
+@pytest.mark.parametrize("args, shared", [
+    (["deepseek_api_key"], None),
+    (["realtime_api_key_"], None),
+    (["probe_realtime_api_key"], None),
+    (["realtime_api_key_v2\n"], None),
+    (["realtime_api_key", "extra"], None),
+    (["realtime_api_key_v2"], "deepseek_api_key=other\n"),
 ])
-def test_ensure_fails_closed_without_creating_anything(tmp_path, kwargs):
-    done, secrets = _ensure(tmp_path, "probe", **kwargs)
+def test_ensure_fails_closed_without_creating_anything(tmp_path, args, shared):
+    done, secrets = _ensure(tmp_path, *args, shared=shared)
     assert done.returncode == 2 and secrets == {}
     assert done.stderr.strip() == "shared Live materialization refused"
-
-
-def test_ensure_rejects_a_bad_org_argument(tmp_path):
-    done, secrets = _ensure(tmp_path, "../probe")
-    assert done.returncode == 2 and secrets == {}

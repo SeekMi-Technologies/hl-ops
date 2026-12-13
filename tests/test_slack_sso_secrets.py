@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import bare_base
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -29,7 +30,7 @@ def isolated_render_repo(tmp_path):
     (tmp_path / "bin").mkdir()
     for name in ("render.py", "hl-entry.sh"):
         shutil.copyfile(ROOT / "bin" / name, tmp_path / "bin" / name)
-    shutil.copyfile(ROOT / "base.toml", tmp_path / "base.toml")
+    (tmp_path / "base.toml").write_text(bare_base())
     for org in ("ssofixture", "unrelated"):
         directory = tmp_path / "orgs" / org
         directory.mkdir(parents=True)

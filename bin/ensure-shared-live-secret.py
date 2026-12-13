@@ -3,13 +3,11 @@
 No plaintext files, rotation, or operations on unrelated shared secrets. Existing
 secrets are immutable and stay unchanged even when currently unused.
 
-    ensure-shared-live-secret.py [<org>]
+    ensure-shared-live-secret.py [<name>]
 
-With an org, the secret is the one that org is configured to mount: [deploy].live_secret
-in its config.toml, else base.toml [fleet].live_secret, else the bare name. A versioned
-name (realtime_api_key_<version>) is how a replacement value reaches the fleet: it is
-created once from the current ciphertext and never changed afterwards. bin/render.py
-resolves the same two keys with tomllib and refuses to deploy if they disagree.
+The name defaults to realtime_api_key. A versioned name (realtime_api_key_<version>) is how
+a replacement value reaches the fleet: it is created once from the current ciphertext and
+never changed afterwards. bin/deploy.sh passes the name bin/render.py resolved for the org.
 """
 import re
 import subprocess
@@ -18,44 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FIELD = "realtime_api_key"
-_NAME = re.compile(r"realtime_api_key(_[a-z0-9]+)?$")
-_SECTION = re.compile(r"\[([A-Za-z0-9_.-]+)\]\s*(#.*)?$")
-_SETTING = re.compile(r"live_secret\s*=\s*\"([^\"]*)\"\s*(#.*)?$")
-
-
-def _setting(path, section):
-    """`live_secret = "..."` under one TOML table, or None. The manager has no tomllib."""
-    if not path.exists():
-        return None
-    current = None
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        table = _SECTION.match(line)
-        if table:
-            current = table.group(1)
-            continue
-        if current != section or not line.startswith("live_secret"):
-            continue
-        found = _SETTING.match(line)
-        if not found:
-            raise ValueError("unreadable live_secret setting")
-        return found.group(1)
-    return None
-
-
-def _name(org):
-    name = None
-    if org is not None:
-        if not re.match(r"[a-z0-9][a-z0-9-]*$", org):
-            raise ValueError("bad org")
-        name = _setting(ROOT / "orgs" / org / "config.toml", "deploy")
-    if name is None:
-        name = _setting(ROOT / "base.toml", "fleet")
-    if name is None:
-        name = FIELD
-    if not _NAME.match(name):
-        raise ValueError("bad live_secret name")
-    return name
+_NAME = re.compile(r"realtime_api_key(_[a-z0-9]+)?\Z")
 
 
 def _run(args, stdin=None):
@@ -72,7 +33,9 @@ def _exists(name):
 def main(argv):
     if len(argv) > 1:
         raise ValueError("usage")
-    name = _name(argv[0] if argv else None)
+    name = argv[0] if argv else FIELD
+    if not _NAME.match(name):
+        raise ValueError("bad live_secret name")
     if _exists(name):
         print(f"  kept shared {name} (create-only)")
         return 0
