@@ -12,6 +12,10 @@ domain = "stevin.app"
 # redirected to the new host and webhook paths are served directly (render.py _core_labels).
 legacy_domain = "hl.olatech.ai"
 registry = "ghcr.io/seekmi-technologies/hidden-layer"
+# Docker secret every core mounts as its shared Live key (in-container name stays
+# realtime_api_key). A docker secret is immutable, so a new key is a new versioned name; an org
+# picks it up at its next deploy. An org's [deploy].live_secret overrides this.
+live_secret = "realtime_api_key_20261212"
 # Node role an org core may run on — ONE fleet-wide policy, not a per-org hostname pin (a missing
 # pin is what let a new core co-schedule with the embedder on the manager and global-OOM the node,
 # #24). The manager carries traefik, fleetbot, shared-postgres and the plain-compose devboards,
