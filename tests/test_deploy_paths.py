@@ -128,7 +128,9 @@ case "$1 ${2:-}" in
       [[ "$*" == *"--detach=true"* ]] && exit "${FAKE_WEBUI_ROLL_RC:-0}"
       exit "${FAKE_STACK_RC:-0}" ;;
   "run --rm")
-      if [[ "$*" == *"bin/render.py"* && "$*" == *"HL_WEBUI_CORE_OK=1"* && "${FAKE_FLEET_WEBUI:-0}" == "1" ]]; then
+      if [[ "$*" == *"bin/live_secret.py"* ]]; then
+        echo "${FAKE_LIVE_SECRET:-realtime_api_key}"; exit "${FAKE_LIVE_SECRET_RC:-0}"
+      elif [[ "$*" == *"bin/render.py"* && "$*" == *"HL_WEBUI_CORE_OK=1"* && "${FAKE_FLEET_WEBUI:-0}" == "1" ]]; then
         printf '%s' '{"services":{"core":{"environment":{"HL_PG_HOST":"pg","HL_PG_PORT":"5432","HL_PG_DBNAME":"hl_probe","HL_PG_USER":"probe"}},"webui": {"image":"w"}}}'
       elif [[ "$*" == *"bin/render.py"* ]]; then
         printf '%s' '{"services":{"core":{"environment":{"HL_PG_HOST":"pg","HL_PG_PORT":"5432","HL_PG_DBNAME":"hl_probe","HL_PG_USER":"probe"}}}}'
@@ -193,9 +195,23 @@ def test_existing_org_adopts_shared_live_before_enumeration_and_render(rig):
     done, log = rig()
     assert done.returncode == 0, done.stderr
     ensure, listing, render = _order(
-        log, "secrets.sh shared-live", "docker secret ls", "bin/render.py")
+        log, "secrets.sh shared-live realtime_api_key", "docker secret ls", "bin/render.py")
     assert 0 <= ensure < listing < render, log
     assert "secrets.sh shared\n" not in log
+
+
+def test_deploy_creates_the_live_secret_the_org_is_configured_for(rig):
+    done, log = rig(FAKE_LIVE_SECRET="realtime_api_key_20261212")
+    assert done.returncode == 0, done.stderr
+    asked, ensure = _order(log, "bin/live_secret.py probe",
+                           "secrets.sh shared-live realtime_api_key_20261212")
+    assert 0 <= asked < ensure, log
+
+
+def test_an_unresolvable_live_secret_name_stops_the_deploy_before_anything_rolls(rig):
+    done, log = rig(FAKE_LIVE_SECRET_RC="1")
+    assert done.returncode != 0
+    assert "secrets.sh shared-live" not in log and "stack deploy" not in log
 
 
 def test_shared_live_materialization_failure_stops_before_schema_and_roll(rig):

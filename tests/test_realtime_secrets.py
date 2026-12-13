@@ -140,3 +140,27 @@ def test_a_missing_or_malformed_versioned_live_secret_refuses_to_render(tmp_path
         _org(tmp_path / str(i), monkeypatch, "live_secret = " + bad + "\n")
         with pytest.raises(SystemExit, match="live_secret must be"):
             _live_mounts({"realtime_api_key", "deepseek_api_key"})
+
+
+def test_the_live_secret_name_is_read_with_a_real_toml_parser(tmp_path):
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "orgs/probe").mkdir(parents=True)
+    for name in ("live_secret.py", "render.py", "hl-entry.sh"):
+        (tmp_path / "bin" / name).write_text((ROOT / "bin" / name).read_text())
+    (tmp_path / "base.toml").write_text('[ fleet ]\nlive_secret = "realtime_api_key_old"\n')
+    (tmp_path / "orgs/probe/config.toml").write_text(
+        "[ deploy ]\n\"live_secret\" = 'realtime_api_key_20261212'\n")
+
+    def name(org):
+        return subprocess.run(
+            [sys.executable, "bin/live_secret.py", org],
+            cwd=tmp_path, capture_output=True, text=True, check=False)
+
+    done = name("probe")
+    assert (done.returncode, done.stdout) == (0, "realtime_api_key_20261212\n"), done.stderr
+    done = name("other")
+    assert (done.returncode, done.stdout) == (0, "realtime_api_key_old\n"), done.stderr
+    (tmp_path / "orgs/probe/config.toml").write_text('[deploy]\nlive_secret = "nope"\n')
+    done = name("probe")
+    assert done.returncode != 0 and done.stdout == ""
+    assert name("../probe").returncode != 0

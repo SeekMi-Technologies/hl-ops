@@ -88,8 +88,11 @@ hl_disk_preflight "$IMAGE_TAG"
 # First adoption of shared Live also works for existing orgs. This narrow operation
 # only creates an absent secret; it never rotates this or any other shared key. The name
 # is the one this org is configured to mount ([deploy].live_secret), so an org moved to a
-# versioned key gets that key created here, from the current ciphertext.
-"$HERE/bin/secrets.sh" shared-live "$ORG"
+# versioned key gets that key created here, from the current ciphertext. live_secret.py is
+# the one reader of that setting (it needs the image's Python, like the render below).
+LIVE_SECRET="$(docker run --rm -v "$HERE":/ops:ro -w /ops --entrypoint python3 "$IMAGE_TAG" \
+  bin/live_secret.py "$ORG")"
+"$HERE/bin/secrets.sh" shared-live "$LIVE_SECRET"
 
 # The org's artifact blob store, BEFORE render: render.py sets HL_BLOB_BUCKET only for an
 # org whose keys exist, so the keys have to be there when PRESENT_SECRETS is read. A no-op

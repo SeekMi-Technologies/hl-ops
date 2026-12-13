@@ -205,8 +205,8 @@ def _live_secret(org: str) -> str:
     A docker secret is immutable and the bare `realtime_api_key` is create-only, so a
     replacement value gets a new versioned name (`realtime_api_key_<version>`) and each org
     moves to it on its own deploy: orgs/<org>/config.toml [deploy].live_secret, else
-    base.toml [fleet].live_secret, else the bare name. bin/ensure-shared-live-secret.py
-    reads the same two keys; keep them in step.
+    base.toml [fleet].live_secret, else the bare name. bin/deploy.sh asks for this name
+    through bin/live_secret.py and has it created before rendering.
     """
     fleet = _load_toml(ROOT / "base.toml").get("fleet", {})
     deploy = _load_toml(ROOT / "orgs" / org / "config.toml").get("deploy", {})
@@ -297,7 +297,7 @@ def _secret_defs(
             # An org asked onto a versioned key must not silently roll without Live.
             if source != key and not _has(source):
                 raise SystemExit(f"{org}: live_secret {source} does not exist "
-                                 "(bin/secrets.sh shared-live <org> creates it)")
+                                 "(bin/secrets.sh shared-live <name> creates it)")
         if not _has(source):  # shared secrets keep their bare name
             continue
         if (key in GOOGLE_SMTP) != google_smtp and target.startswith("smtp_"):
