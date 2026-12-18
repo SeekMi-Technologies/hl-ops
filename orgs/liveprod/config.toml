@@ -29,7 +29,7 @@ live_secret = "realtime_api_key_20261212"
 # liveprod runs org/liveprod while the voice-write approval fix is validated; keep
 # fleet-wide `upgrade all` from rolling it back onto shared main.
 image_channel = "org"
-webui_image = "ghcr.io/seekmi-technologies/stevin-webui:org-liveprod-6365b0f@sha256:46480b01e508a5307104054adf4763770ea11dcfb84db5aeb268df3456cced23"
+webui_image = "ghcr.io/seekmi-technologies/stevin-webui:org-liveprod-6365b0f@sha256:3e1fb97a70d411529d3773653a8f90456d24e30400e2cde3cc197ae2f5073240"
 # No node pin: swarm places by memory reservation (render.py). Add node_hostname
 # here only if this org must live on a specific box, or node_labels to require a
 # node CAPABILITY instead (e.g. node_labels = ["landlock=true"]).
