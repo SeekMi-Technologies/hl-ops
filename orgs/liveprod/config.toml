@@ -20,7 +20,7 @@ HL_CORS_ORIGINS = "https://liveprod.stevin.app"
 HL_SLACK_API_APP_ID = "A0CP2S9M0NP"
 
 # Live speech model for browser and phone Live (the app default is gpt-live-1).
-HL_LIVE_MODEL = "gpt-live-1.1"
+HL_LIVE_MODEL = "gpt-live-1.2"
 
 [deploy]
 live_secret = "realtime_api_key_20261212"
