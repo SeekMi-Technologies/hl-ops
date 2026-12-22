@@ -19,7 +19,7 @@ HL_CORS_ORIGINS = "https://sandbox.hl.olatech.ai"
 # An org that must NOT have CodeAct overrides here, e.g. HL_CODE_EXEC_ENABLED = "false".
 
 [deploy]
-webui_image = "ghcr.io/seekmi-technologies/stevin-webui:org-sandbox-e746d20@sha256:25938bc905830bc08b105b917c8b116465414bbed424769ebe39d57694641608"
+webui_image = "ghcr.io/seekmi-technologies/stevin-webui:org-sandbox-e9a50a1@sha256:707d839273e1373e18fc6932f37512599cdc90282d0805bc06b2afe0bb0ac23d"
 # stevin-webui console sidecar (render.py _webui_service), explicitly on (skips the core-version
 # probe). Image follows base.toml [fleet].webui_image. Rollback: webui = false and let CD redeploy.
 webui = true
