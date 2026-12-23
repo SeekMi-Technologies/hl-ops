@@ -21,8 +21,8 @@ version: "3.8"
 services:
   edge:
     # Built by hl-edge CI on push to main. Pinned so a redeploy never picks up a new build.
-    # Must include hl-edge PR #5 (pooled route-db connection probe/keepalive) and #8 (GitHub).
-    image: ghcr.io/seekmi-technologies/hl-edge:f493a70
+    # Must include hl-edge PR #5 (pooled route-db connection probe/keepalive), #8 (GitHub) and #9 (slash commands).
+    image: ghcr.io/seekmi-technologies/hl-edge:0edeaa3
     entrypoint: ["sh", "-c"]
     command:
       - |
