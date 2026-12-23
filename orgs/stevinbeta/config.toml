@@ -24,7 +24,7 @@ HL_LIVE_MODEL = "gpt-live-1.1"
 
 [deploy]
 live_secret = "realtime_api_key_20261212"
-webui_image = "ghcr.io/seekmi-technologies/stevin-webui:org-stevinbeta-47915f6@sha256:bb65e8773b0c63418708f737deee48e1c852e77ce532d11941c1a9ec41e7bf8f"
+webui_image = "ghcr.io/seekmi-technologies/stevin-webui:org-stevinbeta-593e903@sha256:38b56d1f1345a0407de51b2759e4758a41720db3baa5ead9999b8b4573915ea9"
 # image_channel: "main" (default — follows the shared fleet image via `upgrade all`)
 # or "org" (this org runs a custom org/<org> code branch; upgrades are manual).
 image_channel = "org"
