@@ -12,12 +12,7 @@ HL_INGEST_ROOT = ""            # "" = whole repo; a subtree to scope
 HL_INGEST_BRANCH = "main"
 
 # Browser origin allowed to call the API (the org's own console).
-HL_CORS_ORIGINS = "https://gingersoft.hl.olatech.ai"
-
-# Shared multi-core HIDE-whatsapp service. The tenant-specific bearer is mounted
-# from Gingersoft's encrypted `wa_bridge_token` secret.
-HL_WA_ENABLED = "true"
-HL_WA_BRIDGE_URL = "http://acme-wa:8091"
+HL_CORS_ORIGINS = "https://gingersoft.stevin.app"
 
 [deploy]
 # On the new domain ahead of the fleet (OLA-15). The old host redirects: render.py _core_labels.
@@ -28,5 +23,8 @@ image_channel = "main"
 
 # Serve the Stevin console via the tested webui sidecar; core keeps API and auth routes.
 webui = true
+# Dedicated single-core HIDE-whatsapp sidecar so Gingersoft links its own WhatsApp number.
+whatsapp_sidecar = true
+whatsapp_node = "vmi3484979"
 # No node pin: swarm places by memory reservation (render.py). Add node_hostname
 # here only if this org must live on a specific box.

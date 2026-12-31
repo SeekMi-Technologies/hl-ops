@@ -67,6 +67,9 @@ embedder_image = "ghcr.io/seekmi-technologies/hidden-layer:main-c3decf6"
 webui = true
 webui_image = "ghcr.io/seekmi-technologies/stevin-webui:main-992e5bf"
 
+# Per-org single-core HIDE-whatsapp sidecar image (opt-in via [deploy].whatsapp_sidecar = true).
+whatsapp_image = "hide-whatsapp:f04e140"
+
 # The memory envelope every org core gets unless its config.toml [deploy] overrides it.
 # `core_limit_mb` is the cgroup cap (exceed it and the kernel OOM-kills the container);
 # `core_reserve_mb` is what swarm's scheduler bin-packs on — it NEVER looks at real usage, so

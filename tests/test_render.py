@@ -112,6 +112,34 @@ def test_whatsapp_bearer_is_a_per_org_secret():
     assert {"source": "acme_wa_bridge_token", "target": "wa_bridge_token"} in mounts
 
 
+def test_whatsapp_sidecar_renders_isolated_single_core_service():
+    out = subprocess.run(
+        [sys.executable, "bin/render.py", "gingersoft", "test:tag"],
+        cwd=ROOT, capture_output=True, text=True, check=True,
+    ).stdout
+    stack = json.loads(out)
+    core_env = stack["services"]["core"]["environment"]
+    assert core_env["HL_WA_ENABLED"] == "true"
+    assert core_env["HL_WA_BRIDGE_URL"] == "http://whatsapp:8091"
+    wa = stack["services"]["whatsapp"]
+    assert wa["image"] == "hide-whatsapp:f04e140"
+    assert wa["networks"] == ["backend"]
+    assert wa["environment"]["HL_WEBHOOK_URL"] == "http://core:8080/webhook/wa"
+    assert wa["secrets"] == [{"source": "gingersoft_wa_bridge_token", "target": "wa_bridge_token"}]
+    assert wa["deploy"]["placement"]["constraints"] == ["node.hostname==vmi3484979"]
+    assert wa["deploy"]["update_config"]["order"] == "stop-first"
+    assert stack["volumes"]["wa_data"] == {"name": "gingersoft_wa_data"}
+
+
+def test_whatsapp_sidecar_is_opt_in_only():
+    out = subprocess.run(
+        [sys.executable, "bin/render.py", "acme", "test:tag"],
+        cwd=ROOT, capture_output=True, text=True, check=True,
+    ).stdout
+    stack = json.loads(out)
+    assert "whatsapp" not in stack["services"]
+
+
 def test_shared_exa_key_is_the_fleet_default(monkeypatch):
     monkeypatch.setattr(render, "PRESENT", {"exa_api_key"})
     defs, mounts = render._secret_defs("probe")

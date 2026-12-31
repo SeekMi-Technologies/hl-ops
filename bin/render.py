@@ -599,6 +599,42 @@ CORE_PATHS = (
 CORE_PRIORITY = "10000"
 
 
+def _whatsapp_service(org: str, image: str, node_hostname: str) -> dict:
+    """Per-org single-core HIDE-whatsapp sidecar (opt-in via [deploy].whatsapp_sidecar).
+
+    Runs only on the org's private `backend` overlay network, mounts `<org>_wa_bridge_token`
+    and persistent `<org>_wa_data` volume, and pins to `whatsapp_node` with stop-first
+    updates so two Baileys sockets never fight over one WhatsApp session.
+    """
+    return {
+        "image": image,
+        "entrypoint": ["sh", "-c"],
+        # $$: `docker stack deploy` interpolates the rendered file; sh receives a literal $.
+        "command": [
+            'export WA_BRIDGE_TOKEN="$$(tr -d \'\\r\\n\' < /run/secrets/wa_bridge_token)" '
+            "&& exec node src/index.js"
+        ],
+        "environment": {
+            "WA_PORT": "8091",
+            "WA_BIND": "0.0.0.0",
+            "WA_DATA_DIR": "/data",
+            "WA_MEDIA_DIR": "/data/media",
+            "HL_WEBHOOK_URL": "http://core:8080/webhook/wa",
+        },
+        "secrets": [{"source": f"{org}_wa_bridge_token", "target": "wa_bridge_token"}],
+        "networks": ["backend"],
+        "volumes": [{"type": "volume", "source": "wa_data", "target": "/data"}],
+        "deploy": {
+            "replicas": 1,
+            "placement": {"constraints": [f"node.hostname=={node_hostname}"]},
+            "restart_policy": {"condition": "any", "delay": "5s"},
+            "resources": {"limits": {"memory": "512M"}, "reservations": {"memory": "128M"}},
+            "update_config": {"order": "stop-first", "failure_action": "pause", "monitor": "5s"},
+            "rollback_config": {"order": "stop-first", "failure_action": "pause"},
+        },
+    }
+
+
 def _webui_service(image: str, labels: dict[str, str]) -> dict:
     """The console front end: static files only, so no secrets, no HL_* env, no database.
 
@@ -736,6 +772,22 @@ def main() -> None:
     if webui and not webui_image:
         sys.exit(f"{ORG}: [deploy].webui needs an image — set [fleet].webui_image in base.toml "
                  f"or [deploy].webui_image")
+    whatsapp_sidecar = org_deploy.get("whatsapp_sidecar", False)
+    if not isinstance(whatsapp_sidecar, bool):
+        sys.exit(f"{ORG}: [deploy].whatsapp_sidecar must be boolean")
+    whatsapp_node = org_deploy.get("whatsapp_node", "")
+    whatsapp_image = org_deploy.get("whatsapp_image", fleet.get("whatsapp_image", ""))
+    if whatsapp_sidecar:
+        if not isinstance(whatsapp_node, str) or not whatsapp_node.strip():
+            sys.exit(f"{ORG}: [deploy].whatsapp_sidecar requires [deploy].whatsapp_node")
+        if not whatsapp_image:
+            sys.exit(f"{ORG}: [deploy].whatsapp_sidecar needs an image — set [fleet].whatsapp_image "
+                     f"in base.toml or [deploy].whatsapp_image")
+        if not _has(f"{ORG}_wa_bridge_token"):
+            sys.exit(f"{ORG}: [deploy].whatsapp_sidecar needs the {ORG}_wa_bridge_token secret")
+        env["HL_WA_ENABLED"] = "true"
+        env["HL_WA_BRIDGE_URL"] = "http://whatsapp:8091"
+
     secret_defs, mounts = _secret_defs(ORG)
     core_labels = _core_labels(ORG, domain, fleet.get("legacy_domain", ""), webui=webui)
 
@@ -762,9 +814,12 @@ def main() -> None:
     }
     if webui:
         stack["services"]["webui"] = _webui_service(webui_image, _webui_labels(ORG, domain))
+    if whatsapp_sidecar:
+        stack["services"]["whatsapp"] = _whatsapp_service(ORG, whatsapp_image, whatsapp_node.strip())
+        stack.setdefault("volumes", {})["wa_data"] = {"name": f"{ORG}_wa_data"}
     if ola_runtime:
         volume = f"{ORG}_ola_runtime"
-        stack["volumes"] = {"ola_runtime": {"name": volume}}
+        stack.setdefault("volumes", {})["ola_runtime"] = {"name": volume}
         stack["services"]["core"]["volumes"] = [
             {"type": "volume", "source": "ola_runtime", "target": "/app/data/ola-runtime"},
         ]
